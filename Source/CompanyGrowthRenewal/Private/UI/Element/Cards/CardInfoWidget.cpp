@@ -11,7 +11,6 @@
 #include "Rendering/SlateRenderer.h"
 #include "TimerManager.h"
 #include "Table/BuildableCardTable.h"
-#include "Table/EmployeeCardTable.h"
 #include "Table/WorkstationCardTable.h"
 #include "Table/DecorationCardTable.h"
 #include "Enum/LootBoxRarity.h"
@@ -42,30 +41,6 @@ void UCardInfoWidget::SetBuildableInfo(const FBuildableCardTable& buildableInfo)
 		if (UResourceWidget* resourceWidget = Cast<UResourceWidget>(UIE_Resource))
 		{
 			const FConstructionCost& cost = buildableInfo.ConstructionCosts[0];
-			resourceWidget->SetResourceType(cost.ResourceType);
-			resourceWidget->SetValue(cost.Cost);
-		}
-	}
-}
-
-void UCardInfoWidget::SetEmployeeInfo(const FEmployeeCardTable& employeeInfo)
-{
-	if (!BackgroundImage || !BuildEntityName)
-	{
-		return;
-	}
-
-	// 배경 색상 설정 (InfoBackgroundColor 사용)
-	BackgroundImage->SetColorAndOpacity(FLinearColor(employeeInfo.InfoBackgroundColor));
-
-	BuildEntityName->SetText(FText::FromName(employeeInfo.Name));
-
-	// 첫 번째 고용 비용 표시
-	if (UIE_Resource && employeeInfo.ConstructionCosts.Num() > 0)
-	{
-		if (UResourceWidget* resourceWidget = Cast<UResourceWidget>(UIE_Resource))
-		{
-			const FConstructionCost& cost = employeeInfo.ConstructionCosts[0];
 			resourceWidget->SetResourceType(cost.ResourceType);
 			resourceWidget->SetValue(cost.Cost);
 		}

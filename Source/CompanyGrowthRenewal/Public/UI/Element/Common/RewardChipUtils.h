@@ -26,6 +26,9 @@ namespace CGRewardChip
 	// 보상 1개를 표시 단위로 펼친 첫 항목의 아이콘 (보상 1종 전제인 출석 칸·메일 행용)
 	UObject* ResolveIcon(UGameInstance* GameInstance, const FMissionReward& Reward);
 
+	// 자원/아이템 DataTable 의 표시명. 행이나 이름이 비면 빈 텍스트를 반환한다.
+	FText ResolveDisplayName(UGameInstance* GameInstance, const FDisplayEntry& Entry);
+
 	// 수량 표기 통일 — 아이템 "x{N}", 자원 축약. 출석 타일 라벨과 보상 칩이 같은 문자열을 쓴다
 	FText FormatQuantity(const FDisplayEntry& Entry);
 

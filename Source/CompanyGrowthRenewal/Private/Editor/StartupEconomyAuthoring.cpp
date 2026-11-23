@@ -13,6 +13,7 @@
 #include "Misc/Paths.h"
 #include "Table/BuildableCardTable.h"
 #include "Table/MissionTable.h"
+#include "Manager/MissionGuidePhases.h"
 #include "Table/ResourceInfo.h"
 #include "UObject/Package.h"
 #include "UObject/SavePackage.h"
@@ -23,10 +24,10 @@ namespace StartupEconomyAuthoring
 	static const TCHAR* MissionPath = TEXT("/Game/CompanyGrowth/Table/Mission/DT_Mission.DT_Mission");
 	static const TCHAR* BuildablePath = TEXT("/Game/CompanyGrowth/Table/Building/BuildableTable.BuildableTable");
 	static const FName MissionNames[] = {
-		TEXT("M1_CollectBricks"), TEXT("M2_UpgradeFactory"), TEXT("M3_BuildFirstCompany"), TEXT("M33_MenuTour")
+		TEXT("M1_CollectBricks"), TEXT("M3_BuildFirstCompany"), TEXT("M32_BuildIT")
 	};
 	static const FName LinkNames[] = {
-		TEXT("M21_PlacePainting"), TEXT("M26_LaunchSecond"), TEXT("M22_LaunchGame2")
+		TEXT("M20_UpgradeDesk"), TEXT("M22_LaunchGame2")
 	};
 
 	static FText TargetText(const FText& Source, const FString& TextNamespace, FName Row, const FString& Field)
@@ -151,9 +152,9 @@ namespace StartupEconomyAuthoring
 			CsvChain.Add(Cursor);
 			Cursor = Row->NextMissionID;
 		}
-		if (!Cursor.IsNone() || CsvChain.Num() != 33 || CsvMission->GetRowMap().Num() != 33)
+		if (!Cursor.IsNone() || CsvChain.Num() != TutorialMissionChainLength || CsvMission->GetRowMap().Num() != TutorialMissionChainLength)
 		{
-			UE_LOG(LogTemp, Error, TEXT("[StartupEconomy] CSV mission chain must visit all 33 rows once"));
+			UE_LOG(LogTemp, Error, TEXT("[StartupEconomy] CSV mission chain must visit all %d rows once"), TutorialMissionChainLength);
 			return;
 		}
 
@@ -188,7 +189,7 @@ namespace StartupEconomyAuthoring
 			}
 			BeforeMissions.Add(Row, *Current);
 			FMissionTable Next = *Current;
-			if (Row == TEXT("M33_MenuTour"))
+			if (Row == TEXT("M32_BuildIT"))
 			{
 				const FText Title = TargetText(Source->Title, TextNamespace, Row, TEXT("Title"));
 				bMatches &= SameText(Next.Title, Title);
@@ -202,12 +203,6 @@ namespace StartupEconomyAuthoring
 			bMatches &= MergeLines(Next.MentorLines, Source->MentorLines, TextNamespace, Row, TEXT("MentorLines"));
 			bMatches &= MergeLines(Next.GuideLines, Source->GuideLines, TextNamespace, Row, TEXT("GuideLines"));
 			bMatches &= MergeLines(Next.ExplainLines, Source->ExplainLines, TextNamespace, Row, TEXT("ExplainLines"));
-			if (Row == TEXT("M2_UpgradeFactory"))
-			{
-				const FText Shortfall = TargetText(Source->ShortfallLine, TextNamespace, Row, TEXT("ShortfallLine"));
-				bMatches &= SameText(Next.ShortfallLine, Shortfall);
-				Next.ShortfallLine = Shortfall;
-			}
 			NextMissions.Add(Row, MoveTemp(Next));
 		}
 		const FName StarterName(TEXT("B1"));
@@ -323,8 +318,13 @@ namespace StartupEconomyAuthoring
 			return;
 		}
 		UDataTable* CsvResource = nullptr;
-		if (!LoadCsv(Resource, TEXT("DT_Resource_Import.csv"), CsvResource)
-			|| Resource->GetRowMap().Num() != CsvResource->GetRowMap().Num()) return;
+		if (!LoadCsv(Resource, TEXT("DT_Resource_Import.csv"), CsvResource)) return;
+		if (Resource->GetRowMap().Num() != CsvResource->GetRowMap().Num())
+		{
+			UE_LOG(LogTemp, Error, TEXT("[MineRates] Row count mismatch (asset=%d CSV=%d); untouched"),
+				Resource->GetRowMap().Num(), CsvResource->GetRowMap().Num());
+			return;
+		}
 
 		TMap<FName, FResourceInfo> Before;
 		TMap<FName, FResourceInfo> Expected;

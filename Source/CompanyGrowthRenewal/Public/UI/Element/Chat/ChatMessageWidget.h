@@ -23,6 +23,9 @@ public:
 	// 메시지 데이터 설정
 	void SetMessageData(const FChatMessage& Message);
 
+	// 이 줄이 내 로컬 에코면 그 식별자(FChatMessage::LocalEchoId), 아니면 빈 문자열
+	const FString& GetLocalEchoId() const { return LocalEchoId; }
+
 protected:
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
 	TObjectPtr<UTextBlock> SenderNameText = nullptr;
@@ -39,7 +42,9 @@ protected:
 	TObjectPtr<UImage> EntityImage = nullptr;
 
 private:
-	// 내가 보낸 메시지인지 (PlayFabId 대조) — 이름 색만 액센트로 구분
+	FString LocalEchoId;
+
+	// 내가 보낸 메시지인지 (인증 pid 대조) — 이름 색만 액센트로 구분
 	bool IsFromLocalPlayer(const FString& SenderId) const;
 
 	void ApplyProfileImage(int32 ProfileImageID);

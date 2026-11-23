@@ -195,15 +195,10 @@ public:
 	virtual int32 GetAssignedEmployeeID(int32 SeatIndex) const override;
 	virtual int32 FindEmptyAssignmentSlot() const override;
 
-	// 의자 스킨
-	virtual bool SetChairSkin(int32 ChairIndex, FName SkinID) override;
-	virtual bool SetAllChairsSkin(FName SkinID) override;
-	virtual FName GetChairSkinID(int32 ChairIndex) const override;
+	// 의자 메시
 	virtual void SetChairMesh(int32 ChairIndex, UStaticMesh* NewMesh) override;
 
-	// 슬롯 스킨 (노트북/모니터는 여러 위치에 적용하기 위해 오버라이드)
-	virtual bool SetSlotSkin(EWorkstationSlot Slot, FName SkinID) override;
-	virtual bool IsSlotActive(EWorkstationSlot Slot) const override;
+	// 슬롯 메시 (노트북/모니터는 여러 위치에 적용하기 위해 오버라이드)
 	virtual void SetSlotMesh(EWorkstationSlot Slot, UStaticMesh* NewMesh) override;
 	virtual void SetSlotVisibility(EWorkstationSlot Slot, bool bVisible) override;
 

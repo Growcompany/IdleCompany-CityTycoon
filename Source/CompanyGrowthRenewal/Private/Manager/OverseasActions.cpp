@@ -9,6 +9,7 @@
 #include "Manager/SaveLoadManager.h"
 #include "Table/CountryInfoTable.h"
 #include "Table/ProjectDataTable.h"
+#include "Table/ResourceInfo.h"
 #include "Table/ProductRecipeTable.h"
 #include "Data/ProductionOrderData.h"
 #include "Data/WorldMapTypes.h"
@@ -17,6 +18,7 @@
 #include "Enum/CountryMapState.h"
 #include "Enum/ResourceType.h"
 #include "UI/Panel/WorldMapPanelWidget.h"
+#include "UI/Panel/CountryDrawerModel.h"
 #include "Engine/GameInstance.h"
 
 namespace OverseasActions
@@ -34,11 +36,6 @@ namespace OverseasActions
 			return Live.bCompleted && Live.CurrentQty > 0;
 		}
 
-		bool IsMineLineReady(const FMineLineState& Live)
-		{
-			return Live.CurrentQty > 0;
-		}
-
 		int32 CountReadyFactoryLines(const UWorldFactoryManager& FactoryMgr, ECountryType Country)
 		{
 			int32 Count = 0;
@@ -53,25 +50,7 @@ namespace OverseasActions
 			return Count;
 		}
 
-		int32 CountReadyMineLines(const UMineManager& MineMgr, ECountryType Country)
-		{
-			if (MineMgr.IsAutoClaimEnabled(Country))
-			{
-				return 0;
-			}
-
-			int32 Count = 0;
-			for (const FMineLineState& Line : MineMgr.GetMineLines(Country))
-			{
-				FMineLineState Live;
-				if (MineMgr.GetLineState(Country, Line.Resource, Live) && IsMineLineReady(Live))
-				{
-					++Count;
-				}
-			}
-			return Count;
-		}
-
+		// 라인마다 저장하지 않는다 ― 저장은 호출부가 일괄 수령 끝에 SaveAfterBatchClaim 으로 1회 건다
 		int64 ClaimReadyFactoryLines(UWorldFactoryManager& FactoryMgr, ECountryType Country)
 		{
 			int64 Claimed = 0;
@@ -80,29 +59,24 @@ namespace OverseasActions
 				FWorldFactoryLineState Live;
 				if (FactoryMgr.GetLineState(Country, Line.LineId, Live) && IsFactoryLineReady(Live))
 				{
-					const int64 PaidQty = FactoryMgr.ClaimLineAndGetQuantity(Country, Line.LineId);
+					const int64 PaidQty = FactoryMgr.ClaimLineAndGetQuantity(Country, Line.LineId, /*bShouldSave=*/false);
 					Claimed = AddClaimedSaturated(Claimed, PaidQty);
 				}
 			}
 			return Claimed;
 		}
 
-		int64 ClaimMineLines(UMineManager& MineMgr, ECountryType Country)
+		// 수령량이 있으면 라인이 비고 창고가 늘었다는 뜻이다 ― 그때만 저장한다
+		void SaveAfterBatchClaim(UGameInstance* GI, int64 Claimed)
 		{
-			int64 Claimed = 0;
-			for (const FMineLineState& Line : MineMgr.GetMineLines(Country))
+			if (Claimed <= 0 || !GI)
 			{
-				FMineLineState Live;
-				if (!MineMgr.GetLineState(Country, Line.Resource, Live) || !IsMineLineReady(Live))
-				{
-					continue;
-				}
-				if (MineMgr.ClaimResource(Country, Line.Resource))
-				{
-					Claimed = AddClaimedSaturated(Claimed, Live.CurrentQty);
-				}
+				return;
 			}
-			return Claimed;
+			if (USaveLoadManager* SaveMgr = GI->GetSubsystem<USaveLoadManager>())
+			{
+				SaveMgr->SaveGameData();
+			}
 		}
 
 		bool IsRowUnlocked(const UGameInstance& GI, const FCountryInfoTable& Row)
@@ -121,16 +95,8 @@ namespace OverseasActions
 			return 0;
 		}
 
-		int32 Count = 0;
-		if (const UWorldFactoryManager* FactoryMgr = GI->GetSubsystem<UWorldFactoryManager>())
-		{
-			Count += CountReadyFactoryLines(*FactoryMgr, Country);
-		}
-		if (const UMineManager* MineMgr = GI->GetSubsystem<UMineManager>())
-		{
-			Count += CountReadyMineLines(*MineMgr, Country);
-		}
-		return Count;
+		const UWorldFactoryManager* FactoryMgr = GI->GetSubsystem<UWorldFactoryManager>();
+		return FactoryMgr ? CountReadyFactoryLines(*FactoryMgr, Country) : 0;
 	}
 
 	int32 CountAllPending(const UGameInstance* GI)
@@ -148,31 +114,114 @@ namespace OverseasActions
 				Count += CountReadyFactoryLines(*FactoryMgr, Country);
 			}
 		}
-		if (const UMineManager* MineMgr = GI->GetSubsystem<UMineManager>())
+		return Count;
+	}
+
+	int32 CountPendingCountries(const UGameInstance* GI, const TArray<ECountryType>& Countries)
+	{
+		if (!GI)
 		{
-			for (const ECountryType Country : MineMgr->GetActiveCountries())
+			return 0;
+		}
+
+		TSet<ECountryType> SeenCountries;
+		int32 Count = 0;
+		for (const ECountryType Country : Countries)
+		{
+			if (Country == ECountryType::None || SeenCountries.Contains(Country))
 			{
-				Count += CountReadyMineLines(*MineMgr, Country);
+				continue;
+			}
+			SeenCountries.Add(Country);
+			if (CountPending(GI, Country) > 0)
+			{
+				++Count;
 			}
 		}
 		return Count;
 	}
 
+	UTexture2D* GetPendingIcon(const UGameInstance* GI, ECountryType Country)
+	{
+		const UTableManagerSubsystem* Tables = GI ? GI->GetSubsystem<UTableManagerSubsystem>() : nullptr;
+		if (!Tables)
+		{
+			return nullptr;
+		}
+		if (const UWorldFactoryManager* Factories = GI->GetSubsystem<UWorldFactoryManager>())
+		{
+			for (const FWorldFactoryLineState& Line : Factories->GetActiveLines(Country))
+			{
+				FWorldFactoryLineState Live;
+				if (!Factories->GetLineState(Country, Line.LineId, Live) || !IsFactoryLineReady(Live)) { continue; }
+				bool bFound = false;
+				const FProjectData Data = Tables->GetProjectData(Live.CompanyType, Live.ProductIndex, bFound);
+				if (!bFound)
+				{
+					UE_LOG(LogTemp, Warning, TEXT("[MapActionBubble] 제품 DT 행 없음: company=%d product=%d"),
+						static_cast<int32>(Live.CompanyType), Live.ProductIndex);
+				}
+				return bFound ? Data.Icon.LoadSynchronous() : nullptr;
+			}
+		}
+		return nullptr;
+	}
+
+	bool GetProductionProgress(const UGameInstance* GI, ECountryType Country, float& OutProgress)
+	{
+		OutProgress = 0.0f;
+		if (!GI || Country == ECountryType::None)
+		{
+			return false;
+		}
+
+		bool bFound = false;
+		double BestRemainingSeconds = 0.0;
+		if (const UWorldFactoryManager* Factories = GI->GetSubsystem<UWorldFactoryManager>())
+		{
+			for (const FWorldFactoryLineState& Line : Factories->GetActiveLines(Country))
+			{
+				FWorldFactoryLineState Live;
+				if (!Factories->GetLineState(Country, Line.LineId, Live)
+					|| Live.TargetQty <= 0 || !FMath::IsFinite(Live.RatePerSecond)
+					|| Live.RatePerSecond <= 0.0f || !FMath::IsFinite(Live.LineElapsedSec))
+				{
+					continue;
+				}
+
+				const double Produced = Live.LineElapsedSec * static_cast<double>(Live.RatePerSecond);
+				if (!FMath::IsFinite(Produced))
+				{
+					continue;
+				}
+				const double RemainingSeconds = Live.bCompleted ? 0.0
+					: FMath::Max(0.0, static_cast<double>(Live.TargetQty) - Produced) / Live.RatePerSecond;
+				if (!FMath::IsFinite(RemainingSeconds) || (bFound && RemainingSeconds >= BestRemainingSeconds))
+				{
+					continue;
+				}
+
+				BestRemainingSeconds = RemainingSeconds;
+				OutProgress = CountryDrawer::LineProgress01(Live.CurrentQty, Live.TargetQty,
+					Live.bCompleted ? 0.0 : Produced - static_cast<double>(Live.CurrentQty));
+				bFound = true;
+			}
+		}
+
+		return bFound;
+	}
+
 	int64 ClaimCountry(UGameInstance* GI, ECountryType Country)
 	{
-		return AddClaimedSaturated(ClaimCountryFactory(GI, Country), ClaimCountryMine(GI, Country));
+		return ClaimCountryFactory(GI, Country);
 	}
 
 	int64 ClaimCountryFactory(UGameInstance* GI, ECountryType Country)
 	{
 		UWorldFactoryManager* FactoryMgr = GI ? GI->GetSubsystem<UWorldFactoryManager>() : nullptr;
-		return FactoryMgr ? ClaimReadyFactoryLines(*FactoryMgr, Country) : 0;
-	}
-
-	int64 ClaimCountryMine(UGameInstance* GI, ECountryType Country)
-	{
-		UMineManager* MineMgr = GI ? GI->GetSubsystem<UMineManager>() : nullptr;
-		return MineMgr ? ClaimMineLines(*MineMgr, Country) : 0;
+		const int64 Claimed = FactoryMgr ? ClaimReadyFactoryLines(*FactoryMgr, Country) : 0;
+		SaveAfterBatchClaim(GI, Claimed);
+		return Claimed;
 	}
 
 	int32 StartLineFromOrder(UGameInstance* GI, ECountryType Country, int32 OrderID, int32 Quantity, FText& OutFailMessage)
@@ -196,6 +245,11 @@ namespace OverseasActions
 		}
 		// 시작 뒤 ConsumeQuantity 가 배열을 건드릴 수 있어 값으로 들고 간다.
 		const FProductionOrder Order = *OrderPtr;
+		// 화면에 보인 원자재(미정산분 포함)와 실제 차감 기준이 같아야 한다.
+		if (UMineManager* MineMgr = GI->GetSubsystem<UMineManager>())
+		{
+			MineMgr->SettleAllIntake();
+		}
 		EResourceType Bottleneck = EResourceType::None;
 		bool bSupplyBound = false;
 		if (Quantity > OrderMgr->GetMaxProducible(Order, Bottleneck, bSupplyBound))
@@ -288,13 +342,6 @@ namespace OverseasActions
 		}
 
 		int64 Claimed = 0;
-		if (UMineManager* MineMgr = GI->GetSubsystem<UMineManager>())
-		{
-			for (const ECountryType Country : MineMgr->GetActiveCountries())
-			{
-				Claimed = AddClaimedSaturated(Claimed, ClaimMineLines(*MineMgr, Country));
-			}
-		}
 		if (UWorldFactoryManager* FactoryMgr = GI->GetSubsystem<UWorldFactoryManager>())
 		{
 			for (const ECountryType Country : FactoryMgr->GetActiveCountries())
@@ -302,6 +349,7 @@ namespace OverseasActions
 				Claimed = AddClaimedSaturated(Claimed, ClaimReadyFactoryLines(*FactoryMgr, Country));
 			}
 		}
+		SaveAfterBatchClaim(GI, Claimed);
 		return Claimed;
 	}
 

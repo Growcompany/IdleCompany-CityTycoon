@@ -5,6 +5,7 @@
 #include "Entity/OverseasDiorama/OverseasDioramaTypes.h"
 #include "Manager/MineManager.h"
 #include "Manager/WorldFactoryManager.h"
+#include "Manager/TradePort.h"
 #include "OverseasDioramaSubsystem.generated.h"
 
 class AOverseasDioramaStage;
@@ -50,6 +51,7 @@ public:
 	void SetLiveViewSize(FIntPoint SizePx);
 	void FocusModule(EDioramaModule Module);
 	void PlayLiveIntro();
+	void SetHoldBoostCountry(ECountryType Country);
 	void EndLiveView();
 	bool IsLiveView() const { return LiveCountry != ECountryType::None; }
 	ECountryType GetLiveCountry() const { return LiveCountry; }
@@ -67,6 +69,7 @@ private:
 	TArray<ECountryType> PendingCaptures;
 	TFunction<bool(ECountryType, FOverseasDioramaSpec&)> SpecProviderForTest;
 	ECountryType LiveCountry = ECountryType::None;
+	ECountryType HoldBoostCountry = ECountryType::None;
 	bool bLiveDirty = false;
 	bool bBoundManagers = false;
 
@@ -74,16 +77,20 @@ private:
 	AOverseasDioramaStage* EnsureStage();
 	void Enqueue(ECountryType Country);
 	void ProcessOneCapture();
+	void ApplyProductionSpeed();
 	void BindManagers();
 	void UnbindManagers();
+	void MarkTradeHubsDirty();
 
 	UFUNCTION() void HandleFactoryLineStarted(ECountryType Country, FWorldFactoryLineState LineState);
 	UFUNCTION() void HandleFactoryLineCompleted(ECountryType Country, int32 LineId);
 	UFUNCTION() void HandleFactoryLineClaimed(ECountryType Country, int32 LineId, int64 FinalQty);
 	UFUNCTION() void HandleFactoryUpgradeChanged(ECountryType Country, EWorldFactoryUpgradeType UpgradeType, int32 NewLevel);
 	UFUNCTION() void HandleMineLineCreated(ECountryType Country, FMineLineState LineState);
-	UFUNCTION() void HandleMineLineSaturated(ECountryType Country, EResourceType Resource, bool bSaturated);
-	UFUNCTION() void HandleMineResourceClaimed(ECountryType Country, EResourceType Resource, int64 ClaimedQty);
+	UFUNCTION() void HandleMineIntakeFullChanged(ECountryType Country, EResourceType Resource, bool bFull);
 	UFUNCTION() void HandleMineLineRemoved(ECountryType Country, EResourceType Resource);
 	UFUNCTION() void HandleMineUpgradeChanged(ECountryType Country, EMineUpgradeType UpgradeType, int32 NewLevel);
+	UFUNCTION() void HandleProductAdded(FIntPoint ProductKey, int64 NewAmount);
+	UFUNCTION() void HandleProductConsumed(FIntPoint ProductKey, int64 NewAmount);
+	UFUNCTION() void HandleProductSold(ECountryType Port, FIntPoint ProductKey, FSellResult Result);
 };

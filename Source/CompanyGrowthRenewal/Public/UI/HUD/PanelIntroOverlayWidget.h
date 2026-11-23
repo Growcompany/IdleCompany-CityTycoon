@@ -28,7 +28,7 @@ enum class EPanelIntroAnchorAction : uint8
  * 조건부 Collapsed 앵커(DT 셀 0 으로 스킵된 조건 행, 비활성 탭 페이지 등)는
  * ResolveAnchor 가 정상 반환하므로 ShowStep 이 못 거른다. 그렇다고 즉시 판정할 수도 없다
  * ― 레이아웃 확정 전 1~2프레임은 진짜 앵커도 rect 가 무효다.
- * ⇒ 미해결을 누적해 상한을 넘을 때만 건너뛴다 (MissionGuideOverlayWidget::ExplainResolveTimeout 과 같은 패턴).
+ * ⇒ 미해결을 누적해 상한을 넘을 때만 건너뛴다.
  */
 inline EPanelIntroAnchorAction ResolvePanelIntroAnchorAction(
 	bool bAnchorResolved, bool bRectValid, float UnresolvedSeconds, float TimeoutSeconds)
@@ -56,6 +56,9 @@ public:
 	// InOwnerPanel = AnchorName 을 GetWidgetFromName 으로 찾을 대상.
 	// 재생할 스텝이 하나도 없으면 false — 호출자가 뷰포트에서 걷어내고 MarkSeen 도 하지 않는다
 	bool StartIntro(FName InPanelKey, UUserWidget* InOwnerPanel);
+
+	// ID·DT 단계는 항상 반환하고, 말풍선 배치까지 끝났을 때만 true다
+	bool GetCurrentIntroStep(FName& OutPanelKey, int32& OutStepIndex) const;
 
 	// StartIntro 전에 걸어야 첫 스텝부터 적용된다. 이름을 모르면 nullptr 를 돌려 기존 조회로 넘길 것
 	void SetAnchorResolver(const FPanelIntroAnchorResolver& InResolver) { AnchorResolver = InResolver; }

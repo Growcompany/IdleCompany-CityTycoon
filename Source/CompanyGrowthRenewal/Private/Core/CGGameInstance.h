@@ -6,20 +6,18 @@
 #include "Engine/GameInstance.h"
 #include "Engine/StreamableManager.h"
 #include "Global/GlobalAssetCache.h"
-#include "Level/CGLevelScriptBase.h"
 #include "Enum/CompanyType.h"
 #include "Enum/GachaTier.h"
 #include "Enum/MusicType.h"
-#include "Data/GachaRecruitmentData.h"
 #include "Data/FactorySaveData.h"
 #include "Data/RankingData.h"
+#include "Data/RankingVisitAwayClock.h"
 #include "Office/OfficeNeighborhoodSnapshot.h"
 #include "TimeCycle/TimeCycleContinuation.h"
 
 #include "CGGameInstance.generated.h"
 
 class ACGGameModeBase;
-class ACGLevelScriptBase;
 class UGlobalAssetCache;
 class ABuildingBaseActor;
 class UGameViewportClient;
@@ -39,8 +37,7 @@ enum class EOfficeMode : uint8
 	Normal          UMETA(DisplayName = "일반 관리"),
 	PromotionTest   UMETA(DisplayName = "승급 테스트"),
 	Training        UMETA(DisplayName = "직원 강화"),
-	FreeView        UMETA(DisplayName = "자유 관람"),
-	Skyline         UMETA(DisplayName = "스카이라인 개발")
+	FreeView        UMETA(DisplayName = "자유 관람")
 };
 
 /**
@@ -52,8 +49,8 @@ enum class ECurrentMapType : uint8
 	None            UMETA(DisplayName = "없음"),
 	MainMap         UMETA(DisplayName = "메인 맵"),
 	OfficeMap       UMETA(DisplayName = "오피스 맵"),
-	RecruitmentMap  UMETA(DisplayName = "채용 맵"),
-	WorldMap        UMETA(DisplayName = "세계지도 맵")
+	WorldMap        UMETA(DisplayName = "세계지도 맵"),
+	SkylineMap      UMETA(DisplayName = "스카이라인 맵")
 };
 
 UCLASS()
@@ -72,6 +69,9 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Level")
 	void TransitionToLevel(const FString& LevelName, int32 BackgroundIndex = 0);
 
+	// 전환을 시작했는가(true) 아니면 막혔는가(false: 채용 연출 중·전환 중·개발 재시도 응답 대기). 전환 뒤 상태를 함께 바꾸는 호출부용
+	bool TryTransitionToLevel(const FString& LevelName, int32 BackgroundIndex = 0);
+
 	UFUNCTION(BlueprintPure, Category = "Level")
 	bool IsLevelTransitionActive() const { return LevelTransitionState.IsValid(); }
 
@@ -85,12 +85,6 @@ public:
 
 private:
 	UPROPERTY()
-	ACGGameModeBase* CurrentInGameMode;
-
-	UPROPERTY()
-	ACGLevelScriptBase* CurrentLevelScript;
-
-	UPROPERTY()
 	APlayerController* CurrentPlayerController;
 
 	// 오피스 씬 관련 데이터 (레벨 전환 시 유지)
@@ -103,7 +97,7 @@ private:
 	UPROPERTY(Transient)
 	int32 PendingMainMapFocusBuildingIndex = INDEX_NONE;
 
-	// 도시 월드를 보존하지 않는 입장 시점의 시각 데이터. 채용 맵 왕복 동안 유지한다.
+	// 도시 월드를 보존하지 않는 입장 시점의 시각 데이터. 오피스에 머무는 동안 유지한다.
 	UPROPERTY(Transient)
 	FOfficeNeighborhoodSnapshot OfficeNeighborhoodSnapshot;
 
@@ -218,10 +212,6 @@ private:
 	void OnPostLoadMapWithWorld(UWorld* LoadedWorld);
 	EMusicType ResolveMusicTypeForCurrentMap() const;
 
-	// PlayFab 로그인 성공 → Firebase 토큰 교환 트리거 (설계서 §3.1)
-	FDelegateHandle PlayFabLoginHandle;
-	void HandlePlayFabLoginComplete(bool bSuccess);
-
 	// ===== 앱 라이프사이클 훅 — 백그라운드 진입 시 즉시 저장, 복귀 시 오프라인 catchup 재실행 =====
 	FDelegateHandle EnterBackgroundHandle;
 	FDelegateHandle EnterForegroundHandle;
@@ -256,21 +246,8 @@ public:
 		return GlobalAssetCache;
 	}
 
-
-	ACGGameModeBase* GetCurrentInGameMode() const
-	{
-		return CurrentInGameMode;
-	}
-
-	ACGLevelScriptBase* GetCurrentLevelScript() const
-	{
-		return CurrentLevelScript;
-	}
-
 	void SetCurrentPlayerController(APlayerController* playerController);
 	APlayerController* GetCurrentPlayerController();
-
-	void SetCurrentLevelScript(ACGLevelScriptBase* cgLevelScriptBase);
 
 public: 
 	UFUNCTION(BlueprintCallable, Category = "Save/Load")
@@ -290,6 +267,9 @@ public: // Office System
 
 	UFUNCTION(BlueprintCallable, Category = "Office")
 	void SetOfficeMode(EOfficeMode Mode);
+
+	// 그 건물의 사무실로 들어간다(일반 모드). 전환 중이거나 건물이 유효하지 않으면 false.
+	bool EnterOffice(ABuildingBaseActor* Building);
 
 	UFUNCTION(BlueprintCallable, Category = "Office")
 	EOfficeMode GetOfficeMode() const;
@@ -334,6 +314,9 @@ public: // Office System
 	void SetNextBuildingIndex(int32 InIndex) { NextBuildingIndex = InIndex; }
 
 public: // Map Type
+	// 현재 맵과 오피스 개발 상태를 기준으로 BGM을 동기화한다.
+	void RefreshMusicForCurrentMap();
+
 	UFUNCTION(BlueprintCallable, Category = "MapType")
 	void SetCurrentMapType(ECurrentMapType MapType) { CurrentMapType = MapType; }
 
@@ -342,34 +325,6 @@ public: // Map Type
 
 	UFUNCTION(BlueprintPure, Category = "MapType")
 	bool IsInOfficeMap() const { return CurrentMapType == ECurrentMapType::OfficeMap; }
-
-public: // Recruitment System
-	// 채용맵으로 전환 (가챠 결과를 저장 후 전환)
-	UFUNCTION(BlueprintCallable, Category = "Recruitment")
-	void TransitionToRecruitmentMap(const FGachaResultData& Result, int32 BackgroundIndex = 0);
-
-	// 채용 완료 후 오피스맵으로 복귀
-	UFUNCTION(BlueprintCallable, Category = "Recruitment")
-	void ReturnFromRecruitmentMap();
-
-	// 대기 중인 가챠 결과
-	UFUNCTION(BlueprintPure, Category = "Recruitment")
-	const FGachaResultData& GetPendingGachaResult() const { return PendingGachaResult; }
-
-	UFUNCTION(BlueprintCallable, Category = "Recruitment")
-	bool HasPendingGachaResult() const { return bHasPendingGachaResult; }
-
-private:
-	FGachaResultData PendingGachaResult;
-	bool bHasPendingGachaResult = false;
-
-	// 마지막 채용 직원 ID (OfficeMap 자동 선택용, 런타임 전용)
-	int32 LastRecruitedEmployeeID = INDEX_NONE;
-
-public:
-	void SetLastRecruitedEmployeeID(int32 ID) { LastRecruitedEmployeeID = ID; }
-	int32 GetLastRecruitedEmployeeID() const { return LastRecruitedEmployeeID; }
-	void ClearLastRecruitedEmployeeID() { LastRecruitedEmployeeID = INDEX_NONE; }
 
 	UFUNCTION(Exec)
 	void TestClothingRank(int32 RankValue);
@@ -384,10 +339,10 @@ public: // Visit Mode (랭킹 도시 방문)
 	UFUNCTION(BlueprintPure, Category = "Visit")
 	bool IsVisitMode() const;
 
-	void SetVisitData(const FCitySnapshot& InSnapshot, const FString& InPlayFabId, const FString& InDisplayName)
+	void SetVisitData(const FCitySnapshot& InSnapshot, const FString& InPid, const FString& InDisplayName)
 	{
 		VisitCitySnapshot = InSnapshot;
-		VisitTargetPlayFabId = InPlayFabId;
+		VisitTargetPid = InPid;
 		VisitTargetDisplayName = InDisplayName;
 	}
 
@@ -399,7 +354,7 @@ public: // Visit Mode (랭킹 도시 방문)
 			return;
 		}
 		VisitCitySnapshot = FCitySnapshot();
-		VisitTargetPlayFabId.Empty();
+		VisitTargetPid.Empty();
 		VisitTargetDisplayName.Empty();
 	}
 
@@ -410,11 +365,31 @@ public: // Visit Mode (랭킹 도시 방문)
 	const FString& GetVisitTargetDisplayName() const { return VisitTargetDisplayName; }
 
 	UFUNCTION(BlueprintPure, Category = "Visit")
-	const FString& GetVisitTargetPlayFabId() const { return VisitTargetPlayFabId; }
+	const FString& GetVisitTargetPid() const { return VisitTargetPid; }
+
+	/**
+	 * 방문 직전 저장부터 귀환 로드 뒤 정산까지 = 내 도시를 비운 상태. 이 동안 운영·재출시 틱은 멈춘다 ―
+	 * 그 사이 쌓은 돈은 귀환 로드가 디스크 값으로 덮어 버리고, 운영 경과만 남아 같은 시간을 잃는다.
+	 * 비운 시간은 귀환 때 오프라인 정산과 같은 경로(USaveLoadManager::SettleVisitAwayGains)로 한 번 지급한다.
+	 */
+	bool IsAwayOnVisit() const { return VisitAway.bActive; }
+
+	// 방문 중에 온 세션 오프라인 초(방문 중 백그라운드) ― 지금 쌓으면 귀환 로드가 버리므로 귀환 정산에 더한다
+	void DeferOfflineSecondsUntilVisitReturn(float OfflineSeconds) { VisitAway.DeferOfflineSeconds(OfflineSeconds); }
+
+	// 개발 2배속 선호. 사무실 위젯은 입장마다 새로 만들어지므로 세션 동안 여기서 기억한다(저장하지 않음).
+	bool PrefersFastDevelopment() const { return bPrefersFastDevelopment; }
+	void SetPrefersFastDevelopment(bool bInPrefers) { bPrefersFastDevelopment = bInPrefers; }
 
 private:
+	bool bPrefersFastDevelopment = false;
 	bool bIsVisitMode = false;
+	FRankingVisitAwayClock VisitAway;
+	// 방문 모드가 켜지는 순간(방문 직전 저장 바로 뒤) 시작한다
+	void BeginVisitAway();
+	// 내 도시 상태가 다시 살아 있는 순간(귀환 로드 직후 또는 방문 전환 실패 복원) 끝내고 비운 시간을 지급한다
+	void SettleVisitAway();
 	FCitySnapshot VisitCitySnapshot;
-	FString VisitTargetPlayFabId;
+	FString VisitTargetPid;
 	FString VisitTargetDisplayName;
 };

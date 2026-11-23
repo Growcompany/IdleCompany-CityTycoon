@@ -29,6 +29,27 @@ namespace EmployeeRarityDisplay
 	{
 		return Rarity == ELootBoxRarity::Common ? CommonColor() : FLinearColor::FromSRGBColor(FLootBoxRarityUtility::GetRarityColor(Rarity).ToFColor(false));
 	}
+
+	// 등급색의 색상은 두고 밝기만 내려 상대 휘도를 MaxLuminance 이하로 맞춘다 ― 밝은 판용 표를 따로 두지 않는다.
+	// 선형 RGB 를 한 배율로 줄이면 휘도도 같은 배율로 줄어 목표까지 바로 내릴 수 있다
+	FORCEINLINE FLinearColor DimToLuminance(const FLinearColor& Linear, float MaxLuminance)
+	{
+		const float Luminance = 0.2126f * Linear.R + 0.7152f * Linear.G + 0.0722f * Linear.B;
+		const float Scale = Luminance > MaxLuminance ? MaxLuminance / Luminance : 1.f;
+		return FLinearColor(Linear.R * Scale, Linear.G * Scale, Linear.B * Scale, 1.f);
+	}
+
+	// 밝은 판(휘도 약 0.85) 위 등급 글자 ― 휘도 0.15 이하 = 4.5:1 이상
+	FORCEINLINE FLinearColor InkOnLight(ELootBoxRarity Rarity)
+	{
+		return DimToLuminance(VividColor(Rarity), 0.15f);
+	}
+
+	// 흰 글자를 얹는 등급 배지 면 ― 휘도 0.22 이하 = 흰 글자 3.9:1 이상
+	FORCEINLINE FLinearColor BadgeFill(ELootBoxRarity Rarity)
+	{
+		return DimToLuminance(VividColor(Rarity), 0.22f);
+	}
 }
 
 namespace EmployeeWindowInk

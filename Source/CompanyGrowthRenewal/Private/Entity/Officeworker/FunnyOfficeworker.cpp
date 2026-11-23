@@ -458,10 +458,6 @@ void AFunnyOfficeworker::OnConstruction(const FTransform& Transform)
 	// 액터 전체(캡슐+메시+페이스플레인+안경) 균일 축소. CharacterMovement 가 매 틱 캡슐 바닥을 바닥에 재정렬하므로 발은 항상 지면.
 	SetActorScale3D(FVector(BodyScale));
 
-	// 에디터 프리뷰 정합: BP 뷰포트에서도 코스메틱이 몸에 붙어 보이게(스폰 시엔 ApplyWorkerCosmetics 가 권위 재적용).
-	// 본 소켓 트랜스폼은 스켈레탈 메시 에셋만 있으면 rest 포즈로 유효하므로 OnConstruction 에서도 동작.
-	FitAllCosmetics();
-
 #if WITH_EDITOR
 	// 에디터 뷰포트 프리뷰: 게임 월드(스폰)가 아닐 때만 실제 파이프라인을 돌려 파츠/틴트를 즉시 반영.
 	// (런타임 스폰 월드에선 IsGameWorld()==true → 스킵, GameMode 가 실제 직원 데이터로 권위 적용.)
@@ -824,11 +820,6 @@ void AFunnyOfficeworker::PreviewNextEmployee()
 	RerunConstructionScripts();  // OnConstruction 재실행 → 새 ID 의 개인 변주(스킨/헤어/옷 밝기) 즉시 반영
 }
 #endif
-
-void AFunnyOfficeworker::FitAllCosmetics()
-{
-	// 코스메틱 6종(넥타이/클로그L·R/벨트/카라/헤어/안경) 전부 리지드 스킨(LeaderPose) → 수동 트랜스폼 불필요(no-op).
-}
 
 TSoftObjectPtr<USkeletalMesh> AFunnyOfficeworker::ResolveSlotMesh(const UTableManagerSubsystem* Tables,
 	EFunnyPartSlot PartSlot, int32 InEmployeeID, EEmployeeGender InGender, bool* bOutHasSelection)

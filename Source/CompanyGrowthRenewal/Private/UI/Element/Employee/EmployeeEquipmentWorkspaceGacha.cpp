@@ -5,6 +5,7 @@
 #include "UI/Element/Gacha/GachaOddsCellWidget.h"
 #include "UI/Element/Buttons/GachaBannerButton.h"
 #include "UI/Element/Buttons/IconWithButtonWidget.h"
+#include "UI/Element/Gacha/GachaPullLabels.h"
 #include "UI/Panel/ShopPanelWidget.h"
 #include "UI/UIBase.h"
 #include "Manager/EmployeeEquipmentManagerSubsystem.h"
@@ -84,7 +85,7 @@ void UEmployeeEquipmentWorkspaceWidget::HandleTicketSelected(UCommonButtonBase* 
 {
     if (bUpdating || Index < 0 || Index >= UE_ARRAY_COUNT(TicketTypes)) return;
     CurrentTicketType = TicketTypes[Index];
-    if (TicketButtonGroup) TicketButtonGroup->SelectButtonAtIndex(Index);
+    if (TicketButtonGroup) TicketButtonGroup->SelectButtonAtIndex(Index, /*bAllowSound*/ false);
     DismissDialog();
     SetupBanners();
     RefreshGacha();
@@ -174,9 +175,8 @@ void UEmployeeEquipmentWorkspaceWidget::RefreshGacha()
     {
         const int32 Count = PullCounts[Index];
         PullButtons[Index]->SetIconResource(TicketIcon);
-        // 횟수는 비용 칸(×N 또는 보유/필요)이 말한다 — 문구에 다시 쓰면 좁은 버튼에서 넘친다
         PullButtons[Index]->SetItemCost(Quotes[Index].AvailableTickets, Count);
-        PullButtons[Index]->SetButtonText(LOCTEXT("TicketPullCTA", "뽑기"));
+        PullButtons[Index]->SetButtonText(GachaPullLabels::ActionText(Count));
     }
     if (GachaCostText) GachaCostText->SetText(FText::Format(LOCTEXT("TicketOnly", "{0} · 보유 {1}개"),
         GetItemTypeDisplayName(Banner->TicketType), FText::AsNumber(Quotes[0].AvailableTickets)));

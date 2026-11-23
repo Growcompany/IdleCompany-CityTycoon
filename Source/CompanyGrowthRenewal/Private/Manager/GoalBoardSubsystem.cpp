@@ -3,6 +3,7 @@
 #include "Manager/TableManagerSubsystem.h"
 #include "Manager/SaveLoadManager.h"
 #include "Manager/ResourceItemManager.h"
+#include "Manager/SideContentSubsystem.h"
 #include "Data/GameSaveData.h"
 #include "Data/GoalBoardLoadEvaluationRules.h"
 #include "Data/GrowthGoalRules.h"
@@ -56,12 +57,12 @@ void UGoalBoardSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 	}
 	if (UEmployeeManager* Employees = GetGameInstance()->GetSubsystem<UEmployeeManager>())
 	{
-		Employees->OnEmployeeExperienceChanged.AddWeakLambda(this, [this](int32) { RefreshRecommendation(); });
+		Employees->OnEmployeeExperienceChanged.AddWeakLambda(this, [this](int32) { QueueRefreshRecommendation(); });
 		Employees->OnEmployeeRosterChanged.AddUObject(this, &UGoalBoardSubsystem::RefreshRecommendation);
 	}
 	if (UItemInventoryManager* Items = GetGameInstance()->GetSubsystem<UItemInventoryManager>())
 	{
-		Items->OnItemChanged.AddWeakLambda(this, [this](EItemType, int32, int32) { RefreshRecommendation(); });
+		Items->OnItemChanged.AddWeakLambda(this, [this](EItemType, int32, int32) { QueueRefreshRecommendation(); });
 	}
 }
 
@@ -72,6 +73,8 @@ void UGoalBoardSubsystem::Deinitialize()
 		Items->OnItemChanged.RemoveAll(this);
 	}
 	FTSTicker::GetCoreTicker().RemoveTicker(ReadinessTickerHandle);
+	FTSTicker::GetCoreTicker().RemoveTicker(QueuedRefreshTickerHandle);
+	QueuedRefreshTickerHandle.Reset();
 	if (UEmployeeManager* Employees = GetGameInstance()->GetSubsystem<UEmployeeManager>())
 	{
 		Employees->OnEmployeeExperienceChanged.RemoveAll(this);
@@ -96,16 +99,16 @@ void UGoalBoardSubsystem::HandleGameDataLoaded()
 {
 	USaveLoadManager* SaveMgr = GetGameInstance()->GetSubsystem<USaveLoadManager>();
 	USaveGame_GameData* SaveData = SaveMgr ? SaveMgr->GetCurrentSaveData() : nullptr;
-	if (!SaveData)
-	{
-		return;
-	}
-	bUnlocked = SaveData->GameData.bGoalBoardUnlocked;
-	CompletedGoalIDs = SaveData->GameData.CompletedGoalIDs;
-	GoalEventProgressByID = SaveData->GameData.GoalEventProgressByID;
-	GoalSuccessCountsByID = SaveData->GameData.GoalSuccessCountsByID;
-	ReadyGoalIDs = SaveData->GameData.ReadyGoalIDs;
-	ActiveGuideGoalID = SaveData->GameData.ActiveGuideGoalID;
+	// 세이브가 없는 첫 실행(·로드 실패)도 로드 핸드오프다 ― 빈 상태가 곧 진짜 상태이므로 그대로 받아,
+	// 이 세션에서 일어난 해금·진행이 첫 저장부터 실린다(안 받으면 CollectSaveData 가 계속 건너뛰어 해금이 저장에 안 남는다)
+	const FGameSaveData EmptyGameData;
+	const FGameSaveData& Loaded = SaveData ? SaveData->GameData : EmptyGameData;
+	bUnlocked = Loaded.bGoalBoardUnlocked;
+	CompletedGoalIDs = Loaded.CompletedGoalIDs;
+	GoalEventProgressByID = Loaded.GoalEventProgressByID;
+	GoalSuccessCountsByID = Loaded.GoalSuccessCountsByID;
+	ReadyGoalIDs = Loaded.ReadyGoalIDs;
+	ActiveGuideGoalID = Loaded.ActiveGuideGoalID;
 	bLoadedFromSave = true;
 	bool bEvaluationDirty = false;
 	if (bUnlocked)
@@ -296,6 +299,8 @@ void UGoalBoardSubsystem::HandleConditionSignal(EMissionConditionType Type, int6
 	}
 	bChanged |= EvaluateAllGoals(false, false);
 	RefreshRecommendation();
+	// 본사 레벨 진행도가 그대로여도 채용 뒤 카드의 전체 직원 수는 달라진다.
+	if (!bChanged && Type == EMissionConditionType::RecruitGoalDiscipline) { OnGoalBoardChanged.Broadcast(); }
 	if (bChanged)
 	{
 		OnGoalBoardChanged.Broadcast();
@@ -498,6 +503,26 @@ void UGoalBoardSubsystem::BuildBoardEntriesFromTableManager(
 		FGoalBoardEntry Entry;
 		Entry.GoalID = GoalID;
 		Entry.Row = Row;
+		if (Row.ConditionType == EMissionConditionType::ReachHQLevel && Row.Desc.ToString().Contains(TEXT("{Need}")))
+		{
+			USaveLoadManager* HQSaveMgr = GetGameInstance()->GetSubsystem<USaveLoadManager>();
+			const USaveGame_GameData* HQSave = HQSaveMgr ? HQSaveMgr->GetCurrentSaveData() : nullptr;
+			bool bHQTargetFound = false;
+			const FHQLevelData HQTarget = TableMgr.GetHQLevelData(static_cast<int32>(Row.ConditionAmount), bHQTargetFound);
+			Entry.Row.Desc = FText::GetEmpty();
+			if (HQSave && bHQTargetFound)
+			{
+				int32 HQHave = 0;
+				for (const TPair<int32, FOfficeSaveData>& HQOffice : HQSave->GameData.OfficeDataMap)
+				{
+					HQHave += HQOffice.Value.EmployeeList.Num();
+				}
+				FFormatNamedArguments HQArgs;
+				HQArgs.Add(TEXT("Have"), FText::AsNumber(HQHave));
+				HQArgs.Add(TEXT("Need"), FText::AsNumber(HQTarget.RequiredEmployeeCount));
+				Entry.Row.Desc = FText::Format(Row.Desc, HQArgs);
+			}
+		}
 		Entry.State = GetGoalState(GoalID, Row);
 		Entry.ClaimCount = GoalSuccessCountsByID.FindRef(GoalID);
 		Entry.bPracticed = Entry.ClaimCount > 0;
@@ -557,6 +582,21 @@ FName SelectAfterClaim(const TArray<FGoalBoardEntry>& Entries, FName ClaimedGoal
 		const FName SuccessorID = Select(DirectSuccessors);
 		if (!SuccessorID.IsNone()) { return SuccessorID; }
 	}
+	// 반복 보상 잔량이 다음 성장 기회를 계속 가리지 않게 한다.
+	if (PreviousClaimCount > 0)
+	{
+		TArray<FGoalBoardEntry> Milestones;
+		for (const FGoalBoardEntry& Entry : Entries)
+		{
+			if (GrowthGoalRules::RepeatCap(Entry.Row) == 1 && Entry.bRecommendable
+				&& (Entry.State == EGoalState::InProgress || Entry.State == EGoalState::ReadyToClaim))
+			{
+				Milestones.Add(Entry);
+			}
+		}
+		const FName MilestoneID = Select(Milestones);
+		if (!MilestoneID.IsNone()) { return MilestoneID; }
+	}
 	return Select(Entries);
 }
 
@@ -610,8 +650,10 @@ bool UGoalBoardSubsystem::SetActiveGoal(FName GoalID)
 	return true;
 }
 
-bool UGoalBoardSubsystem::ClaimGoal(FName GoalID, int32 ExpectedClaimCount)
+bool UGoalBoardSubsystem::ClaimGoal(FName GoalID, int32 ExpectedClaimCount, int32 MaxFollowUpClaims,
+	FGoalClaimBatchResult* OutResult)
 {
+	if (OutResult) { *OutResult = FGoalClaimBatchResult(); }
 	if (!bUnlocked || bClaimInProgress || ExpectedClaimCount < 0) { return false; }
 	UTableManagerSubsystem* Tables = GetGameInstance()->GetSubsystem<UTableManagerSubsystem>();
 	USaveLoadManager* SaveMgr = GetGameInstance()->GetSubsystem<USaveLoadManager>();
@@ -623,7 +665,7 @@ bool UGoalBoardSubsystem::ClaimGoal(FName GoalID, int32 ExpectedClaimCount)
 		|| Count != ExpectedClaimCount || GetGoalState(GoalID, Row) != EGoalState::ReadyToClaim
 		|| Row.RewardMoney <= 0) { return false; }
 	const int64 MoneyBefore = Resources->GetResourceAmount(EResourceType::Money);
-	if (MoneyBefore < 0 || Row.RewardMoney > MAX_int64 - MoneyBefore) { return false; }
+	if (!CGRGoalClaimBatch::CanAddReward(MoneyBefore, 0, Row.RewardMoney)) { return false; }
 
 	// 자연 생산 진행은 보상 트랜잭션의 롤백 범위 밖에서 먼저 정산한다.
 	if (UManufacturingDevelopmentManager* Development = GetGameInstance()->GetSubsystem<UManufacturingDevelopmentManager>())
@@ -644,23 +686,32 @@ bool UGoalBoardSubsystem::ClaimGoal(FName GoalID, int32 ExpectedClaimCount)
 	const FName ActiveBefore = ActiveGuideGoalID;
 	bClaimInProgress = true;
 
-	GoalSuccessCountsByID.Add(GoalID, Count + 1);
-	CompletedGoalIDs.AddUnique(GoalID);
-	ReadyGoalIDs.Remove(GoalID);
-	if (Row.bCountActions)
+	FGoalClaimBatchResult Result;
+	TArray<FName> ClaimedGoalIDs;
+	ApplyClaimStep(*Resources, GoalID, Row, Count);
+	Result.ClaimedCount = 1;
+	Result.RewardMoney = Row.RewardMoney;
+	ClaimedGoalIDs.Add(GoalID);
+	// 이어 받는 목표는 앞 수령의 결과(해금·보유 Money·이월 진행)로 다시 판정한 보드에서 고른다.
+	for (int32 FollowUp = 0; FollowUp < MaxFollowUpClaims; ++FollowUp)
 	{
-		const int64 Remaining = FMath::Max<int64>(0,
-			GoalEventProgressByID.FindRef(GoalID) - GrowthGoalRules::TargetForClaim(Row, Count));
-		GoalEventProgressByID.Add(GoalID, Remaining);
+		TArray<FGoalBoardEntry> Entries;
+		GetBoardEntries(Entries);
+		const int32 NextIndex = CGRGoalClaimBatch::FindNextClaim(Entries);
+		if (NextIndex == INDEX_NONE) { break; }
+		const FGoalBoardEntry& Next = Entries[NextIndex];
+		if (!CGRGoalClaimBatch::CanAddReward(MoneyBefore, Result.RewardMoney, Next.Row.RewardMoney)) { break; }
+		ApplyClaimStep(*Resources, Next.GoalID, Next.Row, Next.ClaimCount);
+		++Result.ClaimedCount;
+		Result.RewardMoney += Next.Row.RewardMoney;
+		ClaimedGoalIDs.AddUnique(Next.GoalID);
 	}
-	else { GoalEventProgressByID.Remove(GoalID); }
-	TMap<EResourceType, int64> RewardResources = ResourcesBefore;
-	RewardResources.FindOrAdd(EResourceType::Money) += Row.RewardMoney;
-	Resources->SetAllResources(RewardResources, false);
-	EvaluateAllGoals(false, false);
-	TArray<FGoalBoardEntry> Entries;
-	GetBoardEntries(Entries);
-	ActiveGuideGoalID = CGRGrowthRecommendation::SelectAfterClaim(Entries, GoalID, Count);
+	// 추천 갱신(RefreshRecommendation 과 같은 규칙)까지 이 스냅샷에 담는다 ― 저장 뒤 추천이 바뀌어 지연 저장이 한 번 더 돌지 않게
+	TArray<FGoalBoardEntry> FinalEntries;
+	GetBoardEntries(FinalEntries);
+	const FName ActiveAfterClaims = ActiveGuideGoalID;
+	ActiveGuideGoalID = CGRGrowthRecommendation::SelectForRefresh(FinalEntries, ActiveGuideGoalID, LastAvailableGoalIDs);
+	const bool bRecommendationMoved = ActiveGuideGoalID != ActiveAfterClaims;
 
 	// 보상과 수령 회차를 같은 스냅샷에 저장한다. 저장 실패 때 UI에는 지급을 게시하지 않는다.
 	Candidate.ResourceBank = Resources->GetAllResources();
@@ -674,22 +725,72 @@ bool UGoalBoardSubsystem::ClaimGoal(FName GoalID, int32 ExpectedClaimCount)
 		ActiveGuideGoalID = ActiveBefore;
 		Resources->SetAllResources(ResourcesBefore, false);
 		bClaimInProgress = false;
-		UE_LOG(LogTemp, Error, TEXT("[GoalBoard] Claim save failed; restored %s"), *GoalID.ToString());
+		UE_LOG(LogTemp, Error, TEXT("[GoalBoard] Claim save failed; restored %s (+%d follow-up)"),
+			*GoalID.ToString(), Result.ClaimedCount - 1);
 		return false;
 	}
 	bClaimInProgress = false;
-	if (TrackedGoalID == GoalID) { SetTrackedGoal(NAME_None); }
+	// 받은 목표의 안내, 또는 추천이 다른 목표로 옮겨 가 맞지 않게 된 안내를 푼다
+	if (ClaimedGoalIDs.Contains(TrackedGoalID)
+		|| (bRecommendationMoved && !TrackedGoalID.IsNone() && TrackedGoalID != ActiveGuideGoalID))
+	{
+		SetTrackedGoal(NAME_None);
+	}
+	// 추천 기록을 먼저 맞춘다 ― 자원 알림에 이어 도는 추천 갱신이 같은 변경으로 보드를 한 번 더 알리지 않게
+	LastRecommendedGoalID = ActiveGuideGoalID;
+	LastAvailableGoalIDs.Reset();
+	for (const FGoalBoardEntry& Entry : FinalEntries)
+	{
+		if (Entry.bRecommendable) { LastAvailableGoalIDs.Add(Entry.GoalID); }
+	}
 	Resources->OnResourceChanged.Broadcast(EResourceType::Money, Resources->GetResourceAmount(EResourceType::Money));
-	RefreshRecommendation();
 	OnGoalBoardChanged.Broadcast();
-	UE_LOG(LogTemp, Log, TEXT("[GoalBoard] Claimed %s cycle=%d reward=%lld next=%s"),
-		*GoalID.ToString(), Count + 1, Row.RewardMoney, *ActiveGuideGoalID.ToString());
+	UE_LOG(LogTemp, Log, TEXT("[GoalBoard] Claimed %s cycle=%d claims=%d reward=%lld next=%s"),
+		*GoalID.ToString(), Count + 1, Result.ClaimedCount, Result.RewardMoney, *ActiveGuideGoalID.ToString());
+	if (OutResult) { *OutResult = Result; }
 	return true;
+}
+
+void UGoalBoardSubsystem::ApplyClaimStep(UResourceItemManager& Resources, FName GoalID, const FGoalTable& Row, int32 Count)
+{
+	GoalSuccessCountsByID.Add(GoalID, Count + 1);
+	CompletedGoalIDs.AddUnique(GoalID);
+	ReadyGoalIDs.Remove(GoalID);
+	if (Row.bCountActions)
+	{
+		const int64 Remaining = FMath::Max<int64>(0,
+			GoalEventProgressByID.FindRef(GoalID) - GrowthGoalRules::TargetForClaim(Row, Count));
+		GoalEventProgressByID.Add(GoalID, Remaining);
+	}
+	else { GoalEventProgressByID.Remove(GoalID); }
+	// 보유 Money 도 수령마다 올려 둔다 ― Money 도달형 목표가 다음 판정에서 이 보상을 본다.
+	TMap<EResourceType, int64> RewardResources = Resources.GetAllResources();
+	RewardResources.FindOrAdd(EResourceType::Money) += Row.RewardMoney;
+	Resources.SetAllResources(RewardResources, false);
+	EvaluateAllGoals(false, false);
+	TArray<FGoalBoardEntry> Entries;
+	GetBoardEntries(Entries);
+	ActiveGuideGoalID = CGRGrowthRecommendation::SelectAfterClaim(Entries, GoalID, Count);
 }
 
 void UGoalBoardSubsystem::HandleResourceChanged(EResourceType Type, int64 NewValue)
 {
-	RefreshRecommendation();
+	QueueRefreshRecommendation();
+}
+
+void UGoalBoardSubsystem::QueueRefreshRecommendation()
+{
+	if (QueuedRefreshTickerHandle.IsValid())
+	{
+		return;
+	}
+	QueuedRefreshTickerHandle = FTSTicker::GetCoreTicker().AddTicker(
+		FTickerDelegate::CreateWeakLambda(this, [this](float)
+		{
+			QueuedRefreshTickerHandle.Reset();
+			RefreshRecommendation();
+			return false;
+		}));
 }
 
 void UGoalBoardSubsystem::RefreshRecommendation()
@@ -1009,7 +1110,7 @@ int32 UGoalBoardSubsystem::GetGuideBuildingIndex(FName GoalID) const
 						&& Employees->CanAllocateAnyStatPoint(Employee.EmployeeID))
 					|| (Row.ConditionType == EMissionConditionType::EnhanceFirstEmployee
 						&& Employee.EnhancementLevel < UEmployeeManager::MaxEnhancementLevel
-						&& Money >= UEmployeeManager::GetEnhanceCost(Employee.EnhancementLevel))) { return BuildingIndex; }
+						&& Money >= Employees->GetEffectiveEnhanceCost(Employee.EnhancementLevel))) { return BuildingIndex; }
 			}
 			break;
 		case EMissionConditionType::UpgradeFirstWorkstation:
@@ -1079,6 +1180,12 @@ bool UGoalBoardSubsystem::IsGoalReady(FName GoalID, const FGoalTable& Row) const
 	case EMissionConditionType::EnhanceBuildingStat:
 	case EMissionConditionType::ReserveManufacturingProduct:
 		return GetGuideBuildingIndex(GoalID) != INDEX_NONE;
+	case EMissionConditionType::OpenSkylineLobby:
+	{
+		const USideContentSubsystem* Side = GetGameInstance()->GetSubsystem<USideContentSubsystem>();
+		USaveLoadManager* SaveMgr = GetGameInstance()->GetSubsystem<USaveLoadManager>();
+		return Side && SaveMgr && SaveMgr->GetHQLevel() >= Side->GetSkylineRequiredHQLevel();
+	}
 	case EMissionConditionType::UpgradeFactoryStats:
 	{
 		const ABrickFactory* Factory = Cast<ABrickFactory>(UGameplayStatics::GetActorOfClass(GetWorld(), ABrickFactory::StaticClass()));

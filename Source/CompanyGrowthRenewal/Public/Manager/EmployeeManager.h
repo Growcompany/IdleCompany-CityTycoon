@@ -13,6 +13,7 @@
 #include "Enum/GachaTier.h"
 #include "Enum/ItemType.h"
 #include "Enum/EmployeeState.h"
+#include "Enum/MissionTypes.h"
 
 #include "EmployeeManager.generated.h"
 
@@ -119,10 +120,6 @@ public:
     virtual void Initialize(FSubsystemCollectionBase& Collection) override;
     virtual void Deinitialize() override;
 
-    // Employee 고용 (부서 지정, 강화 레벨 기본 0 = 인턴)
-    UFUNCTION(BlueprintCallable)
-    bool HireEmployee(EEmployeeDepartment Department, int32 EnhancementLevel = 0);
-
     // 카드 데이터 기반 직원 고용 (채용 카드용 - 외모, 이름, 스탯 등 유지)
     UFUNCTION(BlueprintCallable)
     bool HireEmployeeFromCard(const FEmployeeInstance& CardData, int32 BuildingIndex, bool bShouldSave = true);
@@ -182,6 +179,10 @@ public:
     UFUNCTION(BlueprintCallable)
     TArray<FEmployeeInstance> GetActiveEmployeesInBuilding(int32 BuildingIndex) const;
 
+    // GetActiveEmployeesInBuilding 과 같은 기준을 사본 없이 순회한다 (C++ 전용, 틱 경로용).
+    // 콜백 안에서 로스터를 바꾸는 호출(고용·해고·배치)을 하지 말 것 — 순회 중인 명부가 무효가 된다.
+    void ForEachActiveEmployeeInBuilding(int32 BuildingIndex, TFunctionRef<void(const FEmployeeInstance&)> Visitor) const;
+
     // 특정 건물 소속 미배치(벤치) 직원 목록 — 책상 로스터 피커용
     UFUNCTION(BlueprintCallable)
     TArray<FEmployeeInstance> GetUnassignedEmployeesInBuilding(int32 BuildingIndex) const;
@@ -234,7 +235,7 @@ public:
     UFUNCTION(BlueprintCallable)
     void SetEmployeesForBuilding(int32 BuildingIndex, const TArray<FEmployeeInstance>& Employees);
 
-    // [dev 프리셋] 직원 배치 생성. HireEmployee 의 bPortraitCapturing 가드(false 반환으로 루프를 조용히 깸)와
+    // [dev 프리셋] 직원 배치 생성. 초상화 촬영 중 거부 가드(false 반환으로 루프를 조용히 깸)와
     // 재화 차감을 건너뛰고, 가챠와 같은 규칙으로 스탯/직능을 만든다. RandomSeed 로 매 실행 동일 로스터.
     void SeedEmployeesForBuilding(int32 BuildingIndex, int32 Count, int32 LevelMin, int32 LevelMax,
         int32 EnhanceMin, int32 EnhanceMax, int32 RandomSeed);
@@ -295,7 +296,7 @@ public:
     bool CanLevelUpEmployee(int32 EmployeeID) const;
 
     UFUNCTION(BlueprintCallable, Category = "Employee Training")
-    bool LevelUpEmployee(int32 EmployeeID);
+    bool LevelUpEmployee(int32 EmployeeID, bool bPlaySound = true);
 
     UFUNCTION(BlueprintPure, Category = "Employee Training")
     int32 GetAvailableStatPoints(int32 EmployeeID) const;
@@ -422,7 +423,7 @@ private:
     UCloudEconomySubsystem* GetCloudEconomy() const;
 
     // 레벨업 시각/UI 효과 (워커 위치 Niagara + 알림 문구)
-    void PlayLevelUpEffects(int32 EmployeeID, int32 NewLevel);
+    void PlayLevelUpEffects(int32 EmployeeID, int32 NewLevel, bool bPlaySound);
 
     // 레벨업 이펙트 Niagara (워커 위치 스폰)
     TSoftObjectPtr<UNiagaraSystem> LevelUpVFX = TSoftObjectPtr<UNiagaraSystem>(
@@ -445,6 +446,16 @@ public:
     // ★E → E+1 시도 Money 비용 (마일스톤형 지수 곡선, 튜닝 노브)
     UFUNCTION(BlueprintPure)
     static int64 GetEnhanceCost(int32 EnhancementLevel);
+
+    // 튜토리얼 별 강화 미션의 첫 강화(★0→1)는 무료·확정 성공 — 돈이 모자라 배울 걸음에서 막히지 않게
+    static bool IsTutorialFreeEnhance(EMissionConditionType ActiveCondition, int32 EnhancementLevel)
+    {
+        return ActiveCondition == EMissionConditionType::EnhanceFirstEmployee && EnhancementLevel == 0;
+    }
+    bool IsTutorialFreeEnhance(int32 EnhancementLevel) const;
+
+    // 실제로 낼 비용 — 튜토리얼 첫 강화면 0
+    int64 GetEffectiveEnhanceCost(int32 EnhancementLevel) const;
 
     // 성공/유지/하락 3구간 확률 (UI 공개용). 합 = 1.
     void GetEnhanceOdds(int32 EnhancementLevel, float& OutSuccess, float& OutMaintain, float& OutDowngrade) const;
@@ -475,8 +486,6 @@ protected:
     int32 NextInstanceID = 1;
 
 private:
-    FEmployeeInstance CreateEmployeeInstance(EEmployeeDepartment Department);
-
     // 선택한 EmpolyeeID
     UPROPERTY()
     int32 SelectedEmployeeID = -1;  // -1은 선택 없음
@@ -487,14 +496,16 @@ public:
 
 private:
     void EnsureDataTablesLoaded();
-    EEmployeeGender GenerateRandomGender();
     // 등급 전용 통짜 행이 있으면 그 풀, 없으면 별명 핸들 공통 풀에서 1행 추첨
     const FEmployeeHandleData* PickNameRow(const FString& Language, ELootBoxRarity Rarity);
     // 핸들과 글자가 겹치지 않는 성을 뽑는다
     FString PickSurname(const FString& Language, const FString& Handle);
 
-    UDataTable* LastNameDataTable = nullptr;
-    UDataTable* FirstNameDataTable = nullptr;
+    UPROPERTY()
+    TObjectPtr<UDataTable> LastNameDataTable = nullptr;
+
+    UPROPERTY()
+    TObjectPtr<UDataTable> FirstNameDataTable = nullptr;
 
     // TableManager mutable로 const성을 유지하면서 물리적으로는 변경 가능
     UPROPERTY()

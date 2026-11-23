@@ -226,13 +226,37 @@ void UOfflineReportModalWidget::SetReportData(float InTotalGained, float InOffli
 		}
 		else
 		{
+			// 재출시로 번 건물은 건물 줄 대신 「재출시」 한 줄로 묶는다 ― 같은 돈이 두 줄에 보이지 않게
+			double RerunGain = 0.0;
+			int32 RerunTicketsUsed = 0;
 			for (const FOfflineGainEntry& Entry : SortedEntries)
 			{
+				if (Entry.bRerun)
+				{
+					RerunGain += Entry.ActualGain;
+					RerunTicketsUsed += Entry.RerunTickets;
+					continue;
+				}
 				if (UOfflineGainRowWidget* RowWidget = CreateWidget<UOfflineGainRowWidget>(this, RowClass))
 				{
 					RowWidget->SetRowData(Entry);
 					// C++ 로 추가한 슬롯은 패딩 0 → 행이 딱 붙는다. 스펙 §3 간격 10 을 슬롯 하단 패딩으로.
 					if (UVerticalBoxSlot* BoxSlot = RowBox->AddChildToVerticalBox(RowWidget))
+					{
+						BoxSlot->SetPadding(FMargin(0.0f, 0.0f, 0.0f, 10.0f));
+					}
+				}
+			}
+			if (RerunGain > 0.0)
+			{
+				if (UOfflineGainRowWidget* RerunRow = CreateWidget<UOfflineGainRowWidget>(this, RowClass))
+				{
+					RerunRow->SetSummaryRow(NSLOCTEXT("OfflineReport", "RerunRowTitle", "재출시"),
+						RerunTicketsUsed > 0
+							? FText::Format(NSLOCTEXT("OfflineReport", "RerunRowTickets", "재출시권 {0}장 사용"), FText::AsNumber(RerunTicketsUsed))
+							: FText::GetEmpty(),
+						RerunGain);
+					if (UVerticalBoxSlot* BoxSlot = RowBox->AddChildToVerticalBox(RerunRow))
 					{
 						BoxSlot->SetPadding(FMargin(0.0f, 0.0f, 0.0f, 10.0f));
 					}

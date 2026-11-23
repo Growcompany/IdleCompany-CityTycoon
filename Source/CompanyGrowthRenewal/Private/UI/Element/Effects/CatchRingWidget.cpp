@@ -159,6 +159,7 @@ void UCatchRingWidget::SetWorker(AOfficeworker* InWorker)
 		}
 		UnbindCarry();
 		ResetPressState();
+		WorkerReaction = InWorker ? InWorker->FindComponentByClass<UEmployeeReactionComponent>() : nullptr;
 	}
 	Worker = InWorker;
 
@@ -209,8 +210,7 @@ void UCatchRingWidget::HandleRingClicked()
 
 UEmployeeReactionComponent* UCatchRingWidget::GetWorkerReaction() const
 {
-	const AOfficeworker* W = Worker.Get();
-	return W ? W->FindComponentByClass<UEmployeeReactionComponent>() : nullptr;
+	return Worker.IsValid() ? WorkerReaction.Get() : nullptr;
 }
 
 void UCatchRingWidget::ResetPressState()

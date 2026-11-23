@@ -5,7 +5,11 @@
 #include "Manager/EmployeeManager.h"
 #include "Manager/MissionManagerSubsystem.h"
 #include "Manager/UIManagerSubsystem.h"
+#include "Manager/CloudEconomySubsystem.h"
 #include "Data/GameSaveData.h"
+#include "Data/CloudEconomyData.h"
+#include "Data/RewardGrant.h"
+#include "Global/CGDevSettings.h"
 #include "Utils/EmployeeEquipmentTransactionRules.h"
 #include "Misc/PackageName.h"
 #include "Engine/GameInstance.h"
@@ -72,8 +76,6 @@ void UEmployeeEquipmentManagerSubsystem::Initialize(FSubsystemCollectionBase& Co
 void UEmployeeEquipmentManagerSubsystem::Deinitialize()
 {
     if (USaveLoadManager* SaveMgr = GetGameInstance()->GetSubsystem<USaveLoadManager>()) SaveMgr->OnGameDataLoaded.RemoveAll(this);
-    if (UMissionManagerSubsystem* Missions = GetGameInstance()->GetSubsystem<UMissionManagerSubsystem>()) Missions->OnMissionCompleted.Remove(MissionCompletedHandle);
-    MissionCompletedHandle.Reset();
     Super::Deinitialize();
 }
 
@@ -82,17 +84,7 @@ void UEmployeeEquipmentManagerSubsystem::HandleLoaded()
     State = FEmployeeEquipmentState();
     if (USaveLoadManager* SaveMgr = GetGameInstance()->GetSubsystem<USaveLoadManager>())
         if (const USaveGame_GameData* Save = SaveMgr->GetCurrentSaveData()) RestoreState(Save->GameData.EmployeeEquipmentState);
-    // 미션 매니저가 직원 매니저를 거쳐 이 매니저에 의존한다 ― InitializeDependency 대신 로드 뒤 한 번 구독한다
-    if (!MissionCompletedHandle.IsValid())
-        if (UMissionManagerSubsystem* Missions = GetGameInstance()->GetSubsystem<UMissionManagerSubsystem>())
-            MissionCompletedHandle = Missions->OnMissionCompleted.AddUObject(this, &UEmployeeEquipmentManagerSubsystem::HandleMissionCompleted);
     OnEquipmentChanged.Broadcast();
-}
-
-void UEmployeeEquipmentManagerSubsystem::HandleMissionCompleted(FName MissionId, const FMissionTable& Mission)
-{
-    const UMissionManagerSubsystem* Missions = GetGameInstance()->GetSubsystem<UMissionManagerSubsystem>();
-    if (Missions && Missions->IsTutorialCompleted()) TryGrantStarterTickets();
 }
 
 void UEmployeeEquipmentManagerSubsystem::RestoreState(const FEmployeeEquipmentState& InState) { State = InState; }
@@ -169,6 +161,44 @@ FEmployeeEquipmentResult UEmployeeEquipmentManagerSubsystem::GetOperation(const 
 }
 
 bool UEmployeeEquipmentManagerSubsystem::IsCatalogValid(FString& OutError) const
+{
+    // 트랜잭션마다 모든 정의의 아이콘·메시 패키지를 디스크에서 찾지 않도록, 카탈로그 식별값이 같으면 직전 판정을 재사용한다
+    const UTableManagerSubsystem* Tables = GetGameInstance()->GetSubsystem<UTableManagerSubsystem>();
+    const FEmployeeEquipmentEconomyRow* Economy = Tables ? Tables->GetEmployeeEquipmentEconomy() : nullptr;
+    const FName CatalogVersion = Economy ? Economy->CatalogVersion : NAME_None;
+    const int32 Definitions = Tables ? Tables->GetEmployeeEquipmentDefinitions().Num() : 0;
+    const int32 Effects = Tables ? Tables->GetEmployeeEquipmentEffects().Num() : 0;
+    const int32 Appearances = Tables ? Tables->GetEmployeeEquipmentAppearances().Num() : 0;
+    const int32 Grades = Tables ? Tables->GetEmployeeEquipmentGrades().Num() : 0;
+    const int32 Slots = Tables ? Tables->GetEmployeeEquipmentSlots().Num() : 0;
+    const int32 Banners = Tables ? Tables->GetEmployeeEquipmentBanners().Num() : 0;
+    const bool bSameCatalog = bCatalogValidationCached
+        && CatalogValidationKey.Tables.Get() == Tables
+        && CatalogValidationKey.CatalogVersion == CatalogVersion
+        && CatalogValidationKey.Definitions == Definitions
+        && CatalogValidationKey.Effects == Effects
+        && CatalogValidationKey.Appearances == Appearances
+        && CatalogValidationKey.Grades == Grades
+        && CatalogValidationKey.Slots == Slots
+        && CatalogValidationKey.Banners == Banners;
+    if (!bSameCatalog)
+    {
+        bCatalogValidationResult = ValidateCatalog(CatalogValidationError);
+        CatalogValidationKey.Tables = Tables;
+        CatalogValidationKey.CatalogVersion = CatalogVersion;
+        CatalogValidationKey.Definitions = Definitions;
+        CatalogValidationKey.Effects = Effects;
+        CatalogValidationKey.Appearances = Appearances;
+        CatalogValidationKey.Grades = Grades;
+        CatalogValidationKey.Slots = Slots;
+        CatalogValidationKey.Banners = Banners;
+        bCatalogValidationCached = true;
+    }
+    OutError = CatalogValidationError;
+    return bCatalogValidationResult;
+}
+
+bool UEmployeeEquipmentManagerSubsystem::ValidateCatalog(FString& OutError) const
 {
     const UTableManagerSubsystem* Tables = GetGameInstance()->GetSubsystem<UTableManagerSubsystem>();
     const FEmployeeEquipmentEconomyRow* Economy = Tables ? Tables->GetEmployeeEquipmentEconomy() : nullptr;
@@ -382,7 +412,188 @@ bool UEmployeeEquipmentManagerSubsystem::GrantDefinition(FName DefinitionId, con
     return true;
 }
 
+bool UEmployeeEquipmentManagerSubsystem::NeedsServerConsume(const FEmployeeEquipmentRequest& Request)
+{
+    return Request.Command == EEquipmentCommand::Pull
+        || (Request.Command == EEquipmentCommand::Enhance && Request.MaterialMode == EEquipmentMaterialMode::Core);
+}
+
+FName UEmployeeEquipmentManagerSubsystem::GetPullConsumeReason()
+{
+    static const FName Reason(TEXT("equipment.pull"));
+    return Reason;
+}
+
+FName UEmployeeEquipmentManagerSubsystem::GetEnhanceConsumeReason()
+{
+    static const FName Reason(TEXT("equipment.enhance"));
+    return Reason;
+}
+
+FMissionReward UEmployeeEquipmentManagerSubsystem::MakeStarterReward(const FEmployeeEquipmentEconomyRow& Economy)
+{
+    FMissionReward Reward;
+    Reward.ItemType = EItemType::EmployeeEquipmentTicketNormal;
+    Reward.ItemAmount = Economy.StarterTickets;
+    return Reward;
+}
+
+bool UEmployeeEquipmentManagerSubsystem::CountDismantleGrades(const TArray<FGuid>& InstanceIds, TArray<int32>& OutGradeCounts) const
+{
+    OutGradeCounts.Init(0, int32(EEmployeeEquipmentGrade::Count));
+    const UTableManagerSubsystem* Tables = GetGameInstance()->GetSubsystem<UTableManagerSubsystem>();
+    if (!Tables) return false;
+    for (const FGuid& Id : InstanceIds)
+    {
+        const FEmployeeEquipmentInstance* Instance = FindInstance(Id);
+        const FEmployeeEquipmentDefinitionRow* Definition = Instance ? Tables->FindEmployeeEquipmentDefinition(Instance->DefinitionId) : nullptr;
+        if (!Definition || Definition->Grade >= EEmployeeEquipmentGrade::Count) return false;
+        ++OutGradeCounts[int32(Definition->Grade)];
+    }
+    return true;
+}
+
+FEmployeeEquipmentResult UEmployeeEquipmentManagerSubsystem::RejectNow(const FEmployeeEquipmentRequest& Request, FName ErrorCode)
+{
+    FEmployeeEquipmentResult Result; Result.OperationId = Request.OperationId; Result.ErrorCode = ErrorCode; Result.Revision = State.Revision; Result.CatalogVersion = Request.CatalogVersion;
+    UE_LOG(LogTemp, Warning, TEXT("[EmployeeEquipment] Rejected %s: %s"), *Request.OperationId.ToString(), *ErrorCode.ToString());
+    OnOperationFailed.Broadcast(Result);
+    return Result;
+}
+
 FEmployeeEquipmentResult UEmployeeEquipmentManagerSubsystem::Execute(const FEmployeeEquipmentRequest& Request)
+{
+    const bool bServerEconomy = UCGDevSettings::IsServerEconomy();
+    const bool bReplay = State.CompletedOperations.Contains(Request.OperationId);
+    // 뽑기·코어 강화의 대가는 서버가 먼저 깎는다 ― 여기서 기기만 커밋하면 대가 없는 효과가 된다
+    if (bServerEconomy && !bReplay && NeedsServerConsume(Request)) return RejectNow(Request, TEXT("ServerRequestRequired"));
+
+    // 분해 코어는 등급으로 정해진다 ― 커밋이 인스턴스를 지우기 전에 등급별 개수를 센다
+    TArray<int32> DismantleGrades;
+    if (bServerEconomy && !bReplay && Request.Command == EEquipmentCommand::Dismantle && !CountDismantleGrades(Request.InstanceIds, DismantleGrades))
+    {
+        return RejectNow(Request, TEXT("DuplicateOrMissingInstance"));
+    }
+
+    FEmployeeEquipmentResult Result;
+    {
+        TGuardValue<bool> LedgerGuard(bServerLedgerItems, bServerEconomy);
+        Result = ExecuteCommand(Request);
+    }
+    if (!bServerEconomy || bReplay || !Result.bCommitted) return Result;
+
+    // 서버 몫은 커밋된 뒤에만 수령 출처로 받는다. 출처 키가 거래 GUID·계정 1회라 재시도해도 서버는 한 번만 준다
+    UGameInstance* GI = GetGameInstance();
+    if (Request.Command == EEquipmentCommand::Dismantle && Result.CoreDelta > 0)
+    {
+        FMissionReward Cores;
+        Cores.ItemType = EItemType::EmployeeEquipmentCore;
+        Cores.ItemAmount = Result.CoreDelta;
+        FRewardGrant::Commit(GI, { Cores }, { CloudRewardSource::EquipmentDismantle(DismantleGrades, Request.OperationId) });
+    }
+    else if (Request.Command == EEquipmentCommand::ClaimStarter)
+    {
+        const UTableManagerSubsystem* Tables = GI->GetSubsystem<UTableManagerSubsystem>();
+        const FEmployeeEquipmentEconomyRow* Economy = Tables ? Tables->GetEmployeeEquipmentEconomy() : nullptr;
+        if (!Economy) return Result;
+        FRewardGrant::Commit(GI, { MakeStarterReward(*Economy) }, { CloudRewardSource::EquipmentStarter() });
+    }
+    else
+    {
+        return Result;
+    }
+    // 수령 저널을 방금 커밋한 장비 상태와 함께 디스크에 남긴다(요청은 다음 틱에 나간다)
+    if (USaveLoadManager* SaveMgr = GI->GetSubsystem<USaveLoadManager>()) SaveMgr->SaveGameData();
+    return Result;
+}
+
+FName UEmployeeEquipmentManagerSubsystem::PreflightServerConsume(const FEmployeeEquipmentRequest& Request, FName& OutReason, EItemType& OutItem, int32& OutAmount)
+{
+    OutReason = NAME_None; OutItem = EItemType::None; OutAmount = 0;
+    if (bExecuting || bServerConsumePending) return TEXT("Busy");
+    if (!Request.OperationId.IsValid()) return TEXT("InvalidOperationId");
+    if (Request.ExpectedRevision != State.Revision) return TEXT("RevisionMismatch");
+    USaveLoadManager* SaveMgr = GetGameInstance()->GetSubsystem<USaveLoadManager>();
+    const UTableManagerSubsystem* Tables = GetGameInstance()->GetSubsystem<UTableManagerSubsystem>();
+    FString CatalogError;
+    if (!SaveMgr || !Tables || !SaveMgr->CanCommitEquipmentTransaction()) return TEXT("StateNotReady");
+    if (!IsCatalogValid(CatalogError)) return TEXT("CatalogInvalid");
+    if (Request.CatalogVersion != Tables->GetEmployeeEquipmentEconomy()->CatalogVersion) return TEXT("CatalogChanged");
+
+    // 실제 커밋과 같은 후보 판정을 기기 수량(서버 상태의 캐시)으로 저장 없이 돌린다 ― 지금 커밋하면 실패할 요청에 서버 대가를 내지 않는다
+    FGameSaveData Scratch;
+    if (!SaveMgr->BuildCurrentSnapshot(Scratch)) return TEXT("StateNotReady");
+    FEmployeeEquipmentResult DryRun;
+    {
+        TGuardValue<bool> LocalItems(bServerLedgerItems, false);
+        if (!BuildCandidate(Request, Scratch, DryRun)) return DryRun.ErrorCode.IsNone() ? FName(TEXT("Rejected")) : DryRun.ErrorCode;
+    }
+    if (Request.Command == EEquipmentCommand::Pull)
+    {
+        OutReason = GetPullConsumeReason();
+        OutItem = DryRun.TicketType;
+        OutAmount = DryRun.SpentTickets;
+    }
+    else
+    {
+        OutReason = GetEnhanceConsumeReason();
+        OutItem = EItemType::EmployeeEquipmentCore;
+        OutAmount = -DryRun.CoreDelta;
+    }
+    return (OutAmount > 0 && OutItem != EItemType::None) ? NAME_None : FName(TEXT("Rejected"));
+}
+
+void UEmployeeEquipmentManagerSubsystem::RequestExecute(const FEmployeeEquipmentRequest& Request, FOnEquipmentExecuted Done)
+{
+    if (!UCGDevSettings::IsServerEconomy() || !NeedsServerConsume(Request) || State.CompletedOperations.Contains(Request.OperationId))
+    {
+        Done.ExecuteIfBound(Execute(Request));
+        return;
+    }
+
+    FName Reason;
+    EItemType Item = EItemType::None;
+    int32 Amount = 0;
+    const FName Rejected = PreflightServerConsume(Request, Reason, Item, Amount);
+    UCloudEconomySubsystem* Cloud = GetGameInstance()->GetSubsystem<UCloudEconomySubsystem>();
+    if (!Rejected.IsNone() || !Cloud)
+    {
+        Done.ExecuteIfBound(RejectNow(Request, Rejected.IsNone() ? FName(TEXT("StateNotReady")) : Rejected));
+        return;
+    }
+
+    // 대가(티켓·코어)는 서버가 깎고 응답 state 가 기기 인벤토리를 맞춘다. 장비 결과는 서버 확정 뒤 기기에서 커밋한다
+    bServerConsumePending = true;
+    Cloud->RequestConsume(Reason, FCloudEconomyData::ItemTypeToName(Item), Amount,
+        UCloudEconomySubsystem::FOnCloudOp::CreateWeakLambda(this, [this, Request, Done, Reason, Amount](const FCloudOpResult& OpResult)
+    {
+        bServerConsumePending = false;
+        if (!OpResult.bOk)
+        {
+            Done.ExecuteIfBound(RejectNow(Request, OpResult.Code.IsNone() ? FName(TEXT("ServerRejected")) : OpResult.Code));
+            return;
+        }
+        if (OpResult.bReplayed)
+        {
+            // 앞선 시도가 이미 효과를 커밋한 결제의 리플레이 ― 다시 굴리지 않는다
+            Done.ExecuteIfBound(RejectNow(Request, TEXT("AlreadyApplied")));
+            return;
+        }
+        FEmployeeEquipmentResult Result;
+        {
+            TGuardValue<bool> LedgerGuard(bServerLedgerItems, true);
+            Result = ExecuteCommand(Request);
+        }
+        if (!Result.bCommitted)
+        {
+            UE_LOG(LogTemp, Error, TEXT("[EmployeeEquipment] 서버가 %s x%d 를 소모했는데 기기 커밋이 실패했다(%s) ― 대가만 빠졌다"),
+                *Reason.ToString(), Amount, *Result.ErrorCode.ToString());
+        }
+        Done.ExecuteIfBound(Result);
+    }));
+}
+
+FEmployeeEquipmentResult UEmployeeEquipmentManagerSubsystem::ExecuteCommand(const FEmployeeEquipmentRequest& Request)
 {
     FEmployeeEquipmentResult Result; Result.OperationId = Request.OperationId; Result.Revision = State.Revision; Result.CatalogVersion = Request.CatalogVersion;
     const FString Fingerprint = EmployeeEquipmentRules::FingerprintRequest(Request);
@@ -418,7 +629,8 @@ FEmployeeEquipmentResult UEmployeeEquipmentManagerSubsystem::Execute(const FEmpl
                 Candidate.EmployeeEquipmentState.Revision = Result.Revision;
                 FEmployeeEquipmentOperationReceipt Receipt; Receipt.RequestHash = Fingerprint; Receipt.Result = Result;
                 Candidate.EmployeeEquipmentState.CompletedOperations.Add(Request.OperationId, Receipt);
-                if (!Result.GrantedInstances.IsEmpty()) Candidate.EmployeeEquipmentState.UnseenResultIds.Add(Request.OperationId);
+                // 영수증은 거래마다 지급 인스턴스 사본을 들고 쌓인다(30연이면 30개) ― 멱등에 필요한 최근 몫만 같은 스냅샷에 남긴다
+                EmployeeEquipmentRules::PruneOperationReceipts(Candidate.EmployeeEquipmentState);
                 if (!SaveMgr->CommitEquipmentSnapshot(Candidate))
                 {
                     Result = FEmployeeEquipmentResult(); Result.OperationId = Request.OperationId; Result.ErrorCode = TEXT("SaveFailed"); Result.Revision = State.Revision;
@@ -446,7 +658,9 @@ bool UEmployeeEquipmentManagerSubsystem::BuildCandidate(const FEmployeeEquipment
         const FEmployeeEquipmentBannerRow* Banner = Tables->FindEmployeeEquipmentBanner(Request.BannerId);
         if (!Banner || !IsBannerActive(*Banner, FDateTime::UtcNow())) return Fail(OutResult, TEXT("BannerUnavailable"));
         FEmployeeEquipmentPullQuote Quote;
-        if (!EmployeeEquipmentRules::QuoteTicketPull(Request.BannerId, Banner->TicketType, Request.Count, Candidate.ItemInventory.FindRef(Banner->TicketType), Quote)) return Fail(OutResult, Quote.ErrorCode);
+        // 서버 장부 커밋은 서버가 티켓을 이미 확인·소모했다 ― 응답 state 로 줄어든 기기 캐시로 다시 판정하지 않는다
+        const int32 AvailableTickets = bServerLedgerItems ? Request.Count : Candidate.ItemInventory.FindRef(Banner->TicketType);
+        if (!EmployeeEquipmentRules::QuoteTicketPull(Request.BannerId, Banner->TicketType, Request.Count, AvailableTickets, Quote)) return Fail(OutResult, Quote.ErrorCode);
         if (!Quote.bCanPull) return Fail(OutResult, Quote.ErrorCode);
         if (Request.Count > Economy.InventoryCapacity - Equipment.Instances.Num()) return Fail(OutResult, TEXT("InventoryFull"));
         TArray<FName> GradePools[6];
@@ -454,7 +668,7 @@ bool UEmployeeEquipmentManagerSubsystem::BuildCandidate(const FEmployeeEquipment
         OutResult.BannerId = Banner->BannerId;
         OutResult.TicketType = Banner->TicketType;
         OutResult.SpentTickets = Quote.RequiredTickets;
-        Candidate.ItemInventory.FindOrAdd(Banner->TicketType) -= OutResult.SpentTickets;
+        if (!bServerLedgerItems) Candidate.ItemInventory.FindOrAdd(Banner->TicketType) -= OutResult.SpentTickets;
         FEmployeeEquipmentPityState& Pity = Equipment.BannerStates.FindOrAdd(Banner->PityGroupId);
         for (int32 DrawIndex = 0; DrawIndex < Request.Count; ++DrawIndex)
         {
@@ -491,7 +705,9 @@ bool UEmployeeEquipmentManagerSubsystem::BuildCandidate(const FEmployeeEquipment
     {
         if (Equipment.bStarterClaimed || !Candidate.bTutorialCompleted) return Fail(OutResult, TEXT("StarterNotEligible"));
         if (Economy.StarterTickets <= 0) return Fail(OutResult, TEXT("InvalidStarter"));
-        if (!AddItems(Candidate, EItemType::EmployeeEquipmentTicketNormal, Economy.StarterTickets)) return Fail(OutResult, TEXT("BalanceOverflow"));
+        // 서버 장부 커밋은 수령 표시만 남긴다 ― 티켓은 커밋 뒤 첫 상자 출처로 서버가 준다
+        const FMissionReward Starter = MakeStarterReward(Economy);
+        if (!bServerLedgerItems && !AddItems(Candidate, Starter.ItemType, Starter.ItemAmount)) return Fail(OutResult, TEXT("BalanceOverflow"));
         Equipment.bStarterClaimed = true; return true;
     }
     if (Request.Command == EEquipmentCommand::SetSlot || Request.Command == EEquipmentCommand::SetAppearance)
@@ -530,9 +746,14 @@ bool UEmployeeEquipmentManagerSubsystem::BuildCandidate(const FEmployeeEquipment
         if (Request.MaterialMode == EEquipmentMaterialMode::Core)
         {
             if (!Request.InstanceIds.IsEmpty()) return Fail(OutResult, TEXT("UnexpectedMaterial"));
-            int32& Cores = Candidate.ItemInventory.FindOrAdd(EItemType::EmployeeEquipmentCore);
-            if (Cores < Grade->EnhanceCoreCost) return Fail(OutResult, TEXT("InsufficientCores"));
-            Cores -= Grade->EnhanceCoreCost; OutResult.CoreDelta = -Grade->EnhanceCoreCost;
+            // 서버 장부 커밋은 서버가 코어를 이미 확인·소모했다
+            if (!bServerLedgerItems)
+            {
+                int32& Cores = Candidate.ItemInventory.FindOrAdd(EItemType::EmployeeEquipmentCore);
+                if (Cores < Grade->EnhanceCoreCost) return Fail(OutResult, TEXT("InsufficientCores"));
+                Cores -= Grade->EnhanceCoreCost;
+            }
+            OutResult.CoreDelta = -Grade->EnhanceCoreCost;
         }
         else if (Request.MaterialMode == EEquipmentMaterialMode::Duplicate)
         {
@@ -566,7 +787,9 @@ bool UEmployeeEquipmentManagerSubsystem::BuildCandidate(const FEmployeeEquipment
         }
         if (Request.Command == EEquipmentCommand::Dismantle)
         {
-            if (CoreGrant > MAX_int32 || !AddItems(Candidate, EItemType::EmployeeEquipmentCore, int32(CoreGrant))) return Fail(OutResult, TEXT("BalanceOverflow"));
+            // 서버 장부 커밋은 코어를 후보에 싣지 않는다 ― 커밋 뒤 분해 출처로 서버가 준다(Execute)
+            if (CoreGrant > MAX_int32 || (!bServerLedgerItems && !AddItems(Candidate, EItemType::EmployeeEquipmentCore, int32(CoreGrant))))
+                return Fail(OutResult, TEXT("BalanceOverflow"));
             for (const FGuid& Id : Request.InstanceIds) Equipment.Instances.Remove(Id);
             OutResult.CoreDelta = int32(CoreGrant);
         }

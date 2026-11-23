@@ -50,6 +50,20 @@ struct FSideBuildingState
 	TArray<FName> DispatchCardKeys;
 };
 
+/** 스카이라인 탑 하나의 진행. 키 = DT_SkylineTower RowName. */
+USTRUCT(BlueprintType)
+struct FSkylineTowerProgress
+{
+	GENERATED_BODY()
+
+	UPROPERTY(SaveGame)
+	int32 BestFloor = 0;
+
+	/** 첫 돌파 보상을 이미 받은 층. BestFloor 와 별도인 이유 = 치트로 최고 층을 내려도 같은 층을 두 번 주지 않기 위해서다. */
+	UPROPERTY(SaveGame)
+	TArray<int32> ClaimedFloorRewards;
+};
+
 /**
  * 사이드 컨텐츠 전체 상태 (공통 축 + 건물 축).
  * 평구조체 — SaveLoadManager 가 통째로 넘긴다(설계 §1.2).
@@ -61,33 +75,19 @@ struct FSideContentSaveData
 
 	// ── 공통 축: 스카이라인 ──
 	UPROPERTY(SaveGame)
-	int32 BestFloor = 0;
+	TMap<FName, FSkylineTowerProgress> SkylineTowers;
 
-	/** 입장권 1장 = 등반 1회(닿는 층까지). 층 단위가 아니다 — 2/일·최대 5 (DECISION_RECORDS §13.2). */
+	/** SkylineTowers 가 속한 주(UGameClockSubsystem::GetWeekKey). 다르면 모든 탑을 0층부터 다시 — 입장권·마지막 탑은 주와 무관. */
+	UPROPERTY(SaveGame)
+	FString SkylineWeekKey;
+
+	/** 마지막으로 본 탑 = 로비 기본 선택. */
+	UPROPERTY(SaveGame)
+	FName LastSkylineTower;
+
+	/** 입장권 1장 = 등반 1회(닿는 층까지). 모든 탑 공유 — 2/일·최대 5 (DECISION_RECORDS §13.2). */
 	UPROPERTY(SaveGame)
 	int32 SkylineEntries = 0;
-
-	/** 마지막 출전 회사. INDEX_NONE = 아직 안 골랐다 → 진입 시 팀 파워 최대 건물이 자동 선택된다. */
-	UPROPERTY(SaveGame)
-	int32 SkylineBuildingIndex = INDEX_NONE;
-
-	/** 1회성 층 보상을 이미 받은 층. BestFloor 와 별도인 이유 = 지급이 실패한 층을 다시 주기 위해서다. */
-	UPROPERTY(SaveGame)
-	TArray<int32> ClaimedFloorRewards;
-
-	// ── 공통 축: 콜라보 개발 (진행 중 1건) ──
-	UPROPERTY(SaveGame)
-	FName FusionActiveKey;
-
-	UPROPERTY(SaveGame)
-	int64 FusionEndUnix = 0;
-
-	UPROPERTY(SaveGame)
-	TArray<int32> FusionBuildingIndices;
-
-	// 콜라보 키 -> 성공 횟수. 완료 여부는 값 >= 1 로 파생한다(완료 집합 필드 없음)
-	UPROPERTY(SaveGame)
-	TMap<FName, int32> FusionLevels;
 
 	// ── 건물 축 ──
 	UPROPERTY(SaveGame)

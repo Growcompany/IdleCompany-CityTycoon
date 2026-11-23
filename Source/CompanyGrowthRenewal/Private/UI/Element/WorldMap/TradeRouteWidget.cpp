@@ -427,20 +427,46 @@ TArray<FVector2D> UTradeRouteWidget::BuildCurvePoints(const FVector2D& Start, co
 void UTradeRouteWidget::SetCountryAnchors(const TMap<ECountryType, FVector2D>& InAnchors)
 {
 	CountryAnchors = InAnchors;
+	CountryCallouts.Reset();
 	ValidateAnchors(Routes, TEXT("활성"));
 	ValidateAnchors(IdleRoutes, TEXT("비활성"));
+	Invalidate(EInvalidateWidget::Paint);
+}
+
+void UTradeRouteWidget::SetCountryCallout(ECountryType Country, const FCountryMapCallout& Callout)
+{
+	if (Callout.MapAnchor.Equals(Callout.MarkerAnchor)) { CountryCallouts.Remove(Country); }
+	else { CountryCallouts.Add(Country, Callout); }
+	Invalidate(EInvalidateWidget::Paint);
+}
+
+TArray<FVector2D> UTradeRouteWidget::BuildCountryCalloutLine(const FCountryMapCallout& Callout, const FVector2D& BoardSize)
+{
+	const FVector2D Point = Callout.MapAnchor * BoardSize;
+	const FVector2D Marker = Callout.MarkerAnchor * BoardSize;
+	const FVector2D Edge(
+		FMath::Clamp(Point.X, Marker.X + Callout.MarkerBounds.Left, Marker.X + Callout.MarkerBounds.Right),
+		FMath::Clamp(Point.Y, Marker.Y + Callout.MarkerBounds.Top, Marker.Y + Callout.MarkerBounds.Bottom));
+	const FVector2D Direction = Edge - Point;
+	const double Length = Direction.Size();
+	if (Length <= 18.0) { return {}; }
+	// 위치점 반경과 글자 주변 여백을 비워 선이 점·이름표를 관통하지 않게 한다.
+	return { Point + Direction / Length * 9.0, Edge - Direction / Length * 8.0 };
 }
 
 void UTradeRouteWidget::SetRoutes(const TArray<FTradeRoute>& InRoutes)
 {
 	Routes = InRoutes;
 	ValidateAnchors(Routes, TEXT("활성"));
+	// 활성 항로가 0개가 되면 틱이 더는 무효화하지 않으므로 사라진 프레임을 여기서 다시 그린다
+	Invalidate(EInvalidateWidget::Paint);
 }
 
 void UTradeRouteWidget::SetIdleRoutes(const TArray<FTradeRoute>& InRoutes)
 {
 	IdleRoutes = InRoutes;
 	ValidateAnchors(IdleRoutes, TEXT("비활성"));
+	Invalidate(EInvalidateWidget::Paint);
 }
 
 void UTradeRouteWidget::ValidateAnchors(const TArray<FTradeRoute>& InRoutes, const TCHAR* Label) const
@@ -509,8 +535,9 @@ void UTradeRouteWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTim
 	DashElapsed = FMath::Fmod(DashElapsed + InDeltaTime, LoopSeconds);
 
 	// 대시 위상은 페인트에서만 읽는 상태라, 무효화를 안 걸면 글로벌 무효화가 켜진 순간 대시가 얼어붙는다
-	// (선례: UGestureHintFxWidget::SetMotion). 그릴 선이 있을 때만 건다.
-	if (Routes.Num() + IdleRoutes.Num() > 0)
+	// (선례: UGestureHintFxWidget::SetMotion). 위상이 흐르는 건 활성 항로뿐 ― 비활성 점선은 위상 0 으로 멈춰 있어
+	// 데이터가 바뀔 때(Set*) 한 번만 다시 그리면 된다.
+	if (Routes.Num() > 0)
 	{
 		Invalidate(EInvalidateWidget::Paint);
 	}
@@ -609,6 +636,18 @@ int32 UTradeRouteWidget::NativePaint(const FPaintArgs& Args, const FGeometry& Al
 	// 생산 항로는 배경 정보라 주문 항로보다 아래 층. 없으면 주문 항로 층 번호는 예전과 같다.
 	const int32 DrawLayer = PaintProductionRoutes(OutDrawElements, MaxLayer + 1, AllottedGeometry, BoardSize);
 	const FPaintGeometry PaintGeo = AllottedGeometry.ToPaintGeometry();
+	for (const auto& Pair : CountryCallouts)
+	{
+		const TArray<FVector2D> Line = BuildCountryCalloutLine(Pair.Value, BoardSize);
+		if (Line.IsEmpty()) { continue; }
+		const FLinearColor CalloutColor = IdleRouteColor * InWidgetStyle.GetColorAndOpacityTint();
+		FSlateDrawElement::MakeLines(OutDrawElements, DrawLayer, PaintGeo, Line,
+			ESlateDrawEffect::None, CalloutColor, true, 2.5f);
+		const FVector2D Point = Pair.Value.MapAnchor * BoardSize;
+		TradeRouteDrawDisc(OutDrawElements, DrawLayer, AllottedGeometry, Point, 9.0f,
+			FLinearColor(0.025f, 0.035f, 0.05f, CalloutColor.A));
+		TradeRouteDrawDisc(OutDrawElements, DrawLayer + 1, AllottedGeometry, Point, 5.5f, CalloutColor);
+	}
 	const double BowRatio = static_cast<double>(RouteBowRatio);
 
 	// 비활성 먼저 ― 파란 선이 항상 위에 온다.

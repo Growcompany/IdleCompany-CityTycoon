@@ -65,7 +65,8 @@ void UOfficeDecorationPanelWidget::NativeConstruct()
 	CatalogGroupButtons->SelectButtonAtIndex(0);
 	DecorationTabButtonGroup->SelectButtonAtIndex(0);
 	OnCatalogGroupChanged(nullptr, 0);
-	OnDecorationTabSelectionChanged(nullptr, 0);
+	// 첫 버튼은 그룹에 들어갈 때 조용히 선택돼 알림이 없으므로, 그룹이 고른 세부 선택에 글자색을 직접 맞춘다
+	OnDecorationTabSelectionChanged(nullptr, CurrentFilterIndex);
 }
 
 TArray<UButtonWidget*> UOfficeDecorationPanelWidget::GetCategoryButtons() const
@@ -191,16 +192,20 @@ void UOfficeDecorationPanelWidget::NativeOnActivated()
 void UOfficeDecorationPanelWidget::NativeDestruct()
 {
 	if (RelocateButton) RelocateButton->OnClicked().RemoveAll(this);
-	if (CatalogGroupButtons) CatalogGroupButtons->OnSelectedButtonBaseChanged.RemoveAll(this);
+	// 선택 필수인 채로 비우면 엔진이 남은 탭을 재선택하고, 재구성 때 새 그룹이 같은 탭을 받으므로 옛 그룹과 끊는다
+	auto ReleaseGroup = [this](UCommonButtonGroupBase*& Group)
+	{
+		if (!Group) return;
+		Group->OnSelectedButtonBaseChanged.RemoveAll(this);
+		Group->SetSelectionRequired(false);
+		Group->RemoveAll();
+		Group = nullptr;
+	};
+	ReleaseGroup(CatalogGroupButtons);
+	ReleaseGroup(DecorationTabButtonGroup);
 	Super::NativeDestruct();
 
 	if (BackButton) BackButton->OnCloseClicked.RemoveDynamic(this, &ThisClass::OnBackButtonClicked);
-
-	// 탭 버튼 그룹 정리
-	if (DecorationTabButtonGroup)
-	{
-		DecorationTabButtonGroup->OnSelectedButtonBaseChanged.RemoveAll(this);
-	}
 
 	// ListView Entry 생성 이벤트 언바인딩
 	if (DecorationListView)

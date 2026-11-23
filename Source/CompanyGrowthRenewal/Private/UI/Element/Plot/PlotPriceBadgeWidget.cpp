@@ -97,6 +97,11 @@ void UPlotPriceBadgeWidget::NativeDestruct()
 	Super::NativeDestruct();
 }
 
+UWidget* UPlotPriceBadgeWidget::GetBadgeButtonWidget() const
+{
+	return BadgeButton;
+}
+
 void UPlotPriceBadgeWidget::HandleBadgeClicked()
 {
 	if (ACityPlotActor* PlotPtr = Plot.Get())

@@ -45,6 +45,7 @@ namespace MapIndustryTags
 				FMapIndustryTagSpec Spec;
 				Spec.Kind = EMapIndustryTagKind::Factory;
 				Spec.Industry = Industry;
+				Spec.FactorySpecialtyName = Row.SpecialtyName;
 				Specs.Add(Spec);
 			}
 		}
@@ -108,6 +109,30 @@ namespace MapIndustryTags
 	{
 		return FText::Join(NSLOCTEXT("WorldMap", "MapTagJoin", "·"), Names);
 	}
+
+	FText MineStatusLabel(bool bSelected, float RatePerMinute, bool bAnyFull, bool bAllFull)
+	{
+		if (!bSelected)
+		{
+			return FText::GetEmpty();
+		}
+		if (bAllFull)
+		{
+			return NSLOCTEXT("WorldMap", "MapMineAllFull", "가득 참");
+		}
+		if (bAnyFull)
+		{
+			return NSLOCTEXT("WorldMap", "MapMineSomeFull", "일부 멈춤");
+		}
+		if (RatePerMinute <= 0.0f)
+		{
+			return FText::GetEmpty();
+		}
+		FNumberFormattingOptions Options;
+		Options.MaximumFractionalDigits = 1;
+		Options.RoundingMode = ERoundingMode::ToZero;
+		return FText::Format(NSLOCTEXT("WorldMap", "MapMineRate", "+{0}/분"), FText::AsNumber(RatePerMinute, &Options));
+	}
 }
 
 void UMapIndustryTagWidget::NativeConstruct()
@@ -151,7 +176,7 @@ void UMapIndustryTagWidget::ApplySpec(const FMapIndustryTagSpec& Spec, const UTa
 			break;
 		}
 		LoadIcon(Info.GlyphIcon);
-		Label = Info.DisplayName;
+		Label = Spec.FactorySpecialtyName;
 		TextColor = Info.AccentColor;
 		// 산업 글리프는 흰 실루엣이라 글자와 같은 산업색으로 칠한다.
 		IconTint = Info.AccentColor;
@@ -203,6 +228,12 @@ void UMapIndustryTagWidget::ApplySpec(const FMapIndustryTagSpec& Spec, const UTa
 	}
 
 	SetTag(Icons, Label, TextColor, IconTint);
+	if (StatusText)
+	{
+		StatusText->SetText(Spec.Status);
+		StatusText->SetColorAndOpacity(FSlateColor(Spec.bStatusStopped ? StatusStoppedInk : StatusInk));
+		StatusText->SetVisibility(Spec.Status.IsEmpty() ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
+	}
 }
 
 void UMapIndustryTagWidget::SetTag(const TArray<UTexture2D*>& Icons, const FText& Label,
@@ -236,12 +267,16 @@ void UMapIndustryTagWidget::SetTag(const TArray<UTexture2D*>& Icons, const FText
 			continue;
 		}
 		Halo->SetBrushFromTexture(Texture, false);
-		Halo->SetDesiredSizeOverride(IconExtent);
+		FSlateBrush HaloBrush = Halo->GetBrush();
+		HaloBrush.SetImageSize(IconExtent);
+		Halo->SetBrush(HaloBrush);
 		Halo->SetColorAndOpacity(IconHaloColor);
 		Halo->SetRenderTransformPivot(FVector2D(0.5, 0.5));
 		Halo->SetRenderScale(FVector2D(IconHaloScale, IconHaloScale));
 		Icon->SetBrushFromTexture(Texture, false);
-		Icon->SetDesiredSizeOverride(IconExtent);
+		FSlateBrush IconBrush = Icon->GetBrush();
+		IconBrush.SetImageSize(IconExtent);
+		Icon->SetBrush(IconBrush);
 		Icon->SetColorAndOpacity(IconTint.A > KINDA_SMALL_NUMBER ? IconTint : FLinearColor::White);
 		IconStack->AddChildToOverlay(Halo);
 		IconStack->AddChildToOverlay(Icon);

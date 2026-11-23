@@ -54,13 +54,16 @@ void UOfficeWorkstationCardWidget::SetWorkstationInfo(const FWorkstationCardTabl
 	{
 		const FSoftObjectPath IconPath = WorkstationInfo.UIIcon.ToSoftObjectPath();
 
+		// 스크롤·필터로 재활용된 카드에는 이전 요청의 그림을 적용하지 않는다
 		UAssetManager::Get().GetStreamableManager().RequestAsyncLoad(
 			IconPath,
-			FStreamableDelegate::CreateUObject(
-				this,
-				&UEntityCardWidgetBase::OnIconLoaded,
-				IconPath
-			)
+			FStreamableDelegate::CreateWeakLambda(this, [this, IconPath]()
+			{
+				if (WorkstationInfo.UIIcon.ToSoftObjectPath() == IconPath)
+				{
+					OnIconLoaded(IconPath);
+				}
+			})
 		);
 	}
 

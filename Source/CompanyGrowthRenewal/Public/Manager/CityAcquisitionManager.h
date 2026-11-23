@@ -8,6 +8,7 @@
 
 struct FCityCompanyData;
 class UCloudEconomySubsystem;
+class UGameInstance;
 
 DECLARE_MULTICAST_DELEGATE_OneParam(FOnCompanyCleared, int32 /*Key*/);
 DECLARE_MULTICAST_DELEGATE_OneParam(FOnCompanyVisualCleared, int32 /*Key*/);
@@ -23,6 +24,7 @@ struct FCityAcqRuntime
     EAcqState State = EAcqState::NotAcquired;
     int64 RTotal = 0;       // 굴린 총수익(숨김)
     int64 RRemaining = 0;
+    int64 PaidCost = 0;     // 인수 때 실제로 낸 Money(회수금의 원금) ― 캐시아웃에서 이것을 넘는 몫만 사업 매출로 기록한다
 };
 
 UCLASS()
@@ -35,6 +37,12 @@ public:
 
     bool CanAcquire(int32 Key) const;
     bool Acquire(int32 Key);
+    // 실제로 낼 인수 비용 — 튜토리얼 첫 인수(M27)는 자금이 모자라면 무료라 돈을 모으느라 막히지 않는다
+    int64 GetEffectiveAcquisitionCost(int32 Key) const;
+    static int64 ResolveTutorialAcquisitionCost(bool bTutorialFirstAcquire, int64 Cost, int64 Money)
+    {
+        return bTutorialFirstAcquire && Money < Cost ? 0 : Cost;
+    }
     EAcqState GetState(int32 Key) const;
     void GetYieldRange(int32 Key, int32& OutMin, int32& OutMax, int32& OutEv) const;
     // ⚠ OutRemaining = 숨긴 R 잔여 (스펙 §3.1 비공개). UI 표시/역산 금지 — 정산 원장·디버그 전용.
@@ -49,15 +57,18 @@ public:
     AActor* GetCompanyActor(int32 Key) const;
     void GetOccupantKeysForPlot(FName PlotId, TArray<int32>& OutKeys) const;
 
-    // 튜토리얼 M25 지목 — 디렉터 매핑(=이 맵에 실재)된 미인수 회사 중 인수가 최저. 자금은 안 본다: 잔액에 따라 지목이 바뀌면 안 된다. 없으면 INDEX_NONE
-    int32 FindCheapestAcquirableCompanyKey() const;
-    // 튜토리얼 M26~M28 지목 — 이 맵에 실재하는 회사 중 State 인 가장 작은 키(재접속에도 같은 대상). 없으면 INDEX_NONE
+    // 튜토리얼 M27 지목 — 이 맵에 보이는 미인수 회사 중 지정 회사 → 부지 단독 입주 최저가 → 최저가(FTutorialAcquisitionRules).
+    // 자금은 안 본다: 잔액에 따라 지목이 바뀌면 안 된다. 없으면 INDEX_NONE
+    int32 ResolveTutorialAcquireTargetKey(int32 PreferredKey) const;
+    // 튜토리얼 M28~M30 지목 — 지정 회사가 State 면 그 회사, 아니면 FindFirstCompanyKeyInState
+    int32 ResolveTutorialCompanyKeyInState(int32 PreferredKey, EAcqState State) const;
+    // 이 맵에 실재하는 회사 중 State 인 가장 작은 키(재접속에도 같은 대상). 없으면 INDEX_NONE
     int32 FindFirstCompanyKeyInState(EAcqState State) const;
 
     // 부지 인수 게이트 0의 단일 구현 — 입주 회사가 없거나 전원 Cleared 면 true.
     // 진입점 2개(TryPurchase / CanBePurchasedNow)가 이걸 공유한다. 갈라지면 소프트락이 난다.
     bool ArePlotOccupantsCleared(FName PlotId) const;
-    // 아직 철거되지 않은 입주 회사 수 ― 튜토리얼 부지 설명의 「N곳 남음」
+    // 아직 철거되지 않은 입주 회사 수 ― 도시 지도 부지 상태와 튜토리얼 단독 입주 판정
     int32 CountUnclearedPlotOccupants(FName PlotId) const;
 
     // ⚠ 아래 3종 재진입 계약: 구독자는 핸들러 안에서 Runtime 을 바꾸는 호출(Acquire/DebugClearAllCompanies) 금지 — 순회 중 브로드캐스트라 이터레이터 무효화.
@@ -69,11 +80,8 @@ public:
     FOnCompanyProgressChanged OnCompanyProgressChanged;
     void Demolish(int32 Key);
 
-    // [보석] 남은 회수를 즉시 100% 까지 진행 — 파는 것은 시간뿐이고 총 회수액(RTotal)은 인수 시점에
-    // 이미 굴려져 있어 결과가 달라지지 않는다. 반환: 실행됐으면 true.
-    bool SkipRecovery(int32 Key);
-
-    // ========== 서버 권위 즉시 완료 ==========
+    // ========== 즉시 완료 ([보석]) ==========
+    // 남은 회수를 즉시 100% 까지 진행 — 파는 것은 시간뿐이고 총 회수액(RTotal)은 인수 시점에 이미 굴려져 있어 결과가 달라지지 않는다.
 
     /** 요청 1건 완료. 성공·실패 어느 쪽이든 정확히 1회 호출된다 */
     DECLARE_DELEGATE_OneParam(FOnCityAcqActionDone, bool /*bOk*/);
@@ -116,7 +124,7 @@ public:
     // (카메라 좌측 프레이밍도 이 함수가 함께 책임진다). 계약: 중복 push 가드는 호출자 책임 — 새 호출자가 늘면 이중 push 위험.
     bool OpenManagePanel(int32 Key);
 
-    void SaveToGame();   // Runtime -> GameData + persist
+    void SaveToGame(bool bPersist = true);   // Runtime -> GameData (+ bPersist 면 디스크 저장)
     void LoadFromGame();
 
 protected:
@@ -137,11 +145,15 @@ protected:
     // (TMap 재해시에 무효가 된다) — Key 로 다시 찾고 Milking 을 재검사한다.
     bool ApplySkipRecoveryEffect(int32 Key);
 
+    // 결제 성공 응답이 왔는데 요청한 도시 월드가 이미 없다 ― 회수 상태는 어느 맵이든 그 월드의 인수 매니저가
+    // 세이브에서 들고 와 저장 때 통째로 다시 쓰므로, 세이브가 아니라 지금 월드의 매니저에 같은 효과를 적용한다. 적용했으면 true
+    static bool ApplySkipRecoveryAfterCityLeft(UGameInstance* GI, int32 Key);
+
     class UCloudEconomySubsystem* CloudEconomy() const;
 
     void SettleOffline(float TotalGained, float OfflineSeconds);
 
-    // 드립(Chunk 적립) 시 건물 상단 코인 분출 VFX + 코인 음. 크리트면 스케일 확대
+    // 드립(Chunk 적립) 시 건물 상단 코인 분출 VFX(소리 없음). 크리트면 스케일 확대
     void PlayDripFeedback(int32 Key, bool bCrit);
 
 	// 클릭 프록시 스폰 — OnWorldBeginPlay 에서 타이머로 지연 호출(Director 매핑 완료 보장)
@@ -152,4 +164,7 @@ protected:
     class UTableManagerSubsystem* TableMgr() const;
     class USpawnManager* SpawnMgr() const;
     class UCityCompanyDirector* Director() const;
+
+    // 지정 회사를 못 써서 다른 회사를 지목했다는 경고를 매 틱 반복하지 않는다
+    mutable int32 WarnedTutorialPreferredKey = INDEX_NONE;
 };

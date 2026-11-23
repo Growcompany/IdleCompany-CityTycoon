@@ -9,6 +9,8 @@ struct FGameSaveData;
 class UFatigueConfig;
 
 DECLARE_MULTICAST_DELEGATE_OneParam(FOnManufacturingPointsChanged, int32 /*BuildingID*/);
+DECLARE_MULTICAST_DELEGATE_TwoParams(FOnManufacturingResearchContributions, int32 /*BuildingID*/,
+    const TArray<FManufacturingResearchContribution>& /*Contributions*/);
 
 USTRUCT(BlueprintType)
 struct FManufacturingResearchStatus
@@ -21,8 +23,10 @@ struct FManufacturingResearchStatus
     UPROPERTY(BlueprintReadOnly) int32 ActiveProjectIndex = INDEX_NONE;
     UPROPERTY(BlueprintReadOnly) TArray<int32> TeamCapability;
     UPROPERTY(BlueprintReadOnly) TArray<int32> RequiredCapability;
-    UPROPERTY(BlueprintReadOnly) float RequiredWorkSeconds = 0.0f;
-    UPROPERTY(BlueprintReadOnly) float CompletedWorkSeconds = 0.0f;
+    UPROPERTY(BlueprintReadOnly) float DurationSeconds = 0.0f;
+    UPROPERTY(BlueprintReadOnly) float ElapsedSeconds = 0.0f;
+    UPROPERTY(BlueprintReadOnly) TArray<float> TargetScores;
+    UPROPERTY(BlueprintReadOnly) TArray<float> AcquiredScores;
     UPROPERTY(BlueprintReadOnly) FText BlockReason;
 };
 
@@ -66,12 +70,21 @@ public:
     UFUNCTION(BlueprintCallable, Category = "Manufacturing|Research")
     bool StartResearch(int32 BuildingID, int32 ProjectIndex, FText& OutFailure);
 
+    /** 시간 안에 목표를 못 채운 개발 결과. 없으면 INDEX_NONE. */
+    int32 GetPendingResearchFailure(int32 BuildingID, TArray<float>& OutScores, TArray<float>& OutTargets) const;
+    bool AcknowledgeResearchFailure(int32 BuildingID);
+
     bool GetEmployeeWorkState(int32 BuildingID, int32 EmployeeID, float& OutFatigue, bool& bOutResting) const;
     void AccrueOnline();
     void ResetAfterLoad();
     void ApplyOfflineProgress(float Seconds, const FDateTime& IntervalEndUtc);
 
+    // 앱을 켠 채 자리를 비운 구간(랭킹 방문)도 백그라운드 진입처럼 다음 ApplyOfflineProgress 한 번을 받게 한다.
+    // 겹침은 기존 장부(온라인 구간·마지막 정산 끝)가 걸러 낸다
+    void MarkOfflineIntervalPending() { bOfflineEligible = true; }
+
     FOnManufacturingPointsChanged OnPointsChanged;
+    FOnManufacturingResearchContributions OnResearchContributions;
 
 private:
     UPROPERTY() TObjectPtr<UFatigueConfig> WorkConfig;

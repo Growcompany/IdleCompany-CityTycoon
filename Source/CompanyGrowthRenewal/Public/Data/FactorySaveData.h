@@ -20,7 +20,7 @@ enum class EFactoryUpgradeType : uint8
 
 	// 자동 카테고리 (DataTable의 HQ 요구 레벨 달성 시 언락)
 	LaborerCount UMETA(DisplayName = "Laborer Count"),                    // 인부 수 (구 AutoCollection 슬롯)
-	AutoCollectionCapacity UMETA(DisplayName = "Auto Collection Capacity"), // 자리를 비운 동안 받을 수 있는 벽돌 상한
+	AutoCollectionCapacity UMETA(DisplayName = "Auto Collection Capacity"), // 자리를 비운 동안 벽돌이 쌓이는 시간(분)
 	FactoryExpansion UMETA(DisplayName = "Factory Expansion"),           // 공장 전체 증축
 };
 

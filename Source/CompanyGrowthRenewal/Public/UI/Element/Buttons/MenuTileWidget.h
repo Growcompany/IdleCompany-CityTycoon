@@ -18,7 +18,7 @@ class COMPANYGROWTHRENEWAL_API UMenuTileWidget : public UIconWithButtonWidget
 	GENERATED_BODY()
 
 public:
-	void SetLocked(bool bInLocked, const FText& Reason);
+	virtual void SetLocked(bool bInLocked, const FText& Reason);
 	bool IsLocked() const { return bLocked; }
 
 	// 메뉴 시트에 저작된 라벨·아이콘 — 본사 레벨업 보상 카드가 같은 타일을 그대로 보여준다

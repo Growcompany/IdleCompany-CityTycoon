@@ -378,6 +378,9 @@ void UPlacementHandler::SetPlacementTargetEntity(const FInteractableInfo& intera
 	BeginPlacementFeedback();
 	UpdateVacantPlotDressingPreview();
 
+	// 첫 표시 색과 확정 게이트가 이전 세션의 값을 쓰지 않도록 초기 위치의 판정으로 갱신한다.
+	CanDrop = ComputeCanDrop();
+
 	// 초기 프리뷰부터 부지 footprint 사각형을 표시(첫 위치/색). 부지 모드 아니면 내부에서 숨김.
 	UpdatePlotFootprintPreview();
 }
@@ -449,12 +452,11 @@ void UPlacementHandler::PostPlacementTargetRecalcBoxExtent()
 
 void UPlacementHandler::ReleasePlacementTargetEntity()
 {
-	if (ABrickFactory* MovingFactory = Cast<ABrickFactory>(PlacementTargetEntity))
+	// 옮기는 중인 실제 건물은 아래 Destroy 에 닿기 전에 원위치로 되돌린다(CancelBuildingMove 가 대상을 비운다)
+	const ABrickFactory* MovingFactory = Cast<ABrickFactory>(PlacementTargetEntity);
+	if (bRelocatingExistingBuilding || (MovingFactory && MovingFactory->IsRelocating()))
 	{
-		if (MovingFactory->IsRelocating())
-		{
-			CancelBuildingMove();
-		}
+		CancelBuildingMove();
 	}
 	EndPlacementFeedback();
 
@@ -498,11 +500,11 @@ bool UPlacementHandler::PlacingEntity()
 	{
 		if (Building->IsFloating())
 		{
-			// 바닥 위치로 설정 후 착지 애니메이션
+			// 착지 높이는 띄울 때 잡은 지면(스폰 투영 평면)이다 — 화면에 내려앉는 높이 그대로 등록·저장되도록
+			// 확정 처리 동안 액터를 그 높이에 두고, 내려오는 연출은 다음 틱부터 같은 높이로 진행한다.
 			FVector CurrentLoc = Building->GetActorLocation();
-			CurrentLoc.Z = ResolveLandingGroundZ(ConfirmedPlotId, CurrentLoc.Z);
+			CurrentLoc.Z = Building->GetGroundedZ();
 			Building->SetActorLocation(CurrentLoc);
-			Building->StartFloating(500.0f, true);
 			Building->LandBuilding();  // 내려오면서 VFX 재생
 		}
 	}
@@ -843,7 +845,8 @@ void UPlacementHandler::UpdateBuildAsset()
 		const FVector ActorLoc = ResolvePlotFootprintCenter(TargetActor);
 		// 바닥 = 부지 표면. 상수 1.0 은 리버워크(지면 Z=0)에서만 맞는 값이었다.
 		const float FloorSeedZ = GetPlotSurfaceZ(PendingPlotId, ActorLoc.Z);
-		const float FloorZ = TraceGroundZAt(FVector2D(ActorLoc.X, ActorLoc.Y), FloorSeedZ) + OverlayLiftCm * 0.25f;
+		const float FloorZ = TraceGroundZAtMemo(IndicatorGroundMemo,
+			FVector2D(ActorLoc.X, ActorLoc.Y), FloorSeedZ) + OverlayLiftCm * 0.25f;
 		const UStaticMesh* IndicatorMesh = PlacementSMC->GetStaticMesh();
 		const double IndicatorHalfZ = IndicatorMesh
 			? IndicatorMesh->GetBounds().BoxExtent.Z * FMath::Abs(PlacementSMC->GetComponentScale().Z)
@@ -1262,8 +1265,19 @@ void UPlacementHandler::SetOwnedPlotOutlines(bool bVisible)
 	}
 }
 
+void UPlacementHandler::ResetPlotFootprintPreviewCache()
+{
+	FootprintGroundMemo = FPlacementGroundTraceMemo();
+	IndicatorGroundMemo = FPlacementGroundTraceMemo();
+	bPlotFootprintShown = false;
+	bPlotMarkersCached = false;
+}
+
 void UPlacementHandler::HidePlotFootprintPreview()
 {
+	// 숨긴 뒤 다시 보일 때는 위치·색·마커·테두리를 처음부터 그린다.
+	ResetPlotFootprintPreviewCache();
+
 	// 테두리도 함께 끈다 — 프리뷰와 생명주기 동일(세션 종료·조건 미달 전부 이 경로를 지난다).
 	SetOwnedPlotOutlines(false);
 
@@ -1306,14 +1320,22 @@ bool UPlacementHandler::HasCapacityForCurrentPlacement(FName PlotId) const
 	// 공장은 회사 건설 슬롯 대신 자체 예약 영역으로 점유한다.
 	if (Cast<ABrickFactory>(PlacementTargetEntity)) return Plot->IsOwned();
 
-	// 개수만 쓰는 자리 — 값 반환 버전은 드래그 프레임마다 배열을 새로 만든다.
-	const int32 CurrentBuildingCount = EntityMgr->CountBuildingsOnPlot(PlotId);
+	TArray<FBox2D> Regions;
+	TArray<FName> ConnectedIds;
+	SpawnMgr->GetConnectedOwnedPlotRectangles(PlotId, Regions, &ConnectedIds);
+	int32 Capacity = 0;
+	int32 CurrentCount = 0;
+	for (FName Id : ConnectedIds)
+	{
+		if (const ACityPlotActor* Connected = SpawnMgr->GetSpawnedPlotById(Id))
+		{
+			Capacity += Connected->GetBuildingCapacity();
+			CurrentCount += EntityMgr->CountBuildingsOnPlot(Id);
+		}
+	}
 	const ABuildingBaseActor* MovingBuilding = Cast<ABuildingBaseActor>(PlacementTargetEntity);
-	const bool bExcludeMovingBuilding = MovingBuilding && MovingBuilding->GetOwningPlotId() == PlotId;
-	return FPlotPlacementRules::HasCapacity(
-		CurrentBuildingCount,
-		Plot->GetBuildingCapacity(),
-		bExcludeMovingBuilding);
+	return FPlotPlacementRules::HasCapacity(CurrentCount, Capacity,
+		MovingBuilding && ConnectedIds.Contains(MovingBuilding->GetOwningPlotId()));
 }
 
 void UPlacementHandler::BeginPlacementFeedback()
@@ -1473,18 +1495,29 @@ void UPlacementHandler::UpdatePlotFootprintPreview()
 	const float ScaleX = WidthWorld / PlaneBaseSize;
 	const float ScaleY = DepthWorld / PlaneBaseSize;
 
-	// 여기까지 왔으면 부지 건설 세션이 살아 있다 — 소유 부지 테두리를 켠다("여기까지 내 땅").
-	SetOwnedPlotOutlines(true);
-
 	// XY는 현재 프리뷰 위치를 그대로 쓴다. 유효한 부지에서는 ComputePlotPlacement가 경계 안으로 clamp한다.
 	const FVector ActorLoc = ResolvePlotFootprintCenter(PreviewActor);
 
 	// 부지 액터 Z 를 씨드로 삼아 **실제 바닥을 트레이스로 재고** 그 위로 띄운다.
 	// 부지 Z + 고정 오프셋만 쓰면, 부지가 바닥보다 낮은 곳에서 평면이 묻혀 깜빡인다(Z-파이팅).
+	// 손가락이 멈춰 같은 XY·씨드가 반복되면 직전 트레이스 결과를 재사용한다.
 	const float PlotSurfaceZ = GetPlotSurfaceZ(PendingPlotId, ActorLoc.Z);
-	const float FootprintZ = TraceGroundZAt(FVector2D(ActorLoc.X, ActorLoc.Y), PlotSurfaceZ) + OverlayLiftCm;
+	const float FootprintZ = TraceGroundZAtMemo(FootprintGroundMemo,
+		FVector2D(ActorLoc.X, ActorLoc.Y), PlotSurfaceZ) + OverlayLiftCm;
 
 	const FVector FootprintWorldLoc(ActorLoc.X, ActorLoc.Y, FootprintZ);
+	const FVector FootprintScale(ScaleX, ScaleY, 1.f);
+
+	// 표시할 위치·크기가 그대로면 아래 테두리·트랜스폼 갱신을 건너뛴다(색은 CanDrop 변화로 따로 바뀔 수 있다).
+	const bool bFootprintChanged = !bPlotFootprintShown
+		|| ShownFootprintLocation != FootprintWorldLoc
+		|| ShownFootprintScale != FootprintScale;
+
+	// 여기까지 왔으면 부지 건설 세션이 살아 있다 — 소유 부지 테두리를 켠다("여기까지 내 땅").
+	if (bFootprintChanged)
+	{
+		SetOwnedPlotOutlines(true);
+	}
 
 	// footprint SMC lazy 생성(첫 사용 시 1회). 머티리얼/월드 미비면 graceful 숨김.
 	if (!PlotFootprintSMC)
@@ -1515,36 +1548,70 @@ void UPlacementHandler::UpdatePlotFootprintPreview()
 
 	// 색: 유효(초록) / 무효(빨강). 기존 점유 공간은 아래 별도 마커가 검정을 유지한다.
 	const bool bShowValidFootprint = bHasValidPlotData && CanDrop;
-	const FLinearColor FootprintColor = bShowValidFootprint
-		? FLinearColor(0.05f, 0.75f, 0.16f, 0.42f) // 현재 놓을 수 있는 footprint
-		: FLinearColor(0.95f, 0.15f, 0.10f, 0.6f); // 불가(빨강)
-	if (PlotFootprintMID)
+	if (bFootprintChanged || bShownFootprintValidColor != bShowValidFootprint)
 	{
-		PlotFootprintMID->SetVectorParameterValue(TEXT("Color"), FootprintColor);
+		const FLinearColor FootprintColor = bShowValidFootprint
+			? FLinearColor(0.05f, 0.75f, 0.16f, 0.42f) // 현재 놓을 수 있는 footprint
+			: FLinearColor(0.95f, 0.15f, 0.10f, 0.6f); // 불가(빨강)
+		if (PlotFootprintMID)
+		{
+			PlotFootprintMID->SetVectorParameterValue(TEXT("Color"), FootprintColor);
+		}
+		bShownFootprintValidColor = bShowValidFootprint;
 	}
 
-	PlotFootprintSMC->SetWorldLocation(FootprintWorldLoc);
-	PlotFootprintSMC->SetWorldRotation(FRotator::ZeroRotator);
-	PlotFootprintSMC->SetWorldScale3D(FVector(ScaleX, ScaleY, 1.f));
-	PlotFootprintSMC->SetVisibility(true);
+	if (bFootprintChanged)
+	{
+		PlotFootprintSMC->SetWorldLocation(FootprintWorldLoc);
+		PlotFootprintSMC->SetWorldRotation(FRotator::ZeroRotator);
+		PlotFootprintSMC->SetWorldScale3D(FootprintScale);
+		PlotFootprintSMC->SetVisibility(true);
+		ShownFootprintLocation = FootprintWorldLoc;
+		ShownFootprintScale = FootprintScale;
+		bPlotFootprintShown = true;
+	}
 
 	// === 이미 차지된 공간 — 호버 부지의 기존 건물들 footprint 사각형(검은). 건물 1채당 1개(셀 격자 아님). ===
 	// 내 프리뷰(PlacementTargetEntity)는 제외(재배치 중인 건물 자신도). 점유 마커는 살짝 낮은 Z로 깔아
 	// 내 프리뷰가 위로 보이게 한다. 내 프리뷰가 점유 위로 가면 ComputePlotPlacement 가 무효→빨강이 된다.
+	// 마커는 프리뷰 위치와 무관하므로 호버 부지 등 입력이 같고 직전 트레이스가 모두 바닥을 찾았으면 그대로 둔다.
+	UEntityManager* EntityMgr = W->GetSubsystem<UEntityManager>();
+	FPlacementPlotMarkerInputs MarkerInputs;
+	MarkerInputs.PlotId = PendingPlotId;
+	MarkerInputs.SurfaceZ = PlotSurfaceZ;
+	MarkerInputs.ExcludedActor = FObjectKey(PlacementTargetEntity.Get());
+	MarkerInputs.BuildingCount = EntityMgr ? EntityMgr->GetBuildings().Num() : 0;
+	MarkerInputs.bHasValidPlotData = bHasValidPlotData && TableMgr != nullptr;
+	if (bPlotMarkersCached && MarkerInputs == ShownMarkerInputs)
+	{
+		return;
+	}
+
 	constexpr float OccupiedLiftZ = 8.f;
 	const FLinearColor OccupiedColor(0.0f, 0.0f, 0.0f, 0.6f); // 이미 차지 = 검은(프리뷰보다 살짝 진하게)
 
 	int32 MarkerIndex = 0;
-	if (bHasValidPlotData && TableMgr)
+	bool bAllMarkerGroundFound = true;
+	if (MarkerInputs.bHasValidPlotData)
 	{
 		const float OccupiedZ = PlotSurfaceZ + OccupiedLiftZ;
+		TArray<FBox2D> MarkerRegions;
+		if (const USpawnManager* SpawnMgr = W->GetSubsystem<USpawnManager>())
+		{
+			SpawnMgr->GetConnectedOwnedPlotRectangles(PendingPlotId, MarkerRegions);
+		}
 		auto ShowOccupiedMarker = [&](const FVector& OtherLoc, const FVector2D& OtherHalfExtent)
 		{
-			if (MarkerIndex >= MaxPlotOccupiedMarkers) return;
+			const FVector2D OtherCenter(OtherLoc.X, OtherLoc.Y);
+			const FBox2D OtherBounds(OtherCenter - OtherHalfExtent, OtherCenter + OtherHalfExtent);
+			if (MarkerIndex >= MaxPlotOccupiedMarkers || !MarkerRegions.ContainsByPredicate(
+				[&OtherBounds](const FBox2D& Region) { return Region.Intersect(OtherBounds); })) return;
 			UStaticMeshComponent* MarkerSMC = GetOrCreatePlotOccupiedSMC(MarkerIndex);
 			if (!MarkerSMC) return;
-			const float MarkerZ = TraceGroundZAt(FVector2D(OtherLoc.X, OtherLoc.Y), OccupiedZ)
+			bool bMarkerGroundFound = false;
+			const float MarkerZ = TraceGroundZAt(FVector2D(OtherLoc.X, OtherLoc.Y), OccupiedZ, &bMarkerGroundFound)
 				+ OverlayLiftCm * 0.5f;
+			bAllMarkerGroundFound = bAllMarkerGroundFound && bMarkerGroundFound;
 			MarkerSMC->SetWorldLocation(FVector(OtherLoc.X, OtherLoc.Y, MarkerZ));
 			MarkerSMC->SetWorldRotation(FRotator::ZeroRotator);
 			MarkerSMC->SetWorldScale3D(FVector(OtherHalfExtent.X * 2.0 / PlaneBaseSize,
@@ -1556,9 +1623,9 @@ void UPlacementHandler::UpdatePlotFootprintPreview()
 			MarkerSMC->SetVisibility(true);
 			++MarkerIndex;
 		};
-		if (UEntityManager* EntityMgr = W->GetSubsystem<UEntityManager>())
+		if (EntityMgr)
 		{
-			const TArray<ABuildingBaseActor*> PlotBuildings = EntityMgr->GetBuildingsOnPlot(PendingPlotId);
+			const TArray<ABuildingBaseActor*>& PlotBuildings = EntityMgr->GetBuildings();
 			for (ABuildingBaseActor* Existing : PlotBuildings)
 			{
 				if (MarkerIndex >= MaxPlotOccupiedMarkers)
@@ -1577,7 +1644,7 @@ void UPlacementHandler::UpdatePlotFootprintPreview()
 		{
 			const ABrickFactory* Factory = *FactoryIt;
 			if (!IsValid(Factory) || Factory == PlacementTargetEntity
-				|| Factory->GetOwningPlotId() != PendingPlotId || Factory->IsActorBeingDestroyed()) continue;
+				|| Factory->IsActorBeingDestroyed()) continue;
 			ShowOccupiedMarker(Factory->GetPlacementFootprintCenter(true), Factory->GetPlacementFootprintHalfExtent(true, true));
 		}
 	}
@@ -1590,6 +1657,9 @@ void UPlacementHandler::UpdatePlotFootprintPreview()
 			PlotOccupiedSMCs[i]->SetVisibility(false);
 		}
 	}
+
+	ShownMarkerInputs = MarkerInputs;
+	bPlotMarkersCached = bAllMarkerGroundFound;
 }
 
 FContactSnapResult UPlacementHandler::ComputeContactSnap(
@@ -1861,214 +1931,77 @@ FVector2D UPlacementHandler::ApplyOfficeContactSnap(const FVector2D& InXY) const
 }
 
 bool UPlacementHandler::TryFindInitialPlotPlacement(
-	const FVector& DesiredWorldPos,
-	FVector& OutPlacementPos,
-	FName& OutPlotId) const
+	const FVector& DesiredWorldPos, FVector& OutPlacementPos, FName& OutPlotId) const
 {
 	OutPlacementPos = DesiredWorldPos;
 	OutPlotId = NAME_None;
-
 	UWorld* RuntimeWorld = GetWorld();
 	USpawnManager* SpawnMgr = RuntimeWorld ? RuntimeWorld->GetSubsystem<USpawnManager>() : nullptr;
-	if (!bPlotBuildSession || !SpawnMgr)
-	{
-		return false;
-	}
-
+	if (!bPlotBuildSession || !SpawnMgr) { return false; }
 	const AActor* PreviewActor = GetPlacementTargetActor();
 	const FVector CenterOffset = ResolvePlotFootprintCenter(PreviewActor)
 		- (PreviewActor ? PreviewActor->GetActorLocation() : FVector::ZeroVector);
-	const FVector2D FootprintHalfExtent = ResolvePlotFootprintHalfExtent(
+	const FVector2D Half = ResolvePlotFootprintHalfExtent(
 		PreviewActor, PendingFootprintWidthCells, PendingFootprintDepthCells);
-	const float HalfX = static_cast<float>(FootprintHalfExtent.X);
-	const float HalfY = static_cast<float>(FootprintHalfExtent.Y);
-	const FVector2D DesiredXY(DesiredWorldPos.X + CenterOffset.X, DesiredWorldPos.Y + CenterOffset.Y);
-
-	struct FInitialPlotSearchEntry
+	const FVector2D Desired(DesiredWorldPos.X + CenterOffset.X, DesiredWorldPos.Y + CenterOffset.Y);
+	struct FSearchEntry { FName Id; FVector2D Nearest; double Distance; };
+	TArray<FSearchEntry> Entries;
+	TArray<FName> OwnedIds;
+	SpawnMgr->GatherOwnedPlotIds(OwnedIds);
+	for (FName Id : OwnedIds)
 	{
-		TWeakObjectPtr<ACityPlotActor> Plot;
-		FName PlotId = NAME_None;
-		FVector2D ClampedDesired = FVector2D::ZeroVector;
-		double LowerBoundDistanceSq = 0.0;
-	};
-	TArray<FInitialPlotSearchEntry> SearchEntries;
-
-	TArray<FName> OwnedPlotIds;
-	SpawnMgr->GatherOwnedPlotIds(OwnedPlotIds);
-	SearchEntries.Reserve(OwnedPlotIds.Num());
-	for (const FName PlotId : OwnedPlotIds)
-	{
-		ACityPlotActor* PlotActor = SpawnMgr->GetSpawnedPlotById(PlotId);
-		if (!IsValid(PlotActor) || !PlotActor->IsOwned() || !HasCapacityForCurrentPlacement(PlotId))
+		if (!HasCapacityForCurrentPlacement(Id)) { continue; }
+		TArray<FBox2D> Regions;
+		SpawnMgr->GetConnectedOwnedPlotRectangles(Id, Regions);
+		FVector2D Nearest;
+		if (FPlotPlacementRules::FindNearestCoveredCenter(Desired, Half, Regions, Nearest))
 		{
-			continue;
+			Entries.Add({Id, Nearest, FVector2D::DistSquared(Desired, Nearest)});
 		}
-
-		const FVector PlotCenter3D = PlotActor->GetCenter();
-		const FVector2D PlotCenter(PlotCenter3D.X, PlotCenter3D.Y);
-		const FVector2D PlotExtent = PlotActor->GetExtent();
-		if (!FPlotPlacementRules::DoesCurrentOrientationFitWithinPlot(
-			PlotExtent.X, PlotExtent.Y, HalfX, HalfY))
-		{
-			continue;
-		}
-
-		const FVector2D MinCenter = PlotCenter - FVector2D(PlotExtent.X - HalfX, PlotExtent.Y - HalfY);
-		const FVector2D MaxCenter = PlotCenter + FVector2D(PlotExtent.X - HalfX, PlotExtent.Y - HalfY);
-		const FVector2D ClampedDesired(
-			FMath::Clamp(DesiredXY.X, MinCenter.X, MaxCenter.X),
-			FMath::Clamp(DesiredXY.Y, MinCenter.Y, MaxCenter.Y));
-		SearchEntries.Add({
-			PlotActor,
-			PlotId,
-			ClampedDesired,
-			FVector2D::DistSquared(DesiredXY, ClampedDesired)
-		});
 	}
-
-	SearchEntries.Sort([](const FInitialPlotSearchEntry& Left, const FInitialPlotSearchEntry& Right)
+	Entries.Sort([](const FSearchEntry& A, const FSearchEntry& B)
 	{
-		if (Left.LowerBoundDistanceSq != Right.LowerBoundDistanceSq)
-		{
-			return Left.LowerBoundDistanceSq < Right.LowerBoundDistanceSq;
-		}
-		return Left.PlotId.LexicalLess(Right.PlotId);
+		return A.Distance == B.Distance ? A.Id.LexicalLess(B.Id) : A.Distance < B.Distance;
 	});
-
-	// 공통 경로는 plot당 footprint-aware clamp 1점만 평가한다. 그 점이 무효인 가까운 부지만 5x5 fallback을 돈다.
-	// 최악 비용도 clamp=소유 후보 수, fallback=4 plots x 25 candidates로 제한한다.
-	constexpr int32 SamplesPerAxis = 5;
-	constexpr int32 MaxFallbackPlots = 4;
-	constexpr int32 MaxFallbackCandidatesPerPlot = SamplesPerAxis * SamplesPerAxis;
-	int32 FallbackPlotsEvaluated = 0;
-
-	bool bHasBestCandidate = false;
-	FVector2D BestCandidatePosition = FVector2D::ZeroVector;
-	FName BestCandidatePlotId = NAME_None;
-	double BestCandidateDistanceSq = TNumericLimits<double>::Max();
-
-	auto ConsiderCandidate = [&](const FVector2D& CandidatePosition, FName CandidatePlotId)
+	double BestDistance = TNumericLimits<double>::Max();
+	auto Evaluate = [&](const FVector2D& Position)
 	{
-		const double CandidateDistanceSq = FVector2D::DistSquared(DesiredXY, CandidatePosition);
-		if (!bHasBestCandidate
-			|| CandidateDistanceSq < BestCandidateDistanceSq
-			|| (CandidateDistanceSq == BestCandidateDistanceSq
-				&& CandidatePlotId.LexicalLess(BestCandidatePlotId)))
+		FVector Resolved;
+		FName ResolvedId;
+		bool bValid = false;
+		ComputePlotPlacement(FVector(Position.X - CenterOffset.X, Position.Y - CenterOffset.Y,
+			DesiredWorldPos.Z), Resolved, bValid, ResolvedId);
+		if (!bValid) { return; }
+		const double Distance = FVector2D::DistSquared(Desired,
+			FVector2D(Resolved.X + CenterOffset.X, Resolved.Y + CenterOffset.Y));
+		if (Distance < BestDistance || (Distance == BestDistance && ResolvedId.LexicalLess(OutPlotId)))
 		{
-			bHasBestCandidate = true;
-			BestCandidatePosition = CandidatePosition;
-			BestCandidatePlotId = CandidatePlotId;
-			BestCandidateDistanceSq = CandidateDistanceSq;
+			BestDistance = Distance;
+			OutPlacementPos = Resolved;
+			OutPlotId = ResolvedId;
 		}
 	};
-
-	auto EvaluateCandidate = [&](const FInitialPlotSearchEntry& SearchEntry,
-		const FVector2D& CandidateInput, FVector2D& OutCandidatePosition) -> bool
+	int32 FallbackCount = 0;
+	for (const FSearchEntry& Entry : Entries)
 	{
-		FVector SnappedPosition;
-		bool bValidCandidate = false;
-		FName ResolvedPlotId = NAME_None;
-		const bool bHandled = ComputePlotPlacement(
-			FVector(CandidateInput.X - CenterOffset.X, CandidateInput.Y - CenterOffset.Y, DesiredWorldPos.Z),
-			SnappedPosition,
-			bValidCandidate,
-			ResolvedPlotId);
-		OutCandidatePosition = FVector2D(SnappedPosition.X + CenterOffset.X, SnappedPosition.Y + CenterOffset.Y);
-		return bHandled && bValidCandidate && ResolvedPlotId == SearchEntry.PlotId;
-	};
-
-	for (const FInitialPlotSearchEntry& SearchEntry : SearchEntries)
-	{
-		ACityPlotActor* PlotActor = SearchEntry.Plot.Get();
-		if (!PlotActor)
+		if (Entry.Distance > BestDistance) { break; }
+		Evaluate(Entry.Nearest);
+		if (BestDistance <= Entry.Distance) { break; }
+		if (FallbackCount++ >= 4) { continue; }
+		const ACityPlotActor* Plot = SpawnMgr->GetSpawnedPlotById(Entry.Id);
+		if (!Plot) { continue; }
+		const FVector2D Center(Plot->GetCenter().X, Plot->GetCenter().Y);
+		const FVector2D Extent = Plot->GetExtent();
+		// Include subdivision edges: a large building can be centered on the seam of two owned plots.
+		for (int32 X = 0; X < 5; ++X)
 		{
-			continue;
-		}
-
-		// 정렬된 부지의 footprint-aware clamp 거리는 이 부지에서 가능한 최단거리다.
-		// 현재 best보다 멀거나, 동거리인데 PlotId tie-break도 이길 수 없으면 이후 부지도 전부 가지치기한다.
-		if (bHasBestCandidate
-			&& (SearchEntry.LowerBoundDistanceSq > BestCandidateDistanceSq
-				|| (SearchEntry.LowerBoundDistanceSq == BestCandidateDistanceSq
-					&& !SearchEntry.PlotId.LexicalLess(BestCandidatePlotId))))
-		{
-			break;
-		}
-
-		FVector2D ClampedCandidatePosition;
-		if (EvaluateCandidate(SearchEntry, SearchEntry.ClampedDesired, ClampedCandidatePosition))
-		{
-			ConsiderCandidate(ClampedCandidatePosition, SearchEntry.PlotId);
-			if (ClampedCandidatePosition == SearchEntry.ClampedDesired)
+			for (int32 Y = 0; Y < 5; ++Y)
 			{
-				// 현재 부지의 수학적 lower-bound가 실제 유효점이다. 뒤 부지는 더 가까워질 수 없다.
-				break;
+				Evaluate(Center + FVector2D(Extent.X * (X * 0.5 - 1.0), Extent.Y * (Y * 0.5 - 1.0)));
 			}
 		}
-
-		if (FallbackPlotsEvaluated >= MaxFallbackPlots)
-		{
-			continue;
-		}
-		++FallbackPlotsEvaluated;
-
-		const FVector PlotCenter3D = PlotActor->GetCenter();
-		const FVector2D PlotCenter(PlotCenter3D.X, PlotCenter3D.Y);
-		const FVector2D PlotExtent = PlotActor->GetExtent();
-		const double MinX = PlotCenter.X - PlotExtent.X + HalfX;
-		const double MaxX = PlotCenter.X + PlotExtent.X - HalfX;
-		const double MinY = PlotCenter.Y - PlotExtent.Y + HalfY;
-		const double MaxY = PlotCenter.Y + PlotExtent.Y - HalfY;
-
-		TArray<double, TInlineAllocator<SamplesPerAxis>> SampleXs;
-		TArray<double, TInlineAllocator<SamplesPerAxis>> SampleYs;
-		for (int32 SampleIndex = 0; SampleIndex < SamplesPerAxis; ++SampleIndex)
-		{
-			const double Alpha = static_cast<double>(SampleIndex) / static_cast<double>(SamplesPerAxis - 1);
-			SampleXs.Add(FMath::Lerp(MinX, MaxX, Alpha));
-			SampleYs.Add(FMath::Lerp(MinY, MaxY, Alpha));
-		}
-
-		TArray<FVector2D> CandidatePositions;
-		TArray<uint8> CandidateValidity;
-		CandidatePositions.Reserve(MaxFallbackCandidatesPerPlot);
-		CandidateValidity.Reserve(MaxFallbackCandidatesPerPlot);
-		for (const double SampleX : SampleXs)
-		{
-			for (const double SampleY : SampleYs)
-			{
-				const FVector2D CandidateInput(SampleX, SampleY);
-				if (CandidateInput.Equals(SearchEntry.ClampedDesired, 0.5))
-				{
-					continue; // clamp 1점은 위에서 이미 정확히 평가했다.
-				}
-
-				FVector2D CandidatePosition;
-				const bool bValidCandidate = EvaluateCandidate(SearchEntry, CandidateInput, CandidatePosition);
-				CandidatePositions.Add(CandidatePosition);
-				CandidateValidity.Add(bValidCandidate ? 1 : 0);
-			}
-		}
-
-		const int32 BestCandidateIndex = FPlotPlacementRules::FindNearestValidCandidateIndex(
-			DesiredXY,
-			MakeArrayView(CandidatePositions),
-			MakeArrayView(CandidateValidity));
-		if (BestCandidateIndex != INDEX_NONE)
-		{
-			ConsiderCandidate(CandidatePositions[BestCandidateIndex], SearchEntry.PlotId);
-		}
 	}
-
-	if (!bHasBestCandidate)
-	{
-		return false;
-	}
-
-	OutPlacementPos.X = BestCandidatePosition.X - CenterOffset.X;
-	OutPlacementPos.Y = BestCandidatePosition.Y - CenterOffset.Y;
-	OutPlotId = BestCandidatePlotId;
-	return true;
+	return !OutPlotId.IsNone();
 }
 
 bool UPlacementHandler::ComputePlotPlacement(const FVector& InWorldPos, FVector& OutSnappedPos, bool& bOutValidCell, FName& OutResolvedPlotId) const
@@ -2104,34 +2037,31 @@ bool UPlacementHandler::ComputePlotPlacement(const FVector& InWorldPos, FVector&
 
 	// 부지 경계: Center ± Extent(반경). 부지는 ZeroRotator 축정렬이라 월드 XY = 부지 축.
 	const FVector PlotCenter = HoverPlot->GetCenter();
-	const FVector2D Extent = HoverPlot->GetExtent();
+	TArray<FBox2D> OwnedRectangles;
+	SpawnMgr->GetConnectedOwnedPlotRectangles(HoverPlot->GetPlotId(), OwnedRectangles);
 
 	// 현재 회전의 점유 크기를 그대로 검사한다. 큰 축은 중심만 clamp하고 크기는 보존한다.
 	const FVector2D FootprintHalfExtent = ResolvePlotFootprintHalfExtent(
 		GetPlacementTargetActor(), PendingFootprintWidthCells, PendingFootprintDepthCells);
 	const float HalfX = static_cast<float>(FootprintHalfExtent.X);
 	const float HalfY = static_cast<float>(FootprintHalfExtent.Y);
-	const bool bFitsCurrentOrientation = FPlotPlacementRules::DoesCurrentOrientationFitWithinPlot(
-		Extent.X, Extent.Y, HalfX, HalfY);
 	const ACityPlotWalkwayManager* WalkwayManager = HoverPlot->IsAuthoredInLevel()
 		? SpawnMgr->GetPlotWalkwayManager() : nullptr;
 
-	// === 위치 clamp — footprint 사각형이 부지 안에 통째로 들어오도록 center 만 clamp ===
-	// center.X ∈ [Center.X - ExtentX + HalfX, Center.X + ExtentX - HalfX]. footprint 가 부지보다 크면(Min>Max)
-	// Center.X 로 clamp(Min>Max 가드). Z 는 호출자가 사용하지 않음 — 입력 Z 그대로.
-	const float MinCenterX = PlotCenter.X - Extent.X + HalfX;
-	const float MaxCenterX = PlotCenter.X + Extent.X - HalfX;
-	const float MinCenterY = PlotCenter.Y - Extent.Y + HalfY;
-	const float MaxCenterY = PlotCenter.Y + Extent.Y - HalfY;
-
-	auto ClampCenterToPlot = [&](FVector2D& InOutXY)
+	// Internal owned boundaries do not move the building; only the exterior of usable land constrains it.
+	auto ClampCenterToPlot = [&](FVector2D& InOutXY) -> bool
 	{
-		InOutXY.X = (MinCenterX > MaxCenterX) ? PlotCenter.X : FMath::Clamp(InOutXY.X, MinCenterX, MaxCenterX);
-		InOutXY.Y = (MinCenterY > MaxCenterY) ? PlotCenter.Y : FMath::Clamp(InOutXY.Y, MinCenterY, MaxCenterY);
+		FVector2D Resolved;
+		if (!FPlotPlacementRules::FindNearestCoveredCenter(InOutXY, FootprintHalfExtent, OwnedRectangles, Resolved))
+		{
+			return false;
+		}
+		InOutXY = Resolved;
+		return true;
 	};
 
 	FVector2D RawXY(DesiredCenter.X, DesiredCenter.Y);
-	ClampCenterToPlot(RawXY);
+	const bool bFitsCurrentOrientation = ClampCenterToPlot(RawXY);
 	OutResolvedPlotId = HoverPlot->GetPlotId();
 
 	// === 이웃 건물 footprint 사각형 수집(회전 반영) ===
@@ -2141,8 +2071,7 @@ bool UPlacementHandler::ComputePlotPlacement(const FVector& InWorldPos, FVector&
 
 	if (UEntityManager* EntityMgr = W->GetSubsystem<UEntityManager>())
 	{
-		const TArray<ABuildingBaseActor*> PlotBuildings = EntityMgr->GetBuildingsOnPlot(OutResolvedPlotId);
-		for (ABuildingBaseActor* Existing : PlotBuildings)
+		for (ABuildingBaseActor* Existing : EntityMgr->GetBuildings())
 		{
 			if (!IsValid(Existing) || Existing == PlacementTargetEntity)
 			{
@@ -2202,8 +2131,7 @@ bool UPlacementHandler::ComputePlotPlacement(const FVector& InWorldPos, FVector&
 		FVector2D XY = RawXY;
 		if (bUseX && bHasDelta[0]) { XY.X += BestDelta[0]; }
 		if (bUseY && bHasDelta[1]) { XY.Y += BestDelta[1]; }
-		ClampCenterToPlot(XY);
-		if (!bFitsCurrentOrientation)
+		if (!bFitsCurrentOrientation || !ClampCenterToPlot(XY))
 		{
 			return { XY, false };
 		}
@@ -2218,10 +2146,13 @@ bool UPlacementHandler::ComputePlotPlacement(const FVector& InWorldPos, FVector&
 			GroundXY = XY;
 			bGrounded = false;
 		}
-		const bool bFootprintAllowed = bGrounded && !OverlapsNeighbor(GroundXY);
+		const bool bFootprintAllowed = bGrounded && !OverlapsNeighbor(GroundXY)
+			&& FPlotPlacementRules::IsRectangleCovered(
+				FBox2D(GroundXY - FootprintHalfExtent, GroundXY + FootprintHalfExtent), OwnedRectangles);
+		const ACityPlotActor* CandidatePlot = SpawnMgr->GetOwnedPlotAt(FVector(GroundXY.X, GroundXY.Y, PlotCenter.Z));
 		const bool bWalkwayAllowed = bFootprintAllowed && (!HoverPlot->IsAuthoredInLevel()
-			|| (IsValid(WalkwayManager) && WalkwayManager->CanPlaceBuilding(
-				OutResolvedPlotId, GroundXY, FootprintHalfExtent, PreviewActor)));
+			|| (CandidatePlot && IsValid(WalkwayManager) && WalkwayManager->CanPlaceBuilding(
+				CandidatePlot->GetPlotId(), GroundXY, FootprintHalfExtent, PreviewActor)));
 		return { GroundXY, bWalkwayAllowed };
 	};
 
@@ -2243,6 +2174,10 @@ bool UPlacementHandler::ComputePlotPlacement(const FVector& InWorldPos, FVector&
 
 	OutSnappedPos.X = Chosen.XY.X - CenterOffset.X;
 	OutSnappedPos.Y = Chosen.XY.Y - CenterOffset.Y;
+	if (const ACityPlotActor* ResolvedPlot = SpawnMgr->GetOwnedPlotAt(FVector(Chosen.XY.X, Chosen.XY.Y, PlotCenter.Z)))
+	{
+		OutResolvedPlotId = ResolvedPlot->GetPlotId();
+	}
 
 	// 최종 확정과 후보 피드백이 같은 capacity helper를 사용한다. 이동 중 원래 부지에서는 자기 자신만 제외한다.
 	bOutValidCell = bFitsCurrentOrientation
@@ -2298,7 +2233,7 @@ void UPlacementHandler::TrackMovePlacement()
 			QueryParams
 		);
 
-		UE_LOG(LogTemp, Warning, TEXT("[TrackMovePlacement] WallDecoration Raycast: bHit=%d, HitActor=%s, ScreenPos=(%f, %f)"),
+		UE_LOG(LogTemp, Verbose, TEXT("[TrackMovePlacement] WallDecoration Raycast: bHit=%d, HitActor=%s, ScreenPos=(%f, %f)"),
 			bHit,
 			HitResult.GetActor() ? *HitResult.GetActor()->GetName() : TEXT("None"),
 			ScreenPos.X, ScreenPos.Y);
@@ -2306,7 +2241,7 @@ void UPlacementHandler::TrackMovePlacement()
 		if (bHit)
 		{
 			FVector HitLocation = HitResult.Location;
-			UE_LOG(LogTemp, Warning, TEXT("[TrackMovePlacement] HitLocation: %s, CurrentWallSide: %s"),
+			UE_LOG(LogTemp, Verbose, TEXT("[TrackMovePlacement] HitLocation: %s, CurrentWallSide: %s"),
 				*HitLocation.ToString(), CurrentWallSide == EWallSide::Left ? TEXT("Left") : TEXT("Right"));
 
 			// Hit된 컴포넌트 이름으로 벽 전환 감지
@@ -2472,17 +2407,12 @@ void UPlacementHandler::TrackMovePlacement(const FVector& WorldPosition)
 	}
 }
 
-// TODO: [Perf] 드래그 중 매 프레임 복합(bTraceComplex) 트레이스가 2 + 기존건물수 회 돈다
-// (UpdatePlotFootprintPreview 의 footprint 1회 + 점유 마커마다 1회, UpdateBuildAsset 1회).
-// 같은 파일 IsPlacementGrounded 의 9-트레이스 memoize 와 같은 이유로 캐시 대상이다 —
-// 대상이 정적 지오메트리라 (양자화 XY, SeedZ) 키로 재사용 가능. 단, 캐시는 빌드 모드 진입의
-// ACityPlotActor::PrepareCityGroundQueries(채널 응답을 런타임에 켬) 직후 비워야 stale 이 안 된다.
-// 캐시가 늦게 비면 프리뷰 Z 가 바닥에 묻혀 조용히 사라지므로, 무효화 지점을 실기 드래그로 확인한 뒤 적용할 것.
-float UPlacementHandler::TraceGroundZAt(const FVector2D& WorldXY, float SeedZ) const
+float UPlacementHandler::TraceGroundZAt(const FVector2D& WorldXY, float SeedZ, bool* bOutHit) const
 {
 	// 오버레이 평면을 얹을 **실제 바닥 높이**를 잰다. 부지 액터 Z 는 사람이 눈으로 놓은 값이라 바닥과
 	// 몇 미터씩 다를 수 있고(실측: 한 부지가 이웃보다 5m 높음), 그 값에 고정 오프셋만 더하면
 	// 부지가 바닥보다 낮은 곳에서는 평면이 묻혀 깜빡이고 높은 곳에서는 공중에 뜬다.
+	if (bOutHit) { *bOutHit = false; }
 	UWorld* RuntimeWorld = GetWorld();
 	if (!RuntimeWorld)
 	{
@@ -2496,11 +2426,30 @@ float UPlacementHandler::TraceGroundZAt(const FVector2D& WorldXY, float SeedZ) c
 	FCollisionQueryParams Params(SCENE_QUERY_STAT(PlacementGroundProbe), /*bTraceComplex=*/true);
 	if (RuntimeWorld->LineTraceSingleByChannel(Hit, Start, End, ECC_GameTraceChannel3, Params))
 	{
+		if (bOutHit) { *bOutHit = true; }
 		return Hit.ImpactPoint.Z;
 	}
 
 	// 채널 무응답(콜리전 미설정)이면 씨드값 유지 — 조용히 0 으로 떨어뜨리지 않는다.
 	return SeedZ;
+}
+
+float UPlacementHandler::TraceGroundZAtMemo(FPlacementGroundTraceMemo& Memo, const FVector2D& WorldXY, float SeedZ) const
+{
+	// 대상이 정적 지오메트리라 같은 입력이면 결과도 같다. 드래그 중 손가락이 멈춘 프레임의 복합 트레이스를 건너뛴다.
+	// 바닥을 못 찾은 결과는 담지 않아, 빌드 모드 진입의 PrepareCityGroundQueries 나 스트리밍이 늦게 반영돼도 다음 호출이 다시 잰다.
+	if (Memo.bValid && Memo.XY == WorldXY && Memo.SeedZ == SeedZ)
+	{
+		return Memo.GroundZ;
+	}
+
+	bool bHit = false;
+	const float GroundZ = TraceGroundZAt(WorldXY, SeedZ, &bHit);
+	Memo.XY = WorldXY;
+	Memo.SeedZ = SeedZ;
+	Memo.GroundZ = GroundZ;
+	Memo.bValid = bHit;
+	return GroundZ;
 }
 
 float UPlacementHandler::GetPlotSurfaceZ(FName PlotId, float FallbackZ, bool* bOutFound) const
@@ -2616,8 +2565,10 @@ void UPlacementHandler::SetOriginalPosition(const FVector& Position)
 void UPlacementHandler::SetExistingBuildingAsTarget(AInteractableBaseActor* ExistingBuilding)
 {
 	OriginalBuildingPlotId = NAME_None;
-	// 기존 PlacementTarget이 있고 다른 객체라면 정리
-	if (PlacementTargetEntity && PlacementTargetEntity != ExistingBuilding)
+	if (ExistingBuilding) { OriginalBuildingRotation = ExistingBuilding->GetActorRotation(); }
+	// 기존 PlacementTarget 이 새로 띄운 미리보기면 정리한다. 옮기던 실제 건물은 파괴하지 않는다
+	// (호출부 APlayerCamera::StartBuildingRelocation 이 원위치를 덮어쓰기 전에 CancelBuildingMove 로 되돌린다)
+	if (PlacementTargetEntity && PlacementTargetEntity != ExistingBuilding && !bRelocatingExistingBuilding)
 	{
 		PlacementTargetEntity->Destroy();
 	}
@@ -2625,6 +2576,7 @@ void UPlacementHandler::SetExistingBuildingAsTarget(AInteractableBaseActor* Exis
 	// 기존 건물을 PlacementTarget으로 설정
 	PlacementTargetEntity = ExistingBuilding;
 	bHasPlacementTarget = true;
+	bRelocatingExistingBuilding = ExistingBuilding != nullptr;
 	CurrentPlacementMode = EPlacementMode::Building;
 
 	// 재배치도 신규 건설과 동일한 부지 세션으로 — 드래그(TickComponent→TrackMovePlacement)가
@@ -2707,11 +2659,11 @@ bool UPlacementHandler::ConfirmBuildingMove()
 	{
 		if (Building->IsFloating())
 		{
-			// 바닥 위치로 설정 후 착지 애니메이션
+			// 착지 높이는 띄울 때 잡은 원래 지면이다 — 화면에 내려앉는 높이 그대로 등록·저장되도록
+			// 확정 처리 동안 액터를 그 높이에 두고, 내려오는 연출은 다음 틱부터 같은 높이로 진행한다.
 			FVector CurrentLoc = Building->GetActorLocation();
-			CurrentLoc.Z = ResolveLandingGroundZ(PendingPlotId, CurrentLoc.Z);
+			CurrentLoc.Z = Building->GetGroundedZ();
 			Building->SetActorLocation(CurrentLoc);
-			Building->StartFloating(500.0f, true);
 			Building->LandBuilding();  // 내려오면서 VFX 재생
 		}
 	}
@@ -2763,6 +2715,7 @@ bool UPlacementHandler::ConfirmBuildingMove()
 
 	bHasPlacementTarget = false;
 	PlacementTargetEntity = nullptr;
+	bRelocatingExistingBuilding = false;
 
 	return true;
 }
@@ -2779,6 +2732,7 @@ void UPlacementHandler::CancelBuildingMove()
 		if (ABuildingBaseActor* Building = Cast<ABuildingBaseActor>(PlacementTargetEntity))
 		{
 			Building->SetOwningPlotId(SourcePlotId);
+			Building->SetActorRotation(OriginalBuildingRotation);
 			if (Building->IsFloating())
 			{
 				// 원래 위치(바닥)로 설정 후 내려오는 애니메이션.
@@ -2841,6 +2795,7 @@ void UPlacementHandler::CancelBuildingMove()
 
 	bHasPlacementTarget = false;
 	PlacementTargetEntity = nullptr;
+	bRelocatingExistingBuilding = false;
 }
 
 void UPlacementHandler::CompleteBuildingPlacement(AInteractableBaseActor* Building)
@@ -3204,6 +3159,8 @@ void UPlacementHandler::SetDecorationPlacementTarget(const FDecorationCardTable&
 	bHasPlacementTarget = true;
 	PlacementDecorationInfo = DecorationInfo;
 	OverlapCheckClass = ADecorationActor::StaticClass();
+	// 접지 캐시 키는 위치·모드만 담는다 — 같은 화면 중앙에 크기가 다른 장식이 스폰되면 이전 장식의 결과를 재사용한다.
+	bGroundCacheValid = false;
 
 	// 벽 스냅 대상 — 배치 세션 동안 고정이라 여기서 1회만 찾는다(매 프레임 액터 검색 회피).
 	CachedOfficeInterior = Cast<AOfficeInterior>(UGameplayStatics::GetActorOfClass(GetWorld(), AOfficeInterior::StaticClass()));
@@ -3360,6 +3317,8 @@ void UPlacementHandler::SetWallDecorationPlacementTarget(const FDecorationCardTa
 	PlacementDecorationInfo = DecorationInfo;
 	CurrentWallSide = WallSide;
 	OverlapCheckClass = ADecorationActor::StaticClass();
+	// 접지 캐시 키는 위치·모드·벽면만 담는다 — 새 장식은 이전 장식의 결과를 재사용하면 안 된다.
+	bGroundCacheValid = false;
 
 	// 새 배치 시작 시 회전 오프셋 초기화
 	WallDecorationRotationOffset = 0.f;

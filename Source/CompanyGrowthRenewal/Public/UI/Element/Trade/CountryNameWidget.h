@@ -15,6 +15,9 @@
 class UImage;
 class USizeBox;
 class UTexture;
+class UTexture2D;
+class UProgressBar;
+class UWidget;
 class UMaterialInterface;
 class UMaterialInstanceDynamic;
 class UCommonTextBlock;
@@ -32,7 +35,7 @@ DECLARE_DELEGATE_OneParam(FOnCountryFlagClicked, ECountryType /*CountryType*/);
  *  - LockImage / LockText 노출 (원반 면은 그대로 ― 틴트하면 그라데이션이 검어진다)
  *  - 클릭은 살려 두고 삼킨 뒤 OnFlagRejected 발화
  */
-UCLASS()
+UCLASS(meta=(DisableNativeTick))
 class COMPANYGROWTHRENEWAL_API UCountryNameWidget : public UCommonButtonBase
 {
 	GENERATED_BODY()
@@ -49,6 +52,10 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Country|Medallion")
 	void SetCountryName(const FText& InName);
 
+	void SetCountryFlag(UTexture2D* InFlag);
+	void SetProductionProgress(bool bHasProduction, float Progress, bool bClaimReady);
+	void SetClaimReady(bool bReady);
+
 	UFUNCTION(BlueprintCallable, Category = "Country|Medallion")
 	void SetStatusLine(const FText& InStatus);
 
@@ -61,9 +68,12 @@ public:
 
 	/** 그려지지 않아 캐시 Geometry가 낡아도 유효한, 슬롯/DesiredSize 기준 원반+라벨 로컬 경계. */
 	bool GetFocusVisualBounds(FSlateRect& OutBounds) const;
+	/** 그림 프레임의 투명 여백을 제외한 위젯 로컬 경계. 배치와 겹침 검사에 공유한다. */
+	bool GetMiniatureContentBounds(FSlateRect& OutBounds) const;
 
 	// 방향을 저장하고 곧바로 StatusPlate 의 캔버스 슬롯(앵커·정렬·오프셋)에 옮긴다.
 	void SetAnchorSide(EMedallionAnchor InSide);
+	void SetLabelOffset(const FVector2D& InOffset);
 
 	// 슬롯에 실린 방향과 저장값이 같은지 보는 검증 입구. 화면 판정은 라벨 사각형 교차가 한다.
 	EMedallionAnchor GetAnchorSide() const { return AnchorSide; }
@@ -79,14 +89,14 @@ public:
 	bool IsTagMode() const { return bTagMode; }
 	int32 GetTagCount() const { return TagWidgets.Num(); }
 
-	/** 앵커 위로 솟은 그림 높이. 지도 말풍선 줄을 이 위에 얹는다. */
+	/** 앵커 위로 솟은 그림과 이름표의 높이. 지도 말풍선 줄의 위치에 쓴다. */
 	float GetHeightAboveAnchor() const;
 
-	// 5.8px/m 로 찍은 지도 그림을 판 위에서는 2.9px/m 로 띄운다.
-	static constexpr float kDioMiniatureDisplayScale = 0.5f;
+	// 5.8px/m 지도 그림의 기본 표시 배율. 작은 시설은 SetMiniature 에서 최소 폭을 확보한다.
+	static constexpr float kDioMiniatureDisplayScale = 0.7f;
 
 	/**
-	 * 원반 대신 그 나라 시설 지도 그림을 띄운다. 원반 부품은 접히고, 라벨판은 방향과 무관하게 그림 아래로,
+	 * 원반 대신 그 나라 시설 지도 그림을 띄운다. 원반 부품은 접히고, 라벨판은 DT 방향에 따라 그림에 붙으며,
 	 * 위젯 desired 크기는 그림 크기가 된다(그림 모서리를 눌러도 버튼이 받는다). 그림·재질·바인딩 중 하나라도 없으면 원반으로 돌아간다.
 	 */
 	void SetMiniature(UTexture* Texture, const FDioramaStillInfo& Info, UMaterialInterface* RTMaterial);
@@ -116,12 +126,21 @@ public:
 	static float ResolveRegionShadeAlpha(ECountryMapState State, bool bMaskValid);
 
 	FOnCountryFlagClicked OnFlagClicked;
+	FOnCountryFlagClicked OnFlagPressed;
+	FOnCountryFlagClicked OnFlagReleased;
+	FOnCountryFlagClicked OnFlagCanceled;
+	bool IsHoldPointerDown() const { return bHoldPointerDown && IsPressed(); }
+	bool IsHoldEligible() const { return !bLocked; }
+	void SuppressHoldClick() { bSuppressHoldClick = true; }
 
 	// 잠긴 핀 탭. 셰이크와 사유 토스트는 층(WorldMapLayer)이 맡는다 - 핀마다 NativeTick 을 새로 달지 않기 위해.
 	FOnCountryFlagClicked OnFlagRejected;
 
 protected:
 	virtual void NativeOnClicked() override;
+	virtual void NativeOnPressed() override;
+	virtual void NativeOnReleased() override;
+	virtual void NativeOnUnhovered() override;
 	virtual void NativeConstruct() override;
 	virtual void NativeDestruct() override;
 	virtual void NativeOnSelected(bool bBroadcast) override;
@@ -154,6 +173,18 @@ protected:
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
 	TObjectPtr<UCommonTextBlock> NameText;
 
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
+	TObjectPtr<UImage> FlagImage;
+
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
+	TObjectPtr<USizeBox> FlagSize;
+
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
+	TObjectPtr<UWidget> ProductionProgressHost;
+
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
+	TObjectPtr<UProgressBar> ProductionProgressBar;
+
 	/**
 	 * 상태 줄을 감싼 라벨 묶음(판 + 글자). LabelSide 가 실제로 움직이는 대상이라 required 다 ―
 	 * Optional 로 두면 방향이 조용히 죽고 11개 라벨이 전부 같은 쪽에 쌓인다(그게 직전 증상이었다).
@@ -184,9 +215,21 @@ protected:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Country|Medallion")
 	float LabelGap = 10.0f;
 
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Country|Medallion")
+	FVector2D MiniatureMaxSize = FVector2D(168.0, 124.0);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Country|Medallion")
+	FLinearColor NameColor = FLinearColor::White;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Country|Medallion")
+	FLinearColor SelectedNameColor = FLinearColor::White;
+
 	// 진출국 지도 그림. 원반 캔버스(MedallionRoot)의 자식이어야 한다.
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
 	TObjectPtr<UImage> MiniatureImage;
+
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
+	TObjectPtr<UWidget> ClaimReadyHost;
 
 	// WBP 루트의 88px 고정 상자. 버튼 히트 영역이 이 크기라 그림 모드에서만 그림 크기로 바꾼다.
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
@@ -201,11 +244,19 @@ protected:
 	float TagGap = 14.0f;
 
 private:
+	bool bHoldPointerDown = false;
+	bool bSuppressHoldClick = false;
 	ECountryType CountryType = ECountryType::None;
 	bool bLocked = false;
+	bool bHasProductionProgress = false;
+	bool bClaimReady = false;
+	void ApplyProductionProgressVisibility();
+	void ApplyClaimReadyVisibility();
+	void ApplyNameColor();
 
 	// 서수 0 = Bottom 이라 DT 미기입 행도 "아래"로 떨어진다.
 	EMedallionAnchor AnchorSide = EMedallionAnchor::Bottom;
+	FVector2D LabelOffset = FVector2D::ZeroVector;
 
 	// 마지막으로 주입된 상태색. 링과 코드가 같은 값을 써야 해서 위젯 밖에 한 벌만 들고 있는다.
 	FLinearColor RingColor = FLinearColor::White;
@@ -240,6 +291,7 @@ private:
 	// 그림 모드의 표시 크기와 그 안의 땅 조각 중심(둘 다 판 위 px).
 	FVector2D MiniatureDisplaySize = FVector2D::ZeroVector;
 	FVector2D MiniaturePivot = FVector2D::ZeroVector;
+	FBox2D MiniatureContentBounds = FBox2D(ForceInit);
 
 	// 그림 모드로 들어가기 직전의 WBP 저작값. 접은 부품과 옮긴 도트를 그대로 되돌리려고 들고 있는다.
 	struct FDiscLayout
@@ -254,6 +306,8 @@ private:
 		FVector2D AlertAnchorMax = FVector2D(0.5, 0.5);
 		FVector2D AlertAlignment = FVector2D(0.5, 0.5);
 		FVector2D AlertPosition = FVector2D::ZeroVector;
+		FVector2D ReadyPosition = FVector2D::ZeroVector;
+		FVector2D ProgressPosition = FVector2D::ZeroVector;
 	};
 	FDiscLayout SavedDiscLayout;
 

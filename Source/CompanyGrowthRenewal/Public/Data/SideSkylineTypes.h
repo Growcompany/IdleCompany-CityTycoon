@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Data/SideSkylineAce.h"
 #include "Table/MissionTable.h"
 #include "SideSkylineTypes.generated.h"
 
@@ -9,12 +10,70 @@ UENUM(BlueprintType)
 enum class ESkylineBlockReason : uint8
 {
 	None = 0,
-	NoBuilding,   // 보유 건물 0 — 고를 회사가 없다
-	NoCrew,       // 고른 회사에 배치 직원 0명
-	NoEntry,      // 입장권 0
 	HQLocked,
-	MaxFloor,     // 최고 층 도달
-	PowerShort    // 다음 한 층도 못 넘는다 — 입장권은 쓰지 않는다(설계 §0-4)
+	IndustryLocked, // 탑의 산업이 아직 해금되지 않았다
+	NoAce,          // 에이스 슬롯이 전부 빈 칸
+	NoEntry,        // 입장권 0
+	MaxFloor,       // 최고 층 도달
+	PowerShort      // 다음 한 층도 못 넘는다 — 입장권은 쓰지 않는다(설계 §0-4)
+};
+
+/** 탑 하나의 층 요구치 곡선. Required(f) = Base × Mul^(f-1) × (보스 층이면 BossMul). */
+USTRUCT(BlueprintType)
+struct FSkylineCurve
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly)
+	float Base = 68.f;
+
+	UPROPERTY(BlueprintReadOnly)
+	float Mul = 1.05f;
+
+	/** 0 이하면 보스 층 없음. */
+	UPROPERTY(BlueprintReadOnly)
+	int32 BossEvery = 10;
+
+	UPROPERTY(BlueprintReadOnly)
+	float BossMul = 1.6f;
+
+	/** 일반 층 조건 대상 에이스의 파워 배율. 1 미만이어도 깎지는 않는다(조건은 올려 주기만 한다). */
+	UPROPERTY(BlueprintReadOnly)
+	float ConditionMul = 1.5f;
+
+	UPROPERTY(BlueprintReadOnly)
+	int32 MaxFloor = 100;
+};
+
+/** 등반 중 한 층의 판정 결과. 화면은 이 값을 재생만 한다. */
+USTRUCT(BlueprintType)
+struct FSkylineFloorBeat
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly)
+	int32 Floor = 0;
+
+	UPROPERTY(BlueprintReadOnly)
+	bool bBoss = false;
+
+	/** 일반 층에서 뽑힌 입주사 행. 보스 층·빈 풀이면 NAME_None. */
+	UPROPERTY(BlueprintReadOnly)
+	FName TenantRow;
+
+	/** 조건 대상 = FSkylineRunResult::Aces 의 인덱스. 보스 층·에이스 0명이면 INDEX_NONE. */
+	UPROPERTY(BlueprintReadOnly)
+	int32 ConditionAceIndex = INDEX_NONE;
+
+	/** 팀 파워 + FSideContentRules::SkylineConditionBonus(조건 칸 파워) — 정수. */
+	UPROPERTY(BlueprintReadOnly)
+	float EffectivePower = 0.f;
+
+	UPROPERTY(BlueprintReadOnly)
+	float Requirement = 0.f;
+
+	UPROPERTY(BlueprintReadOnly)
+	bool bPassed = false;
 };
 
 /**
@@ -46,9 +105,17 @@ struct FSkylineRunResult
 	UPROPERTY(BlueprintReadOnly)
 	float TeamPower = 0.0f;
 
-	/** 출전한 회사(건물). */
+	/** 등반한 탑(DT_SkylineTower RowName). */
 	UPROPERTY(BlueprintReadOnly)
-	int32 BuildingIndex = INDEX_NONE;
+	FName TowerKey;
+
+	/** 등반 시점의 에이스 스냅샷. FSkylineFloorBeat::ConditionAceIndex 가 이 배열을 가리킨다. */
+	UPROPERTY(BlueprintReadOnly)
+	TArray<FSkylineAce> Aces;
+
+	/** 층별 판정. 마지막 원소 = 멈춘 층(bPassed=false) 또는 최고 층 도달(bPassed=true). */
+	UPROPERTY(BlueprintReadOnly)
+	TArray<FSkylineFloorBeat> Floors;
 
 	/** 이번에 넘은 보스 층들. 비면 관문을 하나도 못 넘었다. */
 	UPROPERTY(BlueprintReadOnly)

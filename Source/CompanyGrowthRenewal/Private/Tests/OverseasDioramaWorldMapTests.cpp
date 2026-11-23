@@ -3,6 +3,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "Components/Image.h"
+#include "Components/CanvasPanelSlot.h"
 #include "Engine/DataTable.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
@@ -298,9 +299,20 @@ bool FCGROverseasWorldMapMiniatureAlignmentTest::RunTest(const FString& Paramete
 	const FVector2D Alignment = Fixture.Pin->GetAnchorAlignment();
 	TestTrue(*FString::Printf(TEXT("pivot (150,120) in 300x200 -> (0.5,0.6), got %s"), *Alignment.ToString()),
 		Alignment.Equals(FVector2D(0.5, 0.6), 1e-4));
+	FDioramaStillInfo SmallInfo;
+	SmallInfo.SizePx = FIntPoint(96, 80);
+	SmallInfo.PivotPx = FVector2D(48, 52);
+	Fixture.Pin->SetMiniature(Fixture.Still.Get(), SmallInfo, Fixture.RTMaterial.Get());
+	Fixture.Pin->ForceLayoutPrepass();
+	const UImage* Image = Cast<UImage>(Fixture.Pin->GetWidgetFromName(TEXT("MiniatureImage")));
+	const UCanvasPanelSlot* ImageSlot = Image ? Cast<UCanvasPanelSlot>(Image->Slot) : nullptr;
+	if (!TestNotNull(TEXT("miniature canvas slot"), ImageSlot)) { return false; }
+	const FVector2D ImageSize = ImageSlot->GetSize();
+	TestTrue(TEXT("small mine stays readable"), ImageSize.X >= 128.0);
+	TestTrue(TEXT("enlargement preserves image aspect"), FMath::IsNearlyEqual(ImageSize.X / ImageSize.Y, 96.0 / 80.0, 1e-4));
+	TestTrue(TEXT("small mine preserves normalized pivot"), Fixture.Pin->GetAnchorAlignment().Equals(FVector2D(0.5, 0.65), 1e-4));
 	const FVector2D Desired = Fixture.Pin->GetDesiredSize();
-	TestTrue(*FString::Printf(TEXT("desired size covers the 150x100 miniature, got %s"), *Desired.ToString()),
-		Desired.X >= 150.0 - 0.5 && Desired.Y >= 100.0 - 0.5);
+	TestTrue(TEXT("button covers every corner of the enlarged image"), Desired.X >= ImageSize.X - 0.5 && Desired.Y >= ImageSize.Y - 0.5);
 	return true;
 }
 
@@ -352,6 +364,73 @@ bool FCGROverseasWorldMapMiniatureClearTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCGROverseasWorldMapContentSpacingTest, "CGR.Overseas.WorldMap.MiniatureContentSpacing",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+bool FCGROverseasWorldMapContentSpacingTest::RunTest(const FString& Parameters)
+{
+	using namespace OverseasDioramaWorldMapTest;
+	FMiniatureFixture Fixture;
+	const ESetupResult Setup = Fixture.Setup(*this);
+	if (Setup != ESetupResult::Ready) { return Setup == ESetupResult::Skipped; }
+	UCountryNameWidget* Pin = Fixture.Pin.Get();
+	const auto SlotOf = [Pin](const TCHAR* Name)
+	{
+		const UWidget* Part = Pin->GetWidgetFromName(Name);
+		return Part ? Cast<UCanvasPanelSlot>(Part->Slot) : nullptr;
+	};
+	const UCanvasPanelSlot* PlateSlot = SlotOf(TEXT("StatusPlate"));
+	const UCanvasPanelSlot* ReadySlot = SlotOf(TEXT("ClaimReadyHost"));
+	const UCanvasPanelSlot* ProgressSlot = SlotOf(TEXT("ProductionProgressHost"));
+	if (!TestNotNull(TEXT("plate"), PlateSlot) || !TestNotNull(TEXT("ready"), ReadySlot)
+		|| !TestNotNull(TEXT("progress"), ProgressSlot)) { return false; }
+	Pin->SetAnchorSide(EMedallionAnchor::Bottom);
+	const double AuthoredGap = PlateSlot->GetPosition().Y;
+	const FVector2D ReadyBase = ReadySlot->GetPosition();
+	const FVector2D ProgressBase = ProgressSlot->GetPosition();
+	FDioramaStillInfo Info = FMiniatureFixture::FixtureInfo();
+	Info.ContentBoundsPx = FBox2D(FVector2D(40.0, 20.0), FVector2D(270.0, 160.0));
+	Pin->SetMiniature(Fixture.Still.Get(), Info, Fixture.RTMaterial.Get());
+	Pin->ForceLayoutPrepass();
+	const FVector2D FrameSize = Pin->GetDesiredSize();
+	const double Scale = FrameSize.X / Info.SizePx.X;
+	FSlateRect Content;
+	if (!TestTrue(TEXT("content is measurable"), Pin->GetMiniatureContentBounds(Content))) { return false; }
+	TestTrue(TEXT("asymmetric content scales with the unchanged frame"),
+		FVector2D(Content.Left, Content.Top).Equals(Info.ContentBoundsPx.Min * Scale, 0.01)
+		&& FVector2D(Content.Right, Content.Bottom).Equals(Info.ContentBoundsPx.Max * Scale, 0.01));
+	TestTrue(TEXT("geographic pivot is preserved"), Pin->GetAnchorAlignment().Equals(FVector2D(0.5, 0.6), 0.001));
+	TestTrue(TEXT("label gap is measured below content, not transparent frame"),
+		FMath::IsNearlyEqual(FrameSize.Y + PlateSlot->GetPosition().Y - Content.Bottom, AuthoredGap, 0.01));
+	TestTrue(TEXT("ready marker uses content upper-right"), ReadySlot->GetPosition().Equals(
+		ReadyBase + FVector2D(Content.Right - FrameSize.X, Content.Top), 0.01));
+	TestTrue(TEXT("progress follows content bottom"), ProgressSlot->GetPosition().Equals(
+		ProgressBase + FVector2D(0.0, Content.Bottom - FrameSize.Y), 0.01));
+	const FVector2D FirstReady = ReadySlot->GetPosition();
+	for (int32 Repeat = 0; Repeat < 5; ++Repeat) { Pin->SetMiniature(Fixture.Still.Get(), Info, Fixture.RTMaterial.Get()); }
+	TestTrue(TEXT("cached refresh never accumulates spacing"), ReadySlot->GetPosition().Equals(FirstReady, 0.001));
+	Info.ContentBoundsPx = FBox2D(FVector2D(50.0, 30.0), FVector2D(250.0, 150.0));
+	Pin->SetMiniature(Fixture.Still.Get(), Info, Fixture.RTMaterial.Get());
+	Pin->ForceLayoutPrepass();
+	Pin->GetMiniatureContentBounds(Content);
+	TestTrue(TEXT("new content metadata updates a reused texture"), !ReadySlot->GetPosition().Equals(FirstReady, 0.001)
+		&& FVector2D(Content.Right, Content.Bottom).Equals(Info.ContentBoundsPx.Max * Scale, 0.01));
+	FSlateRect Focus;
+	TestTrue(TEXT("focus excludes transparent top padding"), Pin->GetFocusVisualBounds(Focus)
+		&& FMath::IsNearlyEqual(Focus.Top, Content.Top, 0.01));
+	Pin->SetLabelOffset(FVector2D(13.0, 0.0));
+	TestTrue(TEXT("DT label offset remains additive"), FMath::IsNearlyEqual(PlateSlot->GetPosition().X, 13.0, 0.01));
+	Pin->ClearMiniature();
+	TestTrue(TEXT("clear restores authored ready and progress slots"), ReadySlot->GetPosition().Equals(ReadyBase, 0.001)
+		&& ProgressSlot->GetPosition().Equals(ProgressBase, 0.001));
+	TestFalse(TEXT("clear disc has no content bounds"), Pin->GetMiniatureContentBounds(Content));
+	Info.ContentBoundsPx = FBox2D(FVector2D(-10.0, 0.0), FVector2D(400.0, 200.0));
+	Pin->SetMiniature(Fixture.Still.Get(), Info, Fixture.RTMaterial.Get());
+	TestTrue(TEXT("invalid metadata safely falls back to full frame"), Pin->GetMiniatureContentBounds(Content)
+		&& FMath::IsNearlyZero(Content.Left) && FMath::IsNearlyZero(Content.Top)
+		&& FVector2D(Content.Right, Content.Bottom).Equals(FrameSize, 0.01));
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCGROverseasWorldMapMiniatureBoundsTest, "CGR.Overseas.WorldMap.MiniatureFocusBounds",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
 bool FCGROverseasWorldMapMiniatureBoundsTest::RunTest(const FString& Parameters)
@@ -363,18 +442,115 @@ bool FCGROverseasWorldMapMiniatureBoundsTest::RunTest(const FString& Parameters)
 		return Setup == OverseasDioramaWorldMapTest::ESetupResult::Skipped;
 	}
 
-	// 위쪽 라벨 나라여도 그림 모드의 라벨판은 그림 아래로 간다.
-	Fixture.Pin->SetAnchorSide(EMedallionAnchor::Top);
 	Fixture.ShowMiniature();
-	FSlateRect Bounds;
-	if (!TestTrue(TEXT("focus bounds measurable"), Fixture.Pin->GetFocusVisualBounds(Bounds)))
+	const UImage* Image = Cast<UImage>(Fixture.Pin->GetWidgetFromName(TEXT("MiniatureImage")));
+	const UCanvasPanelSlot* ImageSlot = Image ? Cast<UCanvasPanelSlot>(Image->Slot) : nullptr;
+	if (!TestNotNull(TEXT("miniature canvas slot"), ImageSlot)) { return false; }
+	const UWidget* Plate = Fixture.Pin->GetWidgetFromName(TEXT("StatusPlate"));
+	const UCanvasPanelSlot* PlateSlot = Plate ? Cast<UCanvasPanelSlot>(Plate->Slot) : nullptr;
+	if (!TestNotNull(TEXT("label plate canvas slot"), PlateSlot)) { return false; }
+	const FVector2D PinSize = Fixture.Pin->GetDesiredSize();
+	const FVector2D ImageSize = ImageSlot->GetSize();
+	const FAnchors ImageAnchors = ImageSlot->GetAnchors();
+	const FVector2D ImageMin = PinSize * ImageAnchors.Minimum
+		+ ImageSlot->GetPosition() - ImageSize * ImageSlot->GetAlignment();
+	const FVector2D ImageMax = ImageMin + ImageSize;
+	float Gap = 0.0f;
+	struct FSideCase
+	{
+		EMedallionAnchor Side;
+		FVector2D Anchor;
+		FVector2D Alignment;
+		FVector2D Direction;
+	};
+	const FSideCase Cases[] = {
+		{ EMedallionAnchor::Bottom, FVector2D(0.5, 1.0), FVector2D(0.5, 0.0), FVector2D(0.0, 1.0) },
+		{ EMedallionAnchor::Top, FVector2D(0.5, 0.0), FVector2D(0.5, 1.0), FVector2D(0.0, -1.0) },
+		{ EMedallionAnchor::Left, FVector2D(0.0, 0.5), FVector2D(1.0, 0.5), FVector2D(-1.0, 0.0) },
+		{ EMedallionAnchor::Right, FVector2D(1.0, 0.5), FVector2D(0.0, 0.5), FVector2D(1.0, 0.0) }
+	};
+	for (const FSideCase& Case : Cases)
+	{
+		Fixture.Pin->SetAnchorSide(Case.Side);
+		Fixture.Pin->ForceLayoutPrepass();
+		const FString SideName = StaticEnum<EMedallionAnchor>()->GetNameStringByValue(static_cast<int64>(Case.Side));
+		const FAnchors Anchors = PlateSlot->GetAnchors();
+		TestTrue(SideName + TEXT(" anchors"), Anchors.Minimum.Equals(Case.Anchor, 1e-4)
+			&& Anchors.Maximum.Equals(Case.Anchor, 1e-4));
+		TestTrue(SideName + TEXT(" alignment"), PlateSlot->GetAlignment().Equals(Case.Alignment, 1e-4));
+		TestTrue(SideName + TEXT(" auto size"), PlateSlot->GetAutoSize());
+		if (Case.Side == EMedallionAnchor::Bottom)
+		{
+			Gap = static_cast<float>(PlateSlot->GetPosition().Y);
+			TestTrue(TEXT("positive label gap"), Gap > 0.0f);
+		}
+		TestTrue(SideName + TEXT(" directed position"), PlateSlot->GetPosition().Equals(Case.Direction * Gap, 1e-4));
+		const FVector2D PlateSize = Plate->GetDesiredSize();
+		TestTrue(SideName + TEXT(" nonzero plate"), PlateSize.X > 0.0 && PlateSize.Y > 0.0);
+		const FVector2D PlateMin = PinSize * Anchors.Minimum
+			+ PlateSlot->GetPosition() - PlateSize * PlateSlot->GetAlignment();
+		const FVector2D PlateMax = PlateMin + PlateSize;
+		const bool bSeparated = PlateMax.X <= ImageMin.X || ImageMax.X <= PlateMin.X
+			|| PlateMax.Y <= ImageMin.Y || ImageMax.Y <= PlateMin.Y;
+		TestTrue(SideName + TEXT(" label and miniature do not overlap"), bSeparated);
+		FSlateRect Bounds;
+		if (!TestTrue(SideName + TEXT(" focus bounds measurable"), Fixture.Pin->GetFocusVisualBounds(Bounds)))
+		{
+			continue;
+		}
+		const FVector2D ExpectedMin(FMath::Min(0.0, FMath::Min(ImageMin.X, PlateMin.X)),
+			FMath::Min(0.0, FMath::Min(ImageMin.Y, PlateMin.Y)));
+		const FVector2D ExpectedMax(FMath::Max(PinSize.X, FMath::Max(ImageMax.X, PlateMax.X)),
+			FMath::Max(PinSize.Y, FMath::Max(ImageMax.Y, PlateMax.Y)));
+		TestTrue(SideName + TEXT(" focus includes image and plate"),
+			FMath::IsNearlyEqual(Bounds.Left, ExpectedMin.X, 0.5f)
+			&& FMath::IsNearlyEqual(Bounds.Top, ExpectedMin.Y, 0.5f)
+			&& FMath::IsNearlyEqual(Bounds.Right, ExpectedMax.X, 0.5f)
+			&& FMath::IsNearlyEqual(Bounds.Bottom, ExpectedMax.Y, 0.5f));
+		const double PinAnchorY = PinSize.Y * Fixture.Pin->GetAnchorAlignment().Y;
+		const double BubbleTopEdge = PinAnchorY - Fixture.Pin->GetHeightAboveAnchor();
+		TestTrue(SideName + TEXT(" bubble height covers the highest visual"), BubbleTopEdge <= Bounds.Top + 0.5);
+		if (Case.Side == EMedallionAnchor::Top)
+		{
+			TestTrue(TEXT("top label raises bubble above miniature"), BubbleTopEdge < ImageMin.Y - 1.0);
+			TestTrue(TEXT("top label determines bubble height"), FMath::IsNearlyEqual(BubbleTopEdge, PlateMin.Y, 0.5));
+		}
+	}
+	Fixture.Pin->SetAnchorSide(EMedallionAnchor::Top);
+	Fixture.Pin->ForceLayoutPrepass();
+	const FVector2D BasePosition = PlateSlot->GetPosition();
+	FSlateRect BaseBounds;
+	if (!TestTrue(TEXT("unshifted top bounds measurable"), Fixture.Pin->GetFocusVisualBounds(BaseBounds)))
 	{
 		return false;
 	}
-	const float BoundsWidth = Bounds.Right - Bounds.Left;
-	TestTrue(*FString::Printf(TEXT("bounds width >= 150 (300 x 0.5), got %.1f"), BoundsWidth), BoundsWidth >= 150.0f - 0.01f);
-	TestTrue(*FString::Printf(TEXT("nothing above the miniature, top %.1f"), Bounds.Top), Bounds.Top >= -0.5f);
-	TestTrue(*FString::Printf(TEXT("label plate below the 100px miniature, bottom %.1f"), Bounds.Bottom), Bounds.Bottom > 100.0f + 1.0f);
+	const float BaseHeight = Fixture.Pin->GetHeightAboveAnchor();
+	const FVector2D TestOffset(13.0, -7.0);
+	Fixture.Pin->SetLabelOffset(TestOffset);
+	Fixture.Pin->ForceLayoutPrepass();
+	TestTrue(TEXT("label offset reaches canvas slot"),
+		PlateSlot->GetPosition().Equals(BasePosition + TestOffset, 1e-4));
+	const FVector2D PlateSize = Plate->GetDesiredSize();
+	const FVector2D PlateMin = PinSize * PlateSlot->GetAnchors().Minimum
+		+ PlateSlot->GetPosition() - PlateSize * PlateSlot->GetAlignment();
+	const FVector2D PlateMax = PlateMin + PlateSize;
+	TestTrue(TEXT("shifted top label remains separate from image"), PlateMax.Y <= ImageMin.Y);
+	FSlateRect ShiftedBounds;
+	if (!TestTrue(TEXT("shifted focus bounds measurable"), Fixture.Pin->GetFocusVisualBounds(ShiftedBounds)))
+	{
+		return false;
+	}
+	const FVector2D ShiftedExpectedMin(FMath::Min(0.0, FMath::Min(ImageMin.X, PlateMin.X)),
+		FMath::Min(0.0, FMath::Min(ImageMin.Y, PlateMin.Y)));
+	const FVector2D ShiftedExpectedMax(FMath::Max(PinSize.X, FMath::Max(ImageMax.X, PlateMax.X)),
+		FMath::Max(PinSize.Y, FMath::Max(ImageMax.Y, PlateMax.Y)));
+	TestTrue(TEXT("focus union includes shifted plate"),
+		FMath::IsNearlyEqual(ShiftedBounds.Left, ShiftedExpectedMin.X, 0.5f)
+		&& FMath::IsNearlyEqual(ShiftedBounds.Top, ShiftedExpectedMin.Y, 0.5f)
+		&& FMath::IsNearlyEqual(ShiftedBounds.Right, ShiftedExpectedMax.X, 0.5f)
+		&& FMath::IsNearlyEqual(ShiftedBounds.Bottom, ShiftedExpectedMax.Y, 0.5f));
+	TestTrue(TEXT("shifted top label raises bubble height"),
+		FMath::IsNearlyEqual(Fixture.Pin->GetHeightAboveAnchor(), BaseHeight - TestOffset.Y, 0.5f));
 	return true;
 }
 

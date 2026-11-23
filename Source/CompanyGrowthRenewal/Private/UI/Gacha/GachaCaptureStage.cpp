@@ -194,18 +194,6 @@ void AGachaCaptureStage::ReleaseShared(const UObject* Holder)
 	EndReveal();
 }
 
-FVector AGachaCaptureStage::GetSingleCamLocation() const
-{
-	const AGachaCaptureStage* CDO = GetClass() ? GetClass()->GetDefaultObject<AGachaCaptureStage>() : nullptr;
-	return (CDO && CDO->Capture) ? CDO->Capture->GetRelativeLocation() : FVector(SingleCamX, 0.f, 5.f);
-}
-
-FRotator AGachaCaptureStage::GetSingleCamRotation() const
-{
-	const AGachaCaptureStage* CDO = GetClass() ? GetClass()->GetDefaultObject<AGachaCaptureStage>() : nullptr;
-	return (CDO && CDO->Capture) ? CDO->Capture->GetRelativeRotation() : FRotator::ZeroRotator;
-}
-
 void AGachaCaptureStage::ApplyCaptureInvariants()
 {
 	if (!Capture) { return; }
@@ -234,11 +222,6 @@ void AGachaCaptureStage::ApplyCaptureInvariants()
 
 UTextureRenderTarget2D* AGachaCaptureStage::BeginReveal(const FEmployeeInstance& Employee, EStageAnimMode AnimMode)
 {
-	// 멀티가 걸어둔 와이드 RT 는 단발 소스가 아니다 — 인계 시 BP/기존 단발 RT 로 되돌린다.
-	if (Capture && WideRT && Capture->TextureTarget == WideRT)
-	{
-		Capture->TextureTarget = nullptr;
-	}
 	// BP/배치에서 지정한 RT 가 있으면 그걸 사용(에디터 프리뷰와 동일 RT → 튜닝 일관). 없으면 transient 생성.
 	if (Capture && Capture->TextureTarget)
 	{
@@ -253,137 +236,20 @@ UTextureRenderTarget2D* AGachaCaptureStage::BeginReveal(const FEmployeeInstance&
 	if (Capture)
 	{
 		Capture->TextureTarget = RT;
-		// 공유 무대 인계 시 멀티 카메라 잔존 방지 — 기본(단발) 프레이밍으로 복귀.
-		// 멀티는 pitch 를 0 으로 눕히므로 회전도 함께 되돌려야 직원창 히어로 뷰가 회귀하지 않는다.
-		Capture->SetRelativeLocation(GetSingleCamLocation());
-		Capture->SetRelativeRotation(GetSingleCamRotation());
 	}
 
 	DestroyCurrentWorkers();
-	SlotUVWindows.Reset(); // 단발 = 풀 윈도우, 직전 배치 창이 남아 카드에 새면 안 된다
-	SpawnAndDress(Employee, AnimMode, FVector::ZeroVector, 1.f);
+	SpawnAndDress(Employee, AnimMode);
 	RefreshShowOnly();
 
 	ApplyCaptureInvariants();
 	return RT;
 }
 
-UTextureRenderTarget2D* AGachaCaptureStage::BeginRevealBatch(
-	const TArray<FEmployeeInstance>& EmployeesInSlotOrder, EStageAnimMode AnimMode)
-{
-	const int32 N = EmployeesInSlotOrder.Num();
-	if (N <= 0) { return nullptr; }
-	if (N == 1) { return BeginReveal(EmployeesInSlotOrder[0], AnimMode); }
-
-	DestroyCurrentWorkers();
-	SlotUVWindows.Reset();
-
-	const int32 RTW = CenterSlotPx + (N - 1) * GetColumnPitchPx();
-	const int32 RTH = FMath::Max(RTHeight, 64);
-	// 멀티 RT 는 transient — BP 지정 RT(에디터 프리뷰용 512×640)를 덮지 않는다. 폭이 바뀔 때만 재생성.
-	if (Capture && Capture->TextureTarget && Capture->TextureTarget != WideRT)
-	{
-		RT = Capture->TextureTarget; // 단발 복귀용으로 BP RT 보존
-	}
-	if (!WideRT || WideRT->SizeX != RTW || WideRT->SizeY != RTH)
-	{
-		WideRT = UKismetRenderingLibrary::CreateRenderTarget2D(this, RTW, RTH,
-			ETextureRenderTargetFormat::RTF_RGBA8, FLinearColor(0.015f, 0.02f, 0.03f, 1.f), false);
-	}
-
-	const FVector SingleCam = GetSingleCamLocation();
-	const FRotator SingleRot = GetSingleCamRotation();
-	const float CamX = static_cast<float>(SingleCam.X) * (static_cast<float>(RTW) / static_cast<float>(CenterSlotPx));
-	// 단발 카메라가 피사체 평면에서 겨냥하는 높이. 아래 슬롯 기하는 전부 "pitch 0" 을 전제하는데, 후퇴는 거리를
-	// N배로 늘리므로 pitch 오프셋(거리 x tan)도 N배가 된다 — BP 가 pitch 를 조금만 줘도 피사체가 프레임 밖으로
-	// 밀려난다(실측: pitch −5.6°/7.25배 후퇴 → 150cm 하강, 댄서가 상단에 붙고 머리 잘림).
-	// 겨냥 높이를 카메라 Z 로 옮기고 pitch 를 눕히면 세로 프레이밍이 단발과 완전히 동일해지고 전제도 성립한다.
-	const float AimZ = static_cast<float>(SingleCam.Z)
-		+ FMath::Abs(static_cast<float>(SingleCam.X)) * FMath::Tan(FMath::DegreesToRadians(static_cast<float>(SingleRot.Pitch)));
-	if (Capture)
-	{
-		Capture->TextureTarget = WideRT;
-		// 세로 프레이밍 유지: RT 가로비만큼 후퇴 (FOV 불변 — 광각 왜곡 없음). 좌우/높이는 단발과 동일.
-		Capture->SetRelativeLocation(FVector(CamX, SingleCam.Y, AimZ));
-		Capture->SetRelativeRotation(FRotator::ZeroRotator);
-	}
-
-	// 아래 기하는 전부 캡처에 실제로 넣은 값(CamX·AimZ·라이브 FOV·실제 RT 치수)에서만 유도한다 — 권위 혼재 금지.
-	// 피사체 평면 cm/px — 가로 FOV 고정 + 후퇴가 폭에 비례라 N 과 무관하게 일정(라이브 BP 리그 ≈0.4758)
-	const float HalfFOVRad = FMath::DegreesToRadians((Capture ? Capture->FOVAngle : 40.f) * 0.5f);
-	const float HalfWidthCm = FMath::Abs(CamX) * FMath::Tan(HalfFOVRad);
-	const float CmPerPx = (2.f * HalfWidthCm) / static_cast<float>(RTW);
-	// 엔진 SceneCapture 투영은 YAxisMultiplier=W/H 라 FOV 는 항상 가로 → 세로 반높이는 RT 비로 유도
-	const float HalfHeightCm = HalfWidthCm * (static_cast<float>(RTH) / static_cast<float>(RTW));
-	// 지면선(발끝 Z=−FeetZ)의 v 좌표. BP 룩 튜닝(FOV/높이/pitch)이 그대로 반영된 라이브 리그에서 재계산한다.
-	// pitch 는 위에서 AimZ 로 흡수했으므로 여기서는 순수 수평 카메라 기하가 성립한다.
-	const float GroundLineLive = (HalfHeightCm > UE_KINDA_SMALL_NUMBER)
-		? (HalfHeightCm + AimZ + FeetZ) / (2.f * HalfHeightCm)
-		: GroundLineV;
-	// BP 가 리그를 튜닝하면 코드 상수와 갈라지는 게 정상 — 경고가 아니라 기록(상수는 퇴화 폴백 전용)
-	UE_LOG(LogTemp, Log, TEXT("[GachaStage] 배치 리그 — GroundLineV %.4f (상수 %.4f) CamX=%.1f AimZ=%.1f pitch=%.2f FOV=%.1f RT=%dx%d"),
-		GroundLineLive, GroundLineV, CamX, AimZ, SingleRot.Pitch, Capture ? Capture->FOVAngle : 40.f, RTW, RTH);
-
-	SlotUVWindows.Reserve(N);
-	for (int32 SlotIdx = 0; SlotIdx < N; ++SlotIdx)
-	{
-		const FVector4 UV = GetSlotUVWindow(SlotIdx, N, GroundLineLive);
-		SlotUVWindows.Add(UV); // 카드가 소비할 권위 창 = 워커를 실제로 세운 그 창
-		const float ColCenterPx = (static_cast<float>(UV.X) + static_cast<float>(UV.Z) * 0.5f) * RTW - RTW * 0.5f;
-		const FVector LocalOffset(0.f, ColCenterPx * CmPerPx * ScreenRightToAnchorY,
-			SlotIdx == 0 ? 0.f : -SideZDrop);
-		SpawnAndDress(EmployeesInSlotOrder[SlotIdx], AnimMode, LocalOffset,
-			SlotIdx == 0 ? 1.f : SideActorScale);
-	}
-
-	RefreshShowOnly();
-	ApplyCaptureInvariants();
-	return WideRT;
-}
-
-FVector4 AGachaCaptureStage::GetSlotUVWindow(int32 SlotIndex, int32 NumSlots, float InGroundLineV) const
-{
-	if (NumSlots <= 1) { return FVector4(0.f, 0.f, 1.f, 1.f); }
-
-	const int32 Pitch = GetColumnPitchPx();
-	const float RTW = static_cast<float>(CenterSlotPx + (NumSlots - 1) * Pitch);
-	// px 열 시작 (좌→우): L2, L1, C, R1, R2 — 존재하는 슬롯만 왼쪽부터 빈틈없이 채운다
-	auto ColStartPx = [NumSlots, Pitch](int32 K) -> float
-	{
-		const int32 LeftSides = (NumSlots - 1) / 2;                  // L 슬롯 수 (5장=2, 4장=1, 3장=1, 2장=0)
-		switch (K)
-		{
-		case 0:  return static_cast<float>(LeftSides * Pitch);                                  // C
-		case 1:  return static_cast<float>(LeftSides * Pitch + CenterSlotPx);                   // R1
-		case 2:  return static_cast<float>((LeftSides - 1) * Pitch);                            // L1
-		case 3:  return static_cast<float>(LeftSides * Pitch + CenterSlotPx + Pitch);           // R2
-		default: return static_cast<float>(FMath::Max(LeftSides - 2, 0) * Pitch);               // L2 (맨 왼쪽)
-		}
-	};
-
-	if (SlotIndex == 0)
-	{
-		return FVector4(ColStartPx(0) / RTW, 0.f, static_cast<float>(CenterSlotPx) / RTW, 1.f);
-	}
-
-	// 사이드 윈도우 = 센터 윈도우를 지면선 기준 SideActorScale 배 축소한 것(액터 축소와 같은 변환) →
-	// 카드 안 프레이밍이 센터와 동일(297×371, 종횡비 0.8 = 센터와 일치라 가로 눌림 없음).
-	// 열 피치보다 좁은 창을 열 중심에 얹는 구조 — 남는 폭이 이웃 침범 여유가 된다(피치를 키워도 이 창은 불변).
-	const float WinW = CenterSlotPx * SideActorScale;
-	const float U0 = (ColStartPx(SlotIndex) + Pitch * 0.5f - WinW * 0.5f) / RTW;
-	return FVector4(U0, InGroundLineV * (1.f - SideActorScale), WinW / RTW, SideActorScale);
-}
-
-FVector4 AGachaCaptureStage::GetLiveSlotUVWindow(int32 SlotIndex) const
-{
-	return SlotUVWindows.IsValidIndex(SlotIndex) ? SlotUVWindows[SlotIndex] : FVector4(0.f, 0.f, 1.f, 1.f);
-}
-
 UTextureRenderTarget2D* AGachaCaptureStage::Rebuild(const FEmployeeInstance& Employee, EStageAnimMode AnimMode)
 {
 	DestroyCurrentWorkers();
-	SlotUVWindows.Reset(); // 단발 재구성 = 풀 윈도우 (직전 배치 창 잔존 금지)
-	SpawnAndDress(Employee, AnimMode, FVector::ZeroVector, 1.f);
+	SpawnAndDress(Employee, AnimMode);
 	RefreshShowOnly();
 	return RT;
 }
@@ -396,12 +262,10 @@ void AGachaCaptureStage::EndReveal()
 		Capture->SetActive(false);
 	}
 	DestroyCurrentWorkers();
-	WideRT = nullptr;
 	Destroy();
 }
 
-AFunnyOfficeworker* AGachaCaptureStage::SpawnAndDress(const FEmployeeInstance& Employee, EStageAnimMode AnimMode,
-	const FVector& LocalOffset, float ActorScale)
+AFunnyOfficeworker* AGachaCaptureStage::SpawnAndDress(const FEmployeeInstance& Employee, EStageAnimMode AnimMode)
 {
 	UWorld* World = GetWorld();
 	UClass* Cls = WorkerClass.Get();
@@ -410,9 +274,7 @@ AFunnyOfficeworker* AGachaCaptureStage::SpawnAndDress(const FEmployeeInstance& E
 	if (!World || !Cls) { return nullptr; }
 
 	FTransform Xform = WorkerAnchor ? WorkerAnchor->GetComponentTransform() : GetActorTransform();
-	// 사이드 배치는 앵커 로컬축 기준(앵커가 yaw 180 이라 로컬 Y 가 월드 -Y)
-	Xform.AddToTranslation(Xform.TransformVectorNoScale(LocalOffset));
-	Xform.SetScale3D(FVector(ActorScale));
+	Xform.SetScale3D(FVector::OneVector);
 	AFunnyOfficeworker* Worker = World->SpawnActorDeferred<AFunnyOfficeworker>(
 		Cls, Xform, this, nullptr, ESpawnActorCollisionHandlingMethod::AlwaysSpawn);
 	if (!Worker) { return nullptr; }
@@ -422,10 +284,9 @@ AFunnyOfficeworker* AGachaCaptureStage::SpawnAndDress(const FEmployeeInstance& E
 	if (Worker->BehaviorComponent) { Worker->BehaviorComponent->bSkipAutoInit = true; }
 	Worker->FinishSpawning(Xform);
 
-	// 스폰 트랜스폼의 스케일은 여기서 반드시 되쓴다 — FinishSpawning 안의 ExecuteConstruction 이
-	// AFunnyOfficeworker::OnConstruction 을 돌리고, 거기서 SetActorScale3D(BodyScale) 이 무조건 덮기 때문.
-	// (BodyScale CDO=1.0 이라 센터는 우연히 맞고 사이드 0.58 만 원본 크기로 튀어 이웃 열까지 침범했다.)
-	Worker->SetActorScale3D(FVector(ActorScale));
+	// 무대 프레이밍은 배율 1 기준이다 — FinishSpawning 안의 ExecuteConstruction 이
+	// AFunnyOfficeworker::OnConstruction 을 돌려 SetActorScale3D(BodyScale) 로 덮으므로 여기서 되쓴다.
+	Worker->SetActorScale3D(FVector::OneVector);
 
 	// 코스메틱은 FinishSpawning(PostInitializeComponents=LeaderPose 바인딩) 이후에 적용해야 정합
 	const EEmployeeRank Rank = UEmployeeTypeHelper::GetRankFromEnhancementLevel(Employee.EnhancementLevel);

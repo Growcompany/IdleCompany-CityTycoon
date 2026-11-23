@@ -18,7 +18,7 @@ struct FChatMessage
 	UPROPERTY(BlueprintReadOnly, Category = "Chat")
 	FString MessageId;
 
-	// 발신자 PlayFabId
+	// 발신자 pid
 	UPROPERTY(BlueprintReadOnly, Category = "Chat")
 	FString SenderId;
 
@@ -41,4 +41,9 @@ struct FChatMessage
 	// 발신자 프로필 이미지 (DT_ProfileImage.ImageID). 0 = 기본
 	UPROPERTY(BlueprintReadOnly, Category = "Chat")
 	int32 ProfileImageID = 0;
+
+	// 내가 보내 응답 전에 먼저 띄운 메시지(로컬 에코)의 식별자. 서버에서 받은 메시지는 비어 있다 ―
+	// 전송이 실패하면 이 값으로 정확히 그 에코만 거둔다
+	UPROPERTY(BlueprintReadOnly, Category = "Chat")
+	FString LocalEchoId;
 };

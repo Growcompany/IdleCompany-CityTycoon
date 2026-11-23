@@ -12,6 +12,7 @@
 #include "WorldFactoryManager.generated.h"
 
 class UTexture2D;
+struct FEconomyTimeRebase;
 
 /**
  * 공장 업그레이드 종류. UIE_UpgradeSlotHorizon 슬롯 이름과 매핑.
@@ -63,11 +64,17 @@ struct FWorldFactoryLineState
 	UPROPERTY(SaveGame, BlueprintReadOnly)
 	int64 TargetQty = 0;
 
-	// Wall-clock lazy 모델의 핵심 — 라인 시작 시점 UTC.
-	// GetLineState 호출 시 (UtcNow - StartWallUtc) * RatePerSecond 로 CurrentQty 동적 계산.
-	// SaveGame 마킹 → PIE 재시작 후 자동 catch-up (wall-clock 차이만큼 진행).
+	// 경제 시각 lazy 모델의 핵심 — 라인 진행의 기준 시각(UGameClockSubsystem::GetEconomyNowUtc 축, 기기 시계 무관).
+	// GetLineState 호출 시 (경제 시각 - StartWallUtc) * RatePerSecond 로 CurrentQty 동적 계산.
+	// SaveGame 마킹 → 재시작 후 경제 시각 차이만큼 자동 catch-up (서버 공백은 오프라인 상한까지).
 	UPROPERTY(SaveGame, BlueprintReadOnly)
 	FDateTime StartWallUtc = FDateTime(0);
+
+	// 정산 전 공백 뒤에 시작한 라인 ― 서버 시각 동기·오프라인 정산이 끝나기 전(실행 직후·비행기 모드·포그라운드 복귀 직후)에 시작했다.
+	// 그 공백 동안 돌지 않았으므로 공백이 드러나도 생산하지 않는다(시계가 건너뛴 폭 전체를 함께 옮기고 오프라인 효율 보정도 받지 않음).
+	// 진행을 보존하는 재표현(자동화 강화·홀드)은 바꾸지 않는다. 공백 정산이 끝나면 내린다. 정산 전에 껐다 켜도 이어지도록 저장한다
+	UPROPERTY(SaveGame)
+	bool bStartedAfterUnsettledGap = false;
 
 	// ── 아래 3개는 GetLineState 의 OutState 채우기용 (lazy 계산 결과). 직접 저장 안 함. ──
 
@@ -179,7 +186,8 @@ public:
 	bool ClaimLine(ECountryType Country, int32 LineId);
 
 	// 수령한 실제 완제품 수량(품질 보너스 포함). 실패하거나 이미 수령한 라인은 0.
-	int64 ClaimLineAndGetQuantity(ECountryType Country, int32 LineId);
+	// bShouldSave=false 면 창고 지급만 하고 저장은 호출부가 일괄 수령 끝에 1회 건다.
+	int64 ClaimLineAndGetQuantity(ECountryType Country, int32 LineId, bool bShouldSave = true);
 
 	// 수령 없이 라인을 걷어낸다(현재 치트 Fac_ClearLines).
 	bool RemoveLine(ECountryType Country, int32 LineId);
@@ -210,6 +218,17 @@ public:
 	UFUNCTION(BlueprintPure, Category = "WorldFactory|Upgrade")
 	float GetSpeedMultiplier(ECountryType Country) const;
 
+	UFUNCTION(BlueprintPure, Category = "WorldFactory|Production")
+	float GetSpecialtySpeedMultiplier(ECountryType Country, ECompanyType CompanyType, int32 ProductIndex) const;
+
+	// 영구 자동화와 제품 특화의 합성 배율. 홀드 가속은 라인 조회 시 별도로 적용한다.
+	UFUNCTION(BlueprintPure, Category = "WorldFactory|Production")
+	float GetProductSpeedMultiplier(ECountryType Country, ECompanyType CompanyType, int32 ProductIndex) const;
+
+	bool SetHoldBoostActive(ECountryType Country, bool bActive);
+	void ClearHoldBoost();
+	float GetHoldBoostMultiplier(ECountryType Country) const;
+
 	UFUNCTION(BlueprintPure, Category = "WorldFactory|Upgrade")
 	float GetRewardMultiplier(ECountryType Country) const;
 
@@ -224,23 +243,26 @@ public:
 	int64 GetUpgradeCost(ECountryType Country, EWorldFactoryUpgradeType UpgradeType) const;
 
 	// ── SaveLoad 직렬화 ──
-	// LineElapsedSec 모델 → 절대 timestamp 가 아니라 catchup 자동 흐름 없음. 단순 TMap 카피.
+	// 저장본의 라인 시각은 항상 기본 속도 기준이다. Serialize 는 홀드 중인 나라의 진행을 기본 속도 timestamp 로 바꿔 내보내고,
+	// Load 는 라이브 홀드를 유지한 채 그 나라 라인만 홀드 속도 시계로 되돌린다. 홀드 여부 자체는 저장하지 않는다.
 	void SerializeForSave(TMap<ECountryType, FCountryFactoryData>& OutData) const;
 	void LoadFromSave(const TMap<ECountryType, FCountryFactoryData>& InData);
 
-	// PlayFab OnOfflineGainsRequested 리스너 — 서버 권위 시간 기반 catchup. 빌딩과 동일 listener 패턴.
+	// 세션 OnOfflineGainsRequested 리스너 — 서버 경과 초 기반 catchup. 빌딩과 동일 listener 패턴.
 	// EffectiveOffline = OfflineSeconds * 0.2 (빌딩 OfflineTimeProgressRate 와 통일).
-	// 시간 캡(12h)은 PlayFab 측에서 이미 적용됨 — 여기선 받은 값 그대로 사용.
+	// 시간 캡(12h)은 서버가 이미 적용함 — 여기선 받은 값 그대로 사용.
+	// 정산 전 공백 뒤에 시작한 라인은 그 구간에 돌지 않았으므로 보정하지 않는다(보정하면 공백 몫을 받지 않은 라인이 멈춘다).
 	void ApplyServerOfflineCatchup(float OfflineSeconds);
 
 private:
+	friend class FGameClockEconomyClockTest;
+
 	// 오프라인 효율 — 빌딩 SaveLoadManager.cpp:174 의 OfflineTimeProgressRate 와 통일
 	static constexpr double OfflineEfficiencyMultiplier = 0.2;
 	// 국가별 공장 데이터 저장
 	UPROPERTY()
 	TMap<ECountryType, FCountryFactoryData> CountryFactories;
-
-	FTSTicker::FDelegateHandle TickerHandle;
+	ECountryType ActiveHoldCountry = ECountryType::None;
 
 	// RushProduction 할인 안전 상한 (전액 무료 차단). 그 외 모든 밸런스는 DT 단일 진실.
 	static constexpr float RushDiscountHardCap = 0.95f;
@@ -251,8 +273,17 @@ private:
 	// DT 행 조회 헬퍼. row 없으면 false → 호출부가 0 / 기본 multiplier 폴백.
 	bool GetUpgradeDef(EWorldFactoryUpgradeType Type, struct FWorldFactoryUpgradeDefinition& OutDef) const;
 
-	bool TickInternal(float DeltaTime);
 	int32 FindLineIndexById(const FCountryFactoryData& Factory, int32 LineId) const;
 	bool BuildInstantFinishQuote(ECountryType Country, int32 LineId, int64& OutCost,
 		FCloudMeta& OutMeta) const;
+	void RebaseHoldCountry(ECountryType Country, float NewMultiplier);
+
+	// 라인 진행 판정의 기준 시각 = 경제 시계(기기 시계 무관)
+	FDateTime GetEconomyNow() const;
+
+	// 경제 시계가 건너뛴 만큼 라인 시각을 옮긴다 ― 정산 전 공백 뒤에 시작한 라인은 건너뛴 폭 전체(GameClock OnEconomyTimeRebased 리스너)
+	void HandleEconomyTimeRebased(const FEconomyTimeRebase& Rebase);
+
+	// 시각 동기와 오프라인 정산이 모두 끝났으면 라인의 공백 뒤 표시를 내린다 ― 이후의 공백(다음 복귀)은 이 라인들도 겪는다
+	void ReleaseSettledGapMarks();
 };

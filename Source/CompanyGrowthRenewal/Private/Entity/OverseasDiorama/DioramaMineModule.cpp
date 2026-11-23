@@ -1,23 +1,17 @@
 #include "Entity/OverseasDiorama/DioramaModules.h"
+#include "Entity/OverseasDiorama/DioramaMineEquipment.h"
 
 namespace
 {
 	constexpr double kDioMineUnitPitch = 7.6;
+	constexpr double kDioMineRowPitch = 13.2;
+	constexpr int32 kDioMineColumns = 3;
 	constexpr double kDioMineRectBack = -8.2;
 	constexpr double kDioMineRectFront = 6.8;
-	constexpr double kDioMineRectFrontAuto = 10.0;
 	constexpr double kDioMineUnitZ = -3.2;
-	constexpr double kDioMineStoreZ = 4.4;
-	constexpr double kDioMineAutoZ = 8.4;
-	constexpr double kDioMineTruckZ0 = -0.4;
-	constexpr double kDioMineTruckZ1 = 3.0;
-	constexpr float kDioMinePacketSpeed = 3.f;
+	constexpr double kDioMineStoreZ = 5.0;
 
 	// 시안 색표(C)에 없는 시안 리터럴 색
-	constexpr uint32 kDioMineTrack = 0x2B2F36;
-	constexpr uint32 kDioMineCabGlass = 0x7FC3DB;
-	constexpr uint32 kDioMineLogEnd = 0xC9A47A;
-	constexpr uint32 kDioMineTankRim = 0x9AA3AF;
 	constexpr uint32 kDioMineTankBand = 0x3A3F48;
 	constexpr uint32 kDioMineFlame = 0xFF9A3C;
 	constexpr uint32 kDioMineLamp = 0xFFE7A3;
@@ -28,14 +22,26 @@ namespace
 		return DioramaModules::Hex(RGB);
 	}
 
+	int32 DioMineCount(const FDioramaMineSpec& Spec)
+	{
+		return FMath::Min(Spec.Units.Num(), OverseasDioramaLimits::MineMaxUnits);
+	}
+
 	double DioMineUnitX(int32 Index, int32 Count)
 	{
-		return (Index - (Count - 1) * 0.5) * kDioMineUnitPitch;
+		const int32 Column = Index % kDioMineColumns;
+		const double CenterColumn = Count < kDioMineColumns ? (Count - 1) * 0.5 : 1.0;
+		return (Column - CenterColumn) * kDioMineUnitPitch;
+	}
+
+	double DioMineUnitZ(int32 Index)
+	{
+		return Index / kDioMineColumns * kDioMineRowPitch;
 	}
 
 	double DioMineHalfX(const FDioramaMineSpec& Spec)
 	{
-		return (FMath::Max(Spec.Units.Num(), 1) - 1) * 3.8 + 7.2;
+		return (FMath::Min(FMath::Max(DioMineCount(Spec), 1), kDioMineColumns) - 1) * 3.8 + 7.2;
 	}
 
 	FDioramaRigDesc& DioMineAddRig(FDioramaModuleBuild& Out, EDioramaRigKind Kind, int32 UnitIndex, const FVector& PivotUE)
@@ -47,96 +53,182 @@ namespace
 		return RigDesc;
 	}
 
-	void DioMineRing4(FDioramaGeometry& Geo, double OuterW, double InnerW, double H, FColor Color)
+	void DioMineProp(FDioramaModuleBuild& Out, EDioramaPropKind Kind, double X, double Z,
+		double Width, double Height, double Depth)
 	{
-		const double Thick = (OuterW - InnerW) * 0.5;
-		const double Off = InnerW * 0.5 + Thick * 0.5;
-		Geo.BoxB(OuterW, H, Thick, Color, 0.0, 0.0, -Off);
-		Geo.BoxB(OuterW, H, Thick, Color, 0.0, 0.0, Off);
-		Geo.BoxB(Thick, H, InnerW, Color, -Off, 0.0, 0.0);
-		Geo.BoxB(Thick, H, InnerW, Color, Off, 0.0, 0.0);
+		Out.Props.Add({ Kind, FDioramaGeometry::ToUE(X, 0.0, Z), FVector(Depth, Width, Height) * 100.0, 90.0 });
 	}
 
-	// 시안 truckUnit — 형상은 무대가 SM_Truck_Large 로 대신하므로 경로만 넘긴다.
-	void DioMineTruck(FDioramaModuleBuild& Out, int32 UnitIndex, double TruckX, FColor LoadColor, int32 Rate, bool bRunning, bool bMiniature)
+	template <int32 RingCount, int32 MaxSegments>
+	FVector DioMineSurfaceNormal(const FVector (&Points)[RingCount][MaxSegments], int32 Ring, int32 Segment,
+		int32 Segments, const FVector* Crown = nullptr)
 	{
-		if (bMiniature)
+		const FVector Around = Points[Ring][(Segment + 1) % Segments]
+			- Points[Ring][(Segment + Segments - 1) % Segments];
+		const FVector Across = Ring == 0 ? Points[1][Segment] - Points[0][Segment]
+			: Ring == RingCount - 1 ? (Crown ? *Crown : Points[Ring][Segment]) - Points[Ring - 1][Segment]
+			: Points[Ring + 1][Segment] - Points[Ring - 1][Segment];
+		return FVector::CrossProduct(Around, Across).GetSafeNormal();
+	}
+
+	void DioMineRock(FDioramaGeometry& Geo, double X, double Y, double Z, double Radius, double Height, FColor Color, double Phase)
+	{
+		constexpr int32 Segments = 10;
+		const double Rings[][2] = { { 1.0, 0.0 }, { 0.95, 0.20 }, { 0.70, 0.73 }, { 0.31, 0.94 } };
+		FVector Points[UE_ARRAY_COUNT(Rings)][Segments];
+		for (int32 Ring = 0; Ring < UE_ARRAY_COUNT(Rings); ++Ring)
 		{
-			return;
+			for (int32 i = 0; i < Segments; ++i)
+			{
+				const double Angle = UE_DOUBLE_TWO_PI * i / Segments;
+				const double Shape = 1.0 + 0.13 * FMath::Sin(3.0 * Angle + Phase) + 0.06 * FMath::Cos(5.0 * Angle - Phase);
+				const double R = Radius * Rings[Ring][0] * Shape;
+				const double Rise = Rings[Ring][1] * (1.0 + 0.05 * FMath::Sin(2.0 * Angle + Phase));
+				Points[Ring][i] = FVector(X + FMath::Sin(Angle) * R + Radius * Ring * 0.045,
+					Y + Height * Rise, Z + FMath::Cos(Angle) * R * 0.81 - Radius * Ring * 0.025);
+			}
 		}
-		const double Sp = 0.22 * (1.0 + Rate * 0.3);
-		const FVector Start = FDioramaGeometry::ToUE(TruckX, 0.0, kDioMineTruckZ0);
-		const FVector End = FDioramaGeometry::ToUE(TruckX, 0.0, kDioMineTruckZ1);
-		FDioramaRigDesc& RigDesc = DioMineAddRig(Out, EDioramaRigKind::Truck, UnitIndex, Start);
-		RigDesc.PathStartUE = Start;
-		RigDesc.PathEndUE = End;
-		RigDesc.YawDeg = (End - Start).Rotation().Yaw;
-		RigDesc.Period = static_cast<float>(1.0 / Sp);
-		RigDesc.Speed = static_cast<float>(2.0 * (kDioMineTruckZ1 - kDioMineTruckZ0) * Sp);
-		RigDesc.PacketColor = LoadColor;
-		RigDesc.bActive = bRunning;
+		const FColor FootColor(static_cast<uint8>(Color.R * 0.88), static_cast<uint8>(Color.G * 0.88), static_cast<uint8>(Color.B * 0.88));
+		const FVector Crown(X + Radius * 0.13, Y + Height, Z - Radius * 0.08);
+		FVector Normals[UE_ARRAY_COUNT(Rings)][Segments];
+		for (int32 Ring = 0; Ring < UE_ARRAY_COUNT(Rings); ++Ring)
+		{
+			for (int32 i = 0; i < Segments; ++i)
+			{
+				Normals[Ring][i] = DioMineSurfaceNormal(Points, Ring, i, Segments, &Crown);
+			}
+		}
+		for (int32 Ring = 0; Ring < UE_ARRAY_COUNT(Rings) - 1; ++Ring)
+		{
+			for (int32 i = 0; i < Segments; ++i)
+			{
+				const int32 Next = (i + 1) % Segments;
+				const FColor FaceColor = Ring == 0 ? FootColor : Color;
+				Geo.SmoothTriangle(Points[Ring][i], Points[Ring][Next], Points[Ring + 1][Next],
+					Normals[Ring][i], Normals[Ring][Next], Normals[Ring + 1][Next], FaceColor);
+				Geo.SmoothTriangle(Points[Ring][i], Points[Ring + 1][Next], Points[Ring + 1][i],
+					Normals[Ring][i], Normals[Ring + 1][Next], Normals[Ring + 1][i], FaceColor);
+			}
+		}
+		for (int32 i = 0; i < Segments; ++i)
+		{
+			const int32 Next = (i + 1) % Segments;
+			Geo.SmoothTriangle(Crown, Points[3][i], Points[3][Next],
+				FVector::YAxisVector, Normals[3][i], Normals[3][Next], Color);
+		}
+	}
+
+	void DioMineQuarry(FDioramaGeometry& Geo, int32 UnitIndex, FColor ResColor, bool bMiniature)
+	{
+		constexpr int32 MaxSegments = 56;
+		const int32 Segments = bMiniature ? 32 : MaxSegments;
+		// 외곽 어깨에서 절개면과 작업 바닥으로 이어지는 하나의 단면이다.
+		// 앞쪽은 바닥까지 열고, 뒤와 양옆의 절개 높이·폭을 서로 다르게 만든다.
+		const double Rings[][2] = {
+			{ 0.0, 0.0 }, { 0.10, 0.48 }, { 0.23, 0.93 }, { 0.34, 1.0 },
+			{ 0.43, 0.92 }, { 0.57, 0.56 }, { 0.73, 0.17 }, { 0.88, 0.025 }, { 1.0, 0.0 } };
+		constexpr int32 RingCount = UE_ARRAY_COUNT(Rings);
+		FVector Points[RingCount][MaxSegments];
+		const double Phase = UnitIndex * 1.73;
+		const FVector FloorCenter(-0.28, 0.065, 0.18);
+		const FColor SoilColor = DioMineCol(DioramaPalette::Earth2);
+		for (int32 Ring = 0; Ring < RingCount; ++Ring)
+		{
+			for (int32 i = 0; i < Segments; ++i)
+			{
+				const double Angle = UE_DOUBLE_TWO_PI * i / Segments;
+				const double Shape = 1.0 + 0.07 * FMath::Sin(3.0 * Angle + Phase) + 0.035 * FMath::Cos(5.0 * Angle - Phase);
+				const double FloorShape = 1.0 + 0.11 * FMath::Sin(2.0 * Angle + 0.8 + Phase)
+					+ 0.04 * FMath::Cos(5.0 * Angle + Phase);
+				const FVector OuterEdge(3.38 * Shape * FMath::Sin(Angle), 0.025, 3.20 * Shape * FMath::Cos(Angle));
+				const FVector FloorEdge = FloorCenter + FVector(1.94 * FloorShape * FMath::Sin(Angle), 0.0,
+					1.62 * FloorShape * FMath::Cos(Angle));
+				const double Across = Rings[Ring][0];
+				const double CutWarp = 0.08 * FMath::Sin(UE_DOUBLE_PI * Across)
+					* (FMath::Sin(3.0 * Angle + Phase) + 0.35 * FMath::Sin(8.0 * Angle - Phase));
+				const double EntryAngle = FMath::Abs(FMath::UnwindRadians(Angle + 0.18));
+				const double EntryBlend = FMath::Clamp((EntryAngle - 0.62) / 0.64, 0.0, 1.0);
+				const double WallMask = EntryBlend * EntryBlend * (3.0 - 2.0 * EntryBlend);
+				const double WallHeight = 1.03 + 0.62 * FMath::Max(0.0, -FMath::Cos(Angle))
+					+ 0.20 * FMath::Sin(Angle + 0.4) + 0.12 * FMath::Sin(5.0 * Angle + Phase);
+				// 얕은 세로 침식은 사면 중간에만 두어 바닥과 능선을 매끄럽게 연결한다.
+				const double Erosion = 0.055 * FMath::Square(FMath::Sin(UE_DOUBLE_PI * Across))
+					* FMath::Sin(11.0 * Angle + 1.8 * Across + Phase);
+				Points[Ring][i] = FMath::Lerp(OuterEdge, FloorEdge, Across + CutWarp);
+				Points[Ring][i].Y += WallMask * FMath::Max(0.0, WallHeight * Rings[Ring][1] + Erosion);
+			}
+		}
+		FVector Normals[RingCount][MaxSegments];
+		for (int32 Ring = 0; Ring < RingCount; ++Ring)
+		{
+			for (int32 i = 0; i < Segments; ++i)
+			{
+				Normals[Ring][i] = DioMineSurfaceNormal(Points, Ring, i, Segments, &FloorCenter);
+			}
+		}
+		for (int32 Ring = 0; Ring < RingCount - 1; ++Ring)
+		{
+			for (int32 i = 0; i < Segments; ++i)
+			{
+				const int32 Next = (i + 1) % Segments;
+				Geo.SmoothTriangle(Points[Ring][i], Points[Ring][Next], Points[Ring + 1][Next],
+					Normals[Ring][i], Normals[Ring][Next], Normals[Ring + 1][Next], SoilColor);
+				Geo.SmoothTriangle(Points[Ring][i], Points[Ring + 1][Next], Points[Ring + 1][i],
+					Normals[Ring][i], Normals[Ring + 1][Next], Normals[Ring + 1][i], SoilColor);
+			}
+		}
+		for (int32 i = 0; i < Segments; ++i)
+		{
+			const int32 Next = (i + 1) % Segments;
+			Geo.SmoothTriangle(FloorCenter, Points[RingCount - 1][i], Points[RingCount - 1][Next],
+				FVector::YAxisVector, Normals[RingCount - 1][i], Normals[RingCount - 1][Next], SoilColor);
+		}
+		for (int32 i = 0; i < 7; ++i)
+		{
+			const double Angle = i * 2.4 + Phase;
+			DioMineRock(Geo, -0.22 + FMath::Sin(Angle) * 0.54, 0.09, -0.15 + FMath::Cos(Angle) * 0.44,
+				0.22 + 0.06 * (i % 3), 0.20 + 0.06 * (i % 2), ResColor, Angle);
+		}
+		// 무너진 흙덩이는 절개면 아래에 모아 두고 진입부는 열어 둔다.
+		for (int32 i = 0; i < (bMiniature ? 5 : 9); ++i)
+		{
+			const double Angle = 1.48 + i * 0.39 + 0.10 * FMath::Sin(i * 2.4 + Phase);
+			const double ToeScale = 0.87 + 0.05 * (i % 3);
+			DioMineRock(Geo, FloorCenter.X + FMath::Sin(Angle) * 1.94 * ToeScale, 0.07,
+				FloorCenter.Z + FMath::Cos(Angle) * 1.62 * ToeScale,
+				0.14 + 0.055 * (i % 3), 0.13 + 0.06 * (i % 2),
+				DioMineCol(i % 3 == 0 ? DioramaPalette::Earth3 : DioramaPalette::Earth1), Angle);
+		}
 	}
 
 	void DioMinePitUnit(FDioramaModuleBuild& Out, int32 UnitIndex, double X, FColor ResColor, int32 Rate, bool bRunning, bool bMiniature)
 	{
 		FDioramaGeometry& Geo = Out.Static;
 		Geo.PushFrame(X, 0.0, kDioMineUnitZ);
-		DioMineRing4(Geo, 7.2, 5.2, 0.95, DioMineCol(DioramaPalette::Earth1));
-		DioMineRing4(Geo, 5.2, 3.4, 0.6, DioMineCol(DioramaPalette::Earth2));
-		DioMineRing4(Geo, 3.4, 2.0, 0.3, DioMineCol(DioramaPalette::Earth3));
-		Geo.BoxB(2.0, 0.05, 2.0, ResColor, 0.0, 0.0, 0.0);
-		const double Chunks[4][2] = { { -0.5, -0.4 }, { 0.4, 0.3 }, { 0.1, -0.6 }, { -0.3, 0.5 } };
-		for (int32 k = 0; k < 4; ++k)
-		{
-			Geo.BoxB(0.45, 0.32, 0.4, ResColor, Chunks[k][0], 0.05, Chunks[k][1], k * 0.7);
-		}
+		DioMineQuarry(Geo, UnitIndex, ResColor, bMiniature);
+		Geo.PopFrame();
 
+		FDioramaRigDesc& DrillRig = DioMineAddRig(Out, EDioramaRigKind::Drill, UnitIndex,
+			FDioramaGeometry::ToUE(X, 0.0, kDioMineUnitZ));
+		DrillRig.bActive = bRunning;
+		DioramaMineEquipment::Drill(DrillRig.Geometry, bMiniature);
 		if (Rate == 0)
 		{
-			const double Legs[3][2] = { { 0.7, 0.0 }, { -0.35, 0.6 }, { -0.35, -0.6 } };
-			for (const auto& Leg : Legs)
-			{
-				Geo.Box(0.1, 2.6, 0.1, DioMineCol(DioramaPalette::Slate), Leg[0] * 0.8, 1.3, Leg[1] * 0.8, -Leg[1] * 0.22, 0.0, Leg[0] * 0.22);
-			}
-			// 시안 stepMine 이 드릴 중심을 1.1~1.35 로 덮어쓴다 — 정지 형상은 그 아래 끝.
-			Geo.Box(0.36, 0.9, 0.36, DioMineCol(DioramaPalette::Mach), 0.0, 1.1, 0.0);
-			Geo.PopFrame();
 			return;
 		}
-		Geo.PopFrame();
 
 		const bool bYellow = Rate >= 3;
 		const FColor BodyColor = DioMineCol(bYellow ? DioramaPalette::MachY : DioramaPalette::Mach);
 		const double Sc = bYellow ? 1.3 : 1.0;
 		const double ExX = X + 3.0;
-		const double ExZ = -0.4;
+		const double ExZ = 1.2;
 
-		Geo.PushFrame(ExX, 0.0, ExZ);
-		Geo.BoxB(1.8 * Sc, 0.35 * Sc, 0.5 * Sc, DioMineCol(kDioMineTrack), 0.0, 0.0, -0.45 * Sc);
-		Geo.BoxB(1.8 * Sc, 0.35 * Sc, 0.5 * Sc, DioMineCol(kDioMineTrack), 0.0, 0.0, 0.45 * Sc);
-		Geo.PopFrame();
-
-		// 회전체(운전석+붐)만 리그 — 붐 끄덕임은 평균각으로 고정하고 선회만 무대가 흔든다.
-		const double Sp = 1.0 + Rate * 0.35;
 		FDioramaRigDesc& RigDesc = DioMineAddRig(Out, EDioramaRigKind::Excavator, UnitIndex, FDioramaGeometry::ToUE(ExX, 0.35 * Sc, ExZ));
 		RigDesc.YawDeg = FMath::RadiansToDegrees(0.72);
-		RigDesc.Amplitude = static_cast<float>(FMath::RadiansToDegrees(0.45));
-		RigDesc.Period = static_cast<float>(UE_DOUBLE_TWO_PI / (Sp * 1.4 * 0.6));
+		RigDesc.Period = static_cast<float>(10.0 / (1.0 + 0.15 * Rate));
 		RigDesc.bActive = bRunning;
-		FDioramaGeometry& Arm = RigDesc.Geometry;
-		Arm.BoxB(1.5 * Sc, 0.7 * Sc, 1.2 * Sc, BodyColor, 0.25 * Sc, 0.0, 0.0);
-		Arm.BoxB(0.7 * Sc, 0.65 * Sc, 0.8 * Sc, BodyColor, 0.55 * Sc, 0.7 * Sc, 0.15 * Sc);
-		Arm.BoxB(0.55 * Sc, 0.4 * Sc, 0.82 * Sc, DioMineCol(kDioMineCabGlass), 0.5 * Sc, 0.85 * Sc, 0.16 * Sc);
-		Arm.PushFrame(-0.4 * Sc, 0.55 * Sc, 0.0, 0.0, 0.0, 0.3);
-		Arm.BoxB(2.6 * Sc, 0.28 * Sc, 0.3 * Sc, BodyColor, -1.3 * Sc, -0.14 * Sc, 0.0);
-		Arm.BoxB(0.55 * Sc, 0.5 * Sc, 0.62 * Sc, DioMineCol(DioramaPalette::Dark), -2.6 * Sc, -0.45 * Sc, 0.0);
-		Arm.PopFrame();
-
-		const int32 TruckCount = Rate >= 2 ? 2 : 1;
-		for (int32 k = 0; k < TruckCount; ++k)
-		{
-			DioMineTruck(Out, UnitIndex, X - 2.9 + k * 1.15, ResColor, Rate, bRunning, bMiniature);
-		}
+		RigDesc.MeshScale = static_cast<float>(Sc);
+		RigDesc.PacketColor = BodyColor;
 	}
 
 	void DioMinePumpUnit(FDioramaModuleBuild& Out, int32 UnitIndex, double X, int32 Rate, bool bRunning)
@@ -156,50 +248,18 @@ namespace
 			Geo.CylB(0.15, 0.15, 1.2, DioMineCol(DioramaPalette::Steel), 0.3, 0.9, 0.0);
 			Geo.PopFrame();
 		}
-		Geo.BoxB(0.2, 0.2, 6.4, PipeColor, X - 2.35 * Sc, 0.15, 0.9);
-	}
-
-	void DioMineWoodUnit(FDioramaModuleBuild& Out, int32 UnitIndex, double X, int32 Rate, bool bRunning, bool bMiniature)
-	{
-		FDioramaGeometry& Geo = Out.Static;
-		Geo.PushFrame(X, 0.0, kDioMineUnitZ);
-		const double Pines[3][2] = { { -2.2, -2.0 }, { -0.6, -2.5 }, { 1.2, -2.1 } };
-		for (const auto& Pine : Pines)
+		Geo.Cyl(0.12, 0.12, 6.4, PipeColor, X - 2.35 * Sc, 0.28, 0.9, 16, UE_DOUBLE_HALF_PI);
+		for (double JointZ : { -1.8, 0.9, 3.6 })
 		{
-			Geo.CylB(0.16, 0.2, 0.6, DioMineCol(DioramaPalette::Trunk), Pine[0], 0.0, Pine[1]);
-			Geo.Cyl(0.0, 0.85, 2.4, DioMineCol(DioramaPalette::Pine), Pine[0], 1.8, Pine[1], 7);
-		}
-		const double Stumps[2][2] = { { 2.4, -1.3 }, { 2.9, -0.2 } };
-		for (const auto& Stump : Stumps)
-		{
-			Geo.CylB(0.28, 0.3, 0.32, DioMineCol(kDioMineLogEnd), Stump[0], 0.0, Stump[1]);
-		}
-		for (int32 Row = 0; Row < 3; ++Row)
-		{
-			for (int32 k = 0; k < 3 - Row; ++k)
-			{
-				Geo.Cyl(0.22, 0.22, 2.6, DioMineCol(DioramaPalette::Wood), -0.4, 0.22 + Row * 0.38, 0.3 + k * 0.46 + Row * 0.23, 8, 0.0, 0.0, UE_DOUBLE_HALF_PI);
-			}
-		}
-		Geo.BoxB(2.0, 1.2, 1.6, DioMineCol(DioramaPalette::Pallet), 2.4, 0.0, 1.4);
-		Geo.BoxB(2.3, 0.18, 1.9, DioMineCol(DioramaPalette::Roof), 2.4, 1.2, 1.4);
-		Geo.PopFrame();
-
-		if (Rate >= 1)
-		{
-			const int32 TruckCount = Rate >= 2 ? 2 : 1;
-			for (int32 k = 0; k < TruckCount; ++k)
-			{
-				DioMineTruck(Out, UnitIndex, X - 2.9 + k * 1.15, DioMineCol(DioramaPalette::Wood), Rate, bRunning, bMiniature);
-			}
+			Geo.Cyl(0.18, 0.18, 0.16, DioMineCol(DioramaPalette::Steel), X - 2.35 * Sc, 0.28, JointZ, 16, UE_DOUBLE_HALF_PI);
 		}
 	}
 
-	void DioMineSilo(FDioramaGeometry& Geo, double SiloX, double Radius, double H, FColor ResColor)
+	void DioMineSilo(FDioramaModuleBuild& Out, double UnitX, double SiloX, double Radius, double H, FColor ResColor)
 	{
-		Geo.CylB(Radius, Radius, H, DioMineCol(DioramaPalette::Silo), SiloX, 0.0, 0.0, 14);
-		Geo.CylB(Radius + 0.02, Radius + 0.02, 0.35, ResColor, SiloX, H - 0.8, 0.0, 14);
-		Geo.Cyl(0.0, Radius + 0.08, 0.7, DioMineCol(DioramaPalette::Steel), SiloX, H + 0.35, 0.0, 14);
+		DioMineProp(Out, EDioramaPropKind::OreSilo, UnitX + SiloX, kDioMineStoreZ, Radius * 2.0, H, Radius * 2.0);
+		// 자원 구분은 공통 저장소 툰 팔레트와 독립적인 앞쪽 표식에 남긴다.
+		Out.Static.BoxB(0.5, 0.3, 0.05, ResColor, SiloX, 0.35, Radius + 0.04);
 	}
 
 	// 저장 더미 크기 = 시안 stepMine 의 mPiles 규칙을 지을 때의 채움 비율로 굳힌다.
@@ -224,17 +284,13 @@ namespace
 				const double TankX = TankTable[Storage][k][0];
 				const double TankR = TankTable[Storage][k][1];
 				const double TankH = TankTable[Storage][k][2];
-				Geo.CylB(TankR, TankR, TankH, DioMineCol(DioramaPalette::Tank), TankX, 0.0, 0.0, 16);
-				Geo.CylB(TankR + 0.02, TankR + 0.02, 0.1, DioMineCol(kDioMineTankRim), TankX, TankH, 0.0, 16);
-				Geo.Cyl(TankR + 0.04, TankR + 0.04, 0.16, DioMineCol(kDioMineTankBand), TankX, 0.18 + Fill * (TankH - 0.36), 0.0, 16);
+				DioMineProp(Out, EDioramaPropKind::OilTank, X + TankX, kDioMineStoreZ, TankR * 2.0, TankH, TankR * 2.0);
+				Geo.BoxB(0.16, 0.9, 0.1, DioMineCol(kDioMineTankBand), TankX, 0.12, TankR + 0.04);
+				Geo.BoxB(0.1, FMath::Max(0.01, 0.82 * Fill), 0.12, DioMineCol(kDioMineOilDot), TankX, 0.16, TankR + 0.05);
 			}
 			if (bRefinery)
 			{
-				Geo.CylB(0.5, 0.5, 6.4, DioMineCol(DioramaPalette::Silo), 2.9, 0.0, -0.8, 12);
-				for (const double RingY : { 1.6, 3.2, 4.8 })
-				{
-					Geo.CylB(0.64, 0.64, 0.12, DioMineCol(DioramaPalette::Steel), 2.9, RingY, -0.8, 12);
-				}
+				DioMineProp(Out, EDioramaPropKind::ProcessTower, X + 2.9, kDioMineStoreZ - 0.8, 2.1, 6.4, 2.1);
 				Geo.CylB(0.12, 0.12, 7.2, DioMineCol(DioramaPalette::Steel), -3.3, 0.0, -1.4, 8);
 
 				FDioramaRigDesc& RigDesc = DioMineAddRig(Out, EDioramaRigKind::Flare, UnitIndex, FDioramaGeometry::ToUE(X - 3.3, 7.7, kDioMineStoreZ - 1.4));
@@ -244,41 +300,59 @@ namespace
 			}
 			break;
 		}
-		case EDioramaMineKind::Lumber:
-		{
-			const int32 StackCounts[4] = { 1, 2, 3, 3 };
-			for (int32 k = 0; k < StackCounts[Storage]; ++k)
-			{
-				const double StackX = -2.2 + k * 1.6;
-				Geo.BoxB(1.3, 1.2 * PileScale, 1.0, DioMineCol(DioramaPalette::Wood), StackX, 0.0, 0.0);
-				Geo.BoxB(1.32, 0.08 * PileScale, 1.02, DioMineCol(kDioMineLogEnd), StackX, 0.6 * PileScale, 0.0);
-			}
-			if (Storage >= 3)
-			{
-				const double Posts[4][2] = { { -3.0, -0.8 }, { 2.2, -0.8 }, { -3.0, 0.8 }, { 2.2, 0.8 } };
-				for (const auto& Post : Posts)
-				{
-					Geo.BoxB(0.14, 2.2, 0.14, DioMineCol(DioramaPalette::Steel), Post[0], 0.0, Post[1]);
-				}
-				Geo.BoxB(5.6, 0.15, 2.0, DioMineCol(DioramaPalette::Roof), -0.4, 2.2, 0.0);
-			}
-			break;
-		}
 		default:
 		{
-			Geo.CylB(0.0, 1.5, 1.6 * PileScale, ResColor, Storage == 0 ? 0.0 : -1.6, 0.0, 0.0, 8);
+			const FDioramaRigDesc* Excavator = Out.Rigs.FindByPredicate([UnitIndex](const FDioramaRigDesc& Desc)
+			{
+				return Desc.Kind == EDioramaRigKind::Excavator && Desc.Slot == UnitIndex;
+			});
+			double PileX = Storage == 0 ? 0.0 : -1.6;
+			double PileZ = 0.0;
+			if (Excavator)
+			{
+				// 열린 버킷 입구의 수직 투영을 장비의 배치·강화 배율로 변환한다.
+				const FVector DischargeUE = Excavator->PivotUE + FRotator(0.0, Excavator->YawDeg, 0.0)
+					.RotateVector(FVector(-161.0, -43.5, 0.0) * Excavator->MeshScale);
+				PileX = DischargeUE.Y / 100.0 - X;
+				PileZ = -DischargeUE.X / 100.0 - kDioMineStoreZ;
+			}
+			const double Spread = Excavator ? 0.85 : 1.0;
+			const double HeightScale = PileScale * (Excavator ? 0.55 : 1.0);
+			const double Phase = UnitIndex * 1.73;
+			Geo.PushFrame(PileX, 0.0, PileZ);
+			DioMineRock(Geo, 0.0, 0.01, 0.0, 1.18 * Spread, 0.86 * HeightScale, ResColor, Phase);
+			// 중심 덩어리 위에 크기와 방향이 다른 광석을 겹쳐 채움량을 읽을 수 있게 한다.
+			const double Chunks[][5] = {
+				{ -0.70, -0.08, 0.00, 0.54, 0.58 }, { 0.68, 0.18, 0.00, 0.55, 0.67 },
+				{ -0.25, 0.58, 0.00, 0.61, 0.69 }, { 0.28, -0.54, 0.00, 0.60, 0.68 },
+				{ -0.28, -0.16, 0.53, 0.55, 0.77 }, { 0.38, 0.14, 0.49, 0.44, 0.65 },
+				{ 0.03, 0.02, 0.98, 0.32, 0.49 } };
+			for (int32 i = 0; i < UE_ARRAY_COUNT(Chunks); ++i)
+			{
+				const double* Chunk = Chunks[i];
+				DioMineRock(Geo, Chunk[0] * Spread, 0.015 + Chunk[2] * HeightScale, Chunk[1] * Spread,
+					Chunk[3] * (0.55 + 0.45 * PileScale) * Spread, Chunk[4] * HeightScale, ResColor, Phase + i * 1.67);
+			}
+			for (int32 i = 0; i < 7; ++i)
+			{
+				const double Angle = i * 2.37 + Phase;
+				const double Scatter = 1.10 + 0.12 * (i % 3);
+				DioMineRock(Geo, FMath::Sin(Angle) * Scatter * Spread, 0.01, FMath::Cos(Angle) * Scatter * 0.83 * Spread,
+					(0.10 + 0.035 * (i % 3)) * Spread, (0.13 + 0.04 * (i % 2)) * HeightScale, ResColor, Angle);
+			}
+			Geo.PopFrame();
 			if (Storage == 1)
 			{
-				DioMineSilo(Geo, 1.4, 0.85, 3.0, ResColor);
+				DioMineSilo(Out, X, 1.4, 0.85, 3.0, ResColor);
 			}
 			else if (Storage == 2)
 			{
-				DioMineSilo(Geo, 1.0, 0.75, 3.0, ResColor);
-				DioMineSilo(Geo, 2.8, 0.75, 3.0, ResColor);
+				DioMineSilo(Out, X, 1.0, 0.75, 3.0, ResColor);
+				DioMineSilo(Out, X, 2.8, 0.75, 3.0, ResColor);
 			}
 			else if (Storage == 3)
 			{
-				DioMineSilo(Geo, 1.9, 1.25, 4.4, ResColor);
+				DioMineSilo(Out, X, 1.9, 1.25, 4.4, ResColor);
 				Geo.Box(0.4, 0.16, 3.6, DioMineCol(DioramaPalette::Frame), 0.2, 2.28, 0.0, 0.6, UE_DOUBLE_HALF_PI, 0.0);
 			}
 			break;
@@ -287,10 +361,10 @@ namespace
 		Geo.PopFrame();
 	}
 
-	void DioMineLights(FDioramaGeometry& Geo, int32 Offline, double HalfX, double FrontZ)
+	void DioMineLights(FDioramaGeometry& Geo, int32 Offline, double HalfX, double BackZ, double FrontZ)
 	{
 		const int32 TowerCounts[4] = { 0, 1, 2, 4 };
-		const double Spots[4][2] = { { -HalfX + 1.2, -6.9 }, { HalfX - 1.2, -6.9 }, { -HalfX + 1.2, FrontZ - 1.4 }, { HalfX - 1.2, FrontZ - 1.4 } };
+		const double Spots[4][2] = { { -HalfX + 1.2, BackZ + 1.3 }, { HalfX - 1.2, BackZ + 1.3 }, { -HalfX + 1.2, FrontZ - 1.4 }, { HalfX - 1.2, FrontZ - 1.4 } };
 		for (int32 k = 0; k < TowerCounts[Offline]; ++k)
 		{
 			const double TowerX = Spots[k][0];
@@ -303,52 +377,15 @@ namespace
 		}
 	}
 
-	void DioMineAutoLine(FDioramaModuleBuild& Out, const FDioramaMineSpec& Spec, double HalfX)
-	{
-		FDioramaGeometry& Geo = Out.Static;
-		const int32 Count = Spec.Units.Num();
-		const double Len = 2.0 * HalfX - 2.4;
-		const double HalfLen = Len * 0.5;
-		const bool bOil = Spec.IsAllOil();
-
-		Geo.PushFrame(0.0, 0.0, kDioMineAutoZ);
-		for (int32 i = 0; i < Count; ++i)
-		{
-			Geo.BoxB(0.5, 0.16, 2.6, DioMineCol(DioramaPalette::Frame), DioMineUnitX(i, Count), 0.45, -1.5);
-		}
-		Geo.BoxB(1.4, 2.2, 1.6, DioMineCol(DioramaPalette::Pipe), HalfX - 1.0, 0.0, 0.0);
-		if (bOil)
-		{
-			Geo.Cyl(0.32, 0.32, Len, DioMineCol(DioramaPalette::Pipe), 0.0, 0.9, 0.0, 10, 0.0, 0.0, UE_DOUBLE_HALF_PI);
-			for (double SupportX = -HalfLen + 1.0; SupportX <= HalfLen - 1.0; SupportX += 4.0)
-			{
-				Geo.BoxB(0.2, 0.75, 0.6, DioMineCol(DioramaPalette::Steel), SupportX, 0.0, 0.0);
-			}
-		}
-		else
-		{
-			Geo.BoxB(Len, 0.3, 1.0, DioMineCol(DioramaPalette::Frame), 0.0, 0.35, 0.0);
-			Geo.BoxB(Len, 0.05, 0.85, DioMineCol(DioramaPalette::Belt), 0.0, 0.65, 0.0);
-		}
-		Geo.PopFrame();
-
-		const double PacketY = bOil ? 1.25 : 0.86;
-		FDioramaRigDesc& RigDesc = DioMineAddRig(Out, EDioramaRigKind::BeltPackets, INDEX_NONE, FDioramaGeometry::ToUE(0.0, PacketY, kDioMineAutoZ));
-		RigDesc.PathStartUE = FDioramaGeometry::ToUE(-HalfLen, PacketY, kDioMineAutoZ);
-		RigDesc.PathEndUE = FDioramaGeometry::ToUE(HalfLen, PacketY, kDioMineAutoZ);
-		RigDesc.YawDeg = (RigDesc.PathEndUE - RigDesc.PathStartUE).Rotation().Yaw;
-		RigDesc.Speed = kDioMinePacketSpeed;
-		RigDesc.MaxPackets = bOil ? 7 : 9;
-		RigDesc.PacketColor = bOil ? DioMineCol(kDioMineOilDot) : DioMineCol(DioramaPalette::ResourceColor(Spec.Units[0].Resource));
-		RigDesc.PacketSizeUE = bOil ? FVector(32.0) : FVector(50.0, 50.0, 32.0);
-		RigDesc.bActive = Spec.Units.ContainsByPredicate([](const FDioramaMineUnit& Unit) { return Unit.State == EDioramaSlotState::Running; });
-	}
 }
 
 FBox2D DioramaModules::MineRect(const FDioramaMineSpec& Spec)
 {
 	const double HalfX = DioMineHalfX(Spec);
-	return FBox2D(FVector2D(-HalfX, kDioMineRectBack), FVector2D(HalfX, Spec.bAutoClaim ? kDioMineRectFrontAuto : kDioMineRectFront));
+	const int32 Count = FMath::Max(DioMineCount(Spec), 1);
+	const double LastRowZ = (FMath::DivideAndRoundUp(Count, kDioMineColumns) - 1) * kDioMineRowPitch;
+	return FBox2D(FVector2D(-HalfX, kDioMineRectBack),
+		FVector2D(HalfX, kDioMineRectFront + LastRowZ));
 }
 
 void DioramaModules::BuildMine(const FDioramaMineSpec& Spec, bool bMiniature, FDioramaModuleBuild& Out)
@@ -356,9 +393,10 @@ void DioramaModules::BuildMine(const FDioramaMineSpec& Spec, bool bMiniature, FD
 	Out.Module = EDioramaModule::Mine;
 	Out.RectXZ = MineRect(Spec);
 	Out.Static.Reset();
+	Out.Props.Reset();
 	Out.Rigs.Reset();
 
-	const int32 Count = Spec.Units.Num();
+	const int32 Count = DioMineCount(Spec);
 	if (Count == 0)
 	{
 		return;
@@ -374,24 +412,33 @@ void DioramaModules::BuildMine(const FDioramaMineSpec& Spec, bool bMiniature, FD
 	{
 		const FDioramaMineUnit& Unit = Spec.Units[i];
 		const double X = DioMineUnitX(i, Count);
+		const double RowZ = DioMineUnitZ(i);
 		const bool bRunning = Unit.State == EDioramaSlotState::Running;
 		const double Fill = Unit.State == EDioramaSlotState::Completed ? 1.0 : FMath::Clamp(static_cast<double>(Unit.Fill01), 0.0, 1.0);
 		const EDioramaMineKind Kind = OverseasDiorama::MineKindFor(Unit.Resource);
 		const FColor ResColor = DioMineCol(DioramaPalette::ResourceColor(Unit.Resource));
 
+		const int32 FirstRig = Out.Rigs.Num();
+		const int32 FirstProp = Out.Props.Num();
+		Out.Static.PushFrame(0.0, 0.0, RowZ);
 		switch (Kind)
 		{
 		case EDioramaMineKind::Pump: DioMinePumpUnit(Out, i, X, Rate, bRunning); break;
-		case EDioramaMineKind::Lumber: DioMineWoodUnit(Out, i, X, Rate, bRunning, bMiniature); break;
 		default: DioMinePitUnit(Out, i, X, ResColor, Rate, bRunning, bMiniature); break;
 		}
 		DioMineStoreUnit(Out, i, X, Kind, ResColor, Storage, Fill, bRefinery);
+		Out.Static.PopFrame();
+		const FVector OffsetUE = FDioramaGeometry::ToUE(0.0, 0.0, RowZ);
+		for (int32 RigIndex = FirstRig; RigIndex < Out.Rigs.Num(); ++RigIndex)
+		{
+			Out.Rigs[RigIndex].PivotUE += OffsetUE;
+		}
+		for (int32 PropIndex = FirstProp; PropIndex < Out.Props.Num(); ++PropIndex)
+		{
+			Out.Props[PropIndex].BaseUE += OffsetUE;
+		}
 	}
 
 	const double HalfX = DioMineHalfX(Spec);
-	DioMineLights(Out.Static, Offline, HalfX, Out.RectXZ.Max.Y);
-	if (Spec.bAutoClaim)
-	{
-		DioMineAutoLine(Out, Spec, HalfX);
-	}
+	DioMineLights(Out.Static, Offline, HalfX, Out.RectXZ.Min.Y, Out.RectXZ.Max.Y);
 }

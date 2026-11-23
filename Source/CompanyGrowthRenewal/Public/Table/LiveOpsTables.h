@@ -7,6 +7,8 @@
 #include "Table/MissionTable.h"
 #include "LiveOpsTables.generated.h"
 
+class UTexture2D;
+
 USTRUCT(BlueprintType)
 struct FLiveOpsMilestone
 {
@@ -99,6 +101,13 @@ USTRUCT(BlueprintType)
 struct FLiveOpsMailDef : public FTableRowBase
 {
 	GENERATED_BODY()
+
+	// 빈 제목이면 기존 개별 보상 표시를 유지한다.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly)
+	FText PackageTitle;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly)
+	TSoftObjectPtr<UTexture2D> PackageIcon;
 
 	UPROPERTY(EditAnywhere, BlueprintReadOnly)
 	FString Id;

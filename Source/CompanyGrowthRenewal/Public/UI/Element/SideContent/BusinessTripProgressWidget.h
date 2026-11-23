@@ -32,7 +32,7 @@ struct FBusinessTripCrewView
  * 출장 진행 카드 — 목적지(크림 카드) + 남은 시간·진행 바·보낸 직원(다크 플레이트).
  * 남은 시간은 FCountdownTicker 가 1초마다 그린다(값은 시계가 소유, 여기는 렌더만).
  */
-UCLASS()
+UCLASS(meta=(DisableNativeTick))
 class COMPANYGROWTHRENEWAL_API UBusinessTripProgressWidget : public UCommonUserWidget
 {
 	GENERATED_BODY()

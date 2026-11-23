@@ -134,8 +134,19 @@ void UBuildPlacementPanelWidget::OnPlaceButtonClicked()
 	if (bIsOfficeEditMode)
 	{
 		if (AOfficeCameraPawn* OfficePawn = Cast<AOfficeCameraPawn>(Player))
-			if (!OfficePawn->ConfirmOfficeEditSelection())
-				OnOfficePlacementFeedback.Broadcast(FText::FromString(TEXT("배치할 수 없는 위치입니다. 위치를 옮겨주세요.")));
+		{
+			if (OfficePawn->ConfirmOfficeEditSelection())
+			{
+				if (USoundManagerSubsystem* SoundMgr = GetGameInstance()->GetSubsystem<USoundManagerSubsystem>())
+				{
+					SoundMgr->PlaySound(TEXT("Decoration_Place"));
+				}
+			}
+			else
+			{
+				OnOfficePlacementFeedback.Broadcast(FText::FromString(TEXT("배치할 수 없는 위치입니다. 위치를 옮겨 주세요.")));
+			}
+		}
 		return;
 	}
 	if (!Player)
@@ -165,12 +176,19 @@ void UBuildPlacementPanelWidget::OnPlaceButtonClicked()
 	{
 		// 업무공간 배치 (연속 배치 모드)
 		bool bCapacityReached = false;
+		// 놓기 전에 묻는다 ― 놓고 나면 빈 책상이 생겨 걸음이 [채용]으로 넘어간다
+		const UMissionManagerSubsystem* MissionMgr = GetGameInstance() ? GetGameInstance()->GetSubsystem<UMissionManagerSubsystem>() : nullptr;
+		const bool bTutorialSingleDesk = MissionMgr && MissionMgr->IsTutorialSingleDeskStep();
 		bSuccess = Player->PlacementHandler->PlacingWorkstation(&bCapacityReached);
 
 		if (bSuccess)
 		{
 			UE_LOG(LogTemp, Log, TEXT("[BuildPlacementPanelWidget] Workstation placed successfully"));
-			if (bCapacityReached)
+			if (USoundManagerSubsystem* SoundMgr = GetGameInstance()->GetSubsystem<USoundManagerSubsystem>())
+			{
+				SoundMgr->PlaySound(TEXT("Decoration_Place"));
+			}
+			if (bCapacityReached || bTutorialSingleDesk)
 			{
 				if (AOfficeCameraPawn* OfficePawn = Cast<AOfficeCameraPawn>(Player))
 				{
@@ -207,6 +225,10 @@ void UBuildPlacementPanelWidget::OnPlaceButtonClicked()
 		if (bSuccess)
 		{
 			UE_LOG(LogTemp, Log, TEXT("[BuildPlacementPanelWidget] Decoration placed successfully"));
+			if (USoundManagerSubsystem* SoundMgr = GetGameInstance()->GetSubsystem<USoundManagerSubsystem>())
+			{
+				SoundMgr->PlaySound(TEXT("Decoration_Place"));
+			}
 			SpendDecorationCost();
 
 			// 장식은 하나 놓으면 끝 — 배치 세션과 카탈로그를 함께 닫고 사무실로 돌아간다.
@@ -280,12 +302,32 @@ void UBuildPlacementPanelWidget::OnRotateButtonClicked()
 {
 	if (bIsOfficeEditMode)
 	{
-		if (AOfficeCameraPawn* OfficePawn = Cast<AOfficeCameraPawn>(Player)) OfficePawn->RotateOfficeEditSelection();
+		if (AOfficeCameraPawn* OfficePawn = Cast<AOfficeCameraPawn>(Player))
+		{
+			if (OfficePawn->GetOfficeEditSelection())
+			{
+				OfficePawn->RotateOfficeEditSelection();
+				if (USoundManagerSubsystem* SoundMgr = GetGameInstance()->GetSubsystem<USoundManagerSubsystem>())
+				{
+					SoundMgr->PlaySound(TEXT("Decoration_Rotate"));
+				}
+			}
+		}
 		return;
 	}
 	if (Player)
 	{
-		Player->PlacementHandler->RotatePlacementEntity();
+		if (Player->PlacementHandler && Player->PlacementHandler->GetPlacementTargetActor())
+		{
+			Player->PlacementHandler->RotatePlacementEntity();
+			if (bIsWorkstationMode || bIsDecorationMode)
+			{
+				if (USoundManagerSubsystem* SoundMgr = GetGameInstance()->GetSubsystem<USoundManagerSubsystem>())
+				{
+					SoundMgr->PlaySound(TEXT("Decoration_Rotate"));
+				}
+			}
+		}
 	}
 }
 

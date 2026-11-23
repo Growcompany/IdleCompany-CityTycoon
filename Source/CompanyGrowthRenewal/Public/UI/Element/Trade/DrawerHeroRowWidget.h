@@ -7,6 +7,7 @@
 
 class UBorder;
 class UImage;
+class UWidget;
 class UCommonTextBlock;
 class UCostActionButtonWidget;
 class UTexture2D;
@@ -29,6 +30,11 @@ public:
 
 	// Amount 가 0 이하면 받을/팔 것이 없다 ― 버튼을 끄고 수량 칩을 접는다.
 	void SetAction(const FText& Label, EResourceType AmountIcon, int64 Amount);
+
+	// 누를 것이 없는 시설(광산 자동 입고) ― 버튼 자리에 상태 표시만 둔다. 빈 글자면 표시도 접는다. SetAction 이 다시 버튼으로 돌린다.
+	void SetAutoStatus(const FText& Label);
+	// 받기·판매 버튼 ― 받을/팔 것이 있을 때만 켜져 있다. 성장 안내가 짚는다
+	UWidget* GetActionButtonWidget() const;
 
 	// 왼쪽 시설 칸 — 공장 = 산업 글리프·대표색, 광산 = 자원 아이콘·갈색, 무역항 = 상자·청록.
 	void SetFacilityTile(UTexture2D* Icon, FLinearColor TileColor);
@@ -64,6 +70,13 @@ protected:
 
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
 	TObjectPtr<UImage> FacilityIcon;
+
+	// 버튼 자리의 「자동 입고」 표시(광산 서랍만 채운다)
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
+	TObjectPtr<UWidget> AutoStatusBox;
+
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
+	TObjectPtr<UCommonTextBlock> AutoStatusText;
 
 private:
 	void HandleActionClicked();

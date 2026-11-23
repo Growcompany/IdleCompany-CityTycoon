@@ -4,10 +4,12 @@
 #include "Global/GlobalUtilFunctions.h"
 #include "UI/Element/Buttons/ButtonWidget.h"
 #include "UI/Element/Buttons/IconWithButtonWidget.h"
+#include "UI/Element/Gacha/GachaPullLabels.h"
 #include "UI/Element/Buttons/GachaBannerButton.h"
 #include "UI/Element/Gacha/GachaPanelFrameWidget.h"
 #include "UI/Panel/GachaRevealPresentationWidget.h"
-#include "UI/Panel/TraitGachaProbabilityWidget.h"
+#include "UI/Panel/ProbabilityInfo/ProbabilityInfoPanelWidget.h"
+#include "UI/Panel/ProbabilityInfo/ProbabilityInfoSpecBuilders.h"
 #include "Manager/UIManagerSubsystem.h"
 #include "Manager/BuildingTraitManagerSubsystem.h"
 #include "Manager/BuildingSkinManagerSubsystem.h"
@@ -18,6 +20,7 @@
 #include "Player/MainMapPlayerController.h"
 #include "Enum/LootBoxRarity.h"
 #include "Table/ShopItemTable.h"
+#include "Table/GachaOddsTable.h"
 #include "Components/TextBlock.h"
 #include "Components/WidgetSwitcher.h"
 #include "Components/Image.h"
@@ -54,6 +57,22 @@ namespace
 		if (LaunchWidth <= 0.f) { return false; }
 		OutScale = LaunchWidth / LayerSize.X;
 		return true;
+	}
+
+	// 배너 부제 = 그 뽑기권 기본표(DT)의 레전드 확률. 표에 레전드가 없으면 빈 값(숨김)
+	FText TraitBannerLegendarySubText(const TArray<FGachaRarityChance>& Table)
+	{
+		const FGachaRarityChance* Legendary = Table.FindByPredicate([](const FGachaRarityChance& Chance)
+		{
+			return Chance.Rarity == ELootBoxRarity::Legendary;
+		});
+		if (!Legendary || Legendary->Percent <= 0.f)
+		{
+			return FText::GetEmpty();
+		}
+		return FText::Format(NSLOCTEXT("TraitGacha", "BannerLegendaryOddsPercent", "{0} {1}"),
+			FText::FromString(FLootBoxRarityUtility::GetKoreanName(ELootBoxRarity::Legendary)),
+			UGlobalUtilFunctions::FormatProbabilityPercent(Legendary->Percent));
 	}
 }
 
@@ -209,6 +228,16 @@ void UBuildingTraitGachaPanelWidget::UpdateHeroAndProbability()
 {
 	UpdateBannerPresentation(BannerNormal, bIsSkinCategory ? EItemType::SkinTicketNormal : EItemType::BuildingTraitTicketNormal);
 	UpdateBannerPresentation(BannerAdvanced, bIsSkinCategory ? EItemType::SkinTicketAdvanced : EItemType::BuildingTraitTicketAdvanced);
+	// 부제는 WBP 에 굽지 않고 매번 DT 표에서 조립한다 — 확률이 바뀌어도 배너 문구가 뒤처지지 않게
+	for (const bool bAdvancedBanner : { false, true })
+	{
+		UGachaBannerButton* GachaBanner = Cast<UGachaBannerButton>(bAdvancedBanner ? BannerAdvanced : BannerNormal);
+		if (!GachaBanner) { continue; }
+		const TArray<FGachaRarityChance> BaseTable = bIsSkinCategory
+			? (SkinManager ? SkinManager->GetSkinProbabilityTableForUI(bAdvancedBanner) : TArray<FGachaRarityChance>())
+			: (TraitManager ? TraitManager->GetTraitProbabilityTableForUI(bAdvancedBanner) : TArray<FGachaRarityChance>());
+		GachaBanner->SetSubTextValue(TraitBannerLegendarySubText(BaseTable));
+	}
 
 	if (GachaFrame)
 	{
@@ -242,12 +271,13 @@ void UBuildingTraitGachaPanelWidget::UpdateHeroAndProbability()
 		HeroTitleText->SetText(FText::FromString(FString::Printf(TEXT("%s %s 뽑기"), Tier, Category)));
 	}
 
-	// 설명도 카테고리마다 갈린다 — 코드가 안 채우면 WBP baked 특성 문구가 스킨 탭에 그대로 남는다
+	// 설명도 카테고리마다 갈린다 — 코드가 안 채우면 WBP baked 특성 문구가 스킨 탭에 그대로 남는다.
+	// 천장 횟수는 옆 천장 상자와 확률 정보 창이 말하므로 설명은 무엇을 얻는지만 적는다
 	if (HeroDescText)
 	{
 		HeroDescText->SetText(FText::FromString(bIsSkinCategory
-			? TEXT("건물 외관을 바꾸는 스킨을 획득합니다. 60회에 에픽, 150회에 레전드가 확정됩니다")
-			: TEXT("건물에 장착할 특성을 획득합니다. 60회에 에픽, 150회에 레전드가 확정됩니다")));
+			? TEXT("건물 외관을 바꾸는 스킨을 획득합니다.")
+			: TEXT("건물에 장착할 특성을 획득합니다.")));
 	}
 
 	RebuildProbabilityPills(bIsSkinCategory
@@ -279,9 +309,13 @@ void UBuildingTraitGachaPanelWidget::UpdateBannerPresentation(UCommonButtonBase*
 
 void UBuildingTraitGachaPanelWidget::UpdateGauges()
 {
-	// 특성/스킨 천장·마일리지 상수는 동일(60/150/50). 값만 활성 카테고리 매니저에서 읽음.
-	// 문구는 매니저와 무관한 상수라 조기 반환 앞에서 — WBP 에 구워진 직원 패널 문구가 남지 않게
-	SetExchangeLabel(FGachaTraitData::MileageEpicBox);
+	// 천장·마일리지 규칙(DT_GachaPityRule)과 카운터 모두 활성 카테고리 매니저에서 읽는다.
+	// 교환 문구는 조기 반환 앞에서 — WBP 에 구워진 직원 패널 문구가 남지 않게
+	const FGachaPityRuleRow* PityRule = bIsSkinCategory
+		? (SkinManager ? SkinManager->GetPityRule() : nullptr)
+		: (TraitManager ? TraitManager->GetPityRule() : nullptr);
+	const int32 EpicExchangeCost = PityRule ? PityRule->MileageEpicCost : 0;
+	SetExchangeLabel(EpicExchangeCost);
 	if (bIsSkinCategory && !SkinManager) { return; }
 	if (!bIsSkinCategory && !TraitManager) { return; }
 
@@ -295,24 +329,33 @@ void UBuildingTraitGachaPanelWidget::UpdateGauges()
 		? SkinManager->GetMileagePoints()
 		: TraitManager->GetMileagePoints();
 
-	// Epic 하드 천장 (60)
-	const float EpicPct = FMath::Clamp((float)EpicPity / (float)FBuildingTraitPityData::HardPity, 0.f, 1.f);
-	SetGauge(EpicPityBar, EpicPityHead, EpicPityLabel, EpicPct, FText::FromString(FString::Printf(TEXT("%s 천장 %d/%d"),
-		*FLootBoxRarityUtility::GetKoreanName(ELootBoxRarity::Epic), EpicPity, FBuildingTraitPityData::HardPity)));
+	// 규칙 행이 없으면 상한 없이 카운트만 보인다(빈 막대) ― 코드 폴백 값 없음
+	auto GaugePct = [](int32 GaugeCount, int32 GaugeLimit) { return GaugeLimit > 0 ? FMath::Clamp((float)GaugeCount / (float)GaugeLimit, 0.f, 1.f) : 0.f; };
+	auto GaugeText = [](const FString& GaugeName, int32 GaugeCount, int32 GaugeLimit)
+	{
+		return FText::FromString(GaugeLimit > 0
+			? FString::Printf(TEXT("%s %d/%d"), *GaugeName, GaugeCount, GaugeLimit)
+			: FString::Printf(TEXT("%s %d"), *GaugeName, GaugeCount));
+	};
 
-	// Legendary 대천장 (150)
-	const float LgdPct = FMath::Clamp((float)LgdPity / (float)FBuildingTraitPityData::GrandPity, 0.f, 1.f);
-	SetGauge(LegendaryPityBar, LegendaryPityHead, LegendaryPityLabel, LgdPct, FText::FromString(FString::Printf(TEXT("%s 천장 %d/%d"),
-		*FLootBoxRarityUtility::GetKoreanName(ELootBoxRarity::Legendary), LgdPity, FBuildingTraitPityData::GrandPity)));
+	// Epic 하드 천장 (에픽 이상 확정)
+	const int32 HardPityLimit = PityRule ? PityRule->HardPity : 0;
+	SetGauge(EpicPityBar, EpicPityHead, EpicPityLabel, GaugePct(EpicPity, HardPityLimit), GaugeText(FString::Printf(TEXT("%s 천장"),
+		*FLootBoxRarityUtility::GetKoreanName(ELootBoxRarity::Epic)), EpicPity, HardPityLimit));
 
-	// 마일리지 (합산, 150pt = Legendary 상자)
-	const float MileagePct = FMath::Clamp((float)Mileage / (float)FGachaTraitData::MileageLegendaryBox, 0.f, 1.f);
-	SetGauge(MileageBar, MileageHead, MileageLabel, MileagePct, FText::FromString(FString::Printf(TEXT("마일리지 %d/%d"),
-		Mileage, FGachaTraitData::MileageLegendaryBox)));
-	// 교환 버튼은 Epic 상자(50pt) 이상이면 활성
+	// Legendary 대천장
+	const int32 GrandPityLimit = PityRule ? PityRule->GrandPity : 0;
+	SetGauge(LegendaryPityBar, LegendaryPityHead, LegendaryPityLabel, GaugePct(LgdPity, GrandPityLimit), GaugeText(FString::Printf(TEXT("%s 천장"),
+		*FLootBoxRarityUtility::GetKoreanName(ELootBoxRarity::Legendary)), LgdPity, GrandPityLimit));
+
+	// 마일리지 (합산, 상한 = Legendary 상자 비용)
+	const int32 LegendaryExchangeCost = PityRule ? PityRule->MileageLegendaryCost : 0;
+	SetGauge(MileageBar, MileageHead, MileageLabel, GaugePct(Mileage, LegendaryExchangeCost),
+		GaugeText(TEXT("마일리지"), Mileage, LegendaryExchangeCost));
+	// 교환 버튼은 Epic 상자 비용 이상이면 활성
 	if (MileageExchangeButton)
 	{
-		MileageExchangeButton->SetIsEnabled(Mileage >= FGachaTraitData::MileageEpicBox);
+		MileageExchangeButton->SetIsEnabled(EpicExchangeCost > 0 && Mileage >= EpicExchangeCost);
 	}
 }
 
@@ -327,15 +370,13 @@ void UBuildingTraitGachaPanelWidget::UpdateCTALabel()
 	// 종류(특성=기어/스킨=붓)·티어(색)는 좌측 아이콘이 표시한다. 가챠는 티켓 전용(다이아 폴백 없음).
 	// 서버 응답 대기 중에는 눌러도 pending 이 막으므로 라벨로 대기를 보여준다(3상태 안내 문구 층은 후속)
 	// 모자라도 누를 수 있다 — 회색 표면과 "보유/필요"로 알리고, 누르면 RequestServerPull 이 부족 안내를 띄운다
-	const FString Label1 = bPullRequestInFlight ? FString(TEXT("처리 중입니다")) : FString(TEXT("뽑기"));
-	ApplyPullButton(PullButton, FText::FromString(Label1), !bPullRequestInFlight, Ticket);
+	ApplyPullButton(PullButton, GachaPullLabels::ActionText(1, bPullRequestInFlight), !bPullRequestInFlight, Ticket);
 	PullButton->SetItemCost(TicketCount, 1);
 
 	// 10회 단추 ― 라벨·게이트·요청이 GetMultiPullCount 한 값을 본다. "10연차" 표기는 연차(휴가) 오독으로 폐기.
-	const FString LabelMulti = bPullRequestInFlight ? FString(TEXT("처리 중입니다")) : FString(TEXT("뽑기"));
-	ApplyPullButton(PullButton10, FText::FromString(LabelMulti), !bPullRequestInFlight, Ticket);
+	ApplyPullButton(PullButton10, GachaPullLabels::ActionText(MultiCount, bPullRequestInFlight), !bPullRequestInFlight, Ticket);
 	if (PullButton10) PullButton10->SetItemCost(TicketCount, MultiCount);
-	ApplyPullButton(PullButton30, FText::FromString(LabelMulti), !bPullRequestInFlight, Ticket);
+	ApplyPullButton(PullButton30, GachaPullLabels::ActionText(30, bPullRequestInFlight), !bPullRequestInFlight, Ticket);
 	if (PullButton30) PullButton30->SetItemCost(TicketCount, 30);
 
 	UpdateTicketCounts();
@@ -393,7 +434,7 @@ void UBuildingTraitGachaPanelWidget::OnCategorySelected(UCommonButtonBase* Selec
 
 	// 카테고리 전환 시 배너는 일반(0)으로 리셋 — 새 카테고리의 천장/티켓 기준으로 다시 보여줌
 	SetBannerIndex(0);
-	if (BannerGroup) { BannerGroup->SelectButtonAtIndex(0); }
+	if (BannerGroup) { BannerGroup->SelectButtonAtIndex(0, /*bAllowSound*/ false); }
 
 	RefreshAll();
 }
@@ -484,6 +525,12 @@ void UBuildingTraitGachaPanelWidget::RequestServerPull(int32 RequestedCount)
 		{
 			bPullRequestInFlight = false;
 
+			// 실패 코드는 이 콜백까지 오지 않는다 ― 잠금 상태면 3상태 안내, 아니면 공용 재시도 문구
+			if (!bOk && UIMgr)
+			{
+				UIMgr->NotifyCloudOpFailureWithText(NAME_None, FText::GetEmpty());
+			}
+
 			// bOk 여도 Results 가 빌 수 있다(리플레이) — 그때는 연출 없이 라벨만 되돌린다
 			if (bOk && Results.Num() > 0)
 			{
@@ -530,6 +577,11 @@ void UBuildingTraitGachaPanelWidget::RequestServerPull(int32 RequestedCount)
 	{
 		bPullRequestInFlight = false;
 
+		if (!bOk && UIMgr)
+		{
+			UIMgr->NotifyCloudOpFailureWithText(NAME_None, FText::GetEmpty());
+		}
+
 		if (bOk && Results.Num() > 0)
 		{
 			if (UGachaRevealPresentationWidget* Pres = CreateRevealWidget())
@@ -570,10 +622,5 @@ void UBuildingTraitGachaPanelWidget::OnMileageExchangeClicked()
 
 void UBuildingTraitGachaPanelWidget::OnProbabilityInfoClicked()
 {
-	if (auto* Prob = Cast<UTraitGachaProbabilityWidget>(CreateOverlayWidget(EWidgetType::TraitGachaProbabilityPanel)))
-	{
-		// AddToViewport(=NativeConstruct) 전에 축을 넣어야 첫 빌드부터 현재 카테고리 표가 나온다
-		Prob->SetCategory(bIsSkinCategory);
-		Prob->AddToViewport(1000);
-	}
+	UProbabilityInfoPanelWidget::Open(GetOwningPlayer(), ProbabilityInfoSpec::BuildBuildingGacha(this, bIsSkinCategory, bAdvancedSelected), 1000);
 }

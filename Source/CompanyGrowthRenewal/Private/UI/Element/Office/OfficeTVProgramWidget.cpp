@@ -10,6 +10,8 @@
 #include "Engine/Texture2D.h"
 #include "Engine/World.h"
 #include "Enum/QualityGrade.h"
+#include "Data/EmployeeTypes.h"
+#include "Global/GlobalUtilFunctions.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "UI/Element/Common/QualityGradeMedalUtils.h"
 #include "UI/Element/Employee/EmployeeRosterCardWidget.h"
@@ -200,17 +202,15 @@ void UOfficeTVSlotWidget::SetPortrait(UImage* Target, int32 EmployeeId)
 	{
 		return;
 	}
-	if (EmployeeId != CachedPortraitId || !CachedPortrait)
+	// 공용 캐시가 PNG 수정 시각을 비교하므로 매 방송 조회해도 디코드는 재촬영 뒤 한 번뿐이고, 같은 직원이 계속 나와도 새 사진으로 바뀐다
+	UTexture2D* Portrait = EmployeeId == INDEX_NONE ? nullptr
+		: UEmployeeRosterCardWidget::GetCachedPortrait(EmployeeId, OfficeTVWidgetDetail::PortraitBudget);
+	if (Portrait && Portrait != CachedPortrait)
 	{
-		CachedPortraitId = EmployeeId;
-		CachedPortrait = EmployeeId == INDEX_NONE ? nullptr
-			: UEmployeeRosterCardWidget::LoadPortraitTexture(EmployeeId, OfficeTVWidgetDetail::PortraitBudget);
-		if (CachedPortrait)
-		{
-			Target->SetBrushFromTexture(CachedPortrait);
-		}
+		Target->SetBrushFromTexture(Portrait);
 	}
-	OfficeTVWidgetDetail::SetVisible(Target, CachedPortrait != nullptr);
+	CachedPortrait = Portrait;
+	OfficeTVWidgetDetail::SetVisible(Target, Portrait != nullptr);
 }
 
 void UOfficeTVSlotWidget::SetTint(UWidget* Target, const FLinearColor& Color) const
@@ -257,8 +257,7 @@ void UOfficeTVSlotWidget::SetIcon(UImage* Target, int32 DisciplineSlot, const FO
 	{
 		return;
 	}
-	UTexture2D* Icon = Context.Art && Context.Art->DisciplineIcons.IsValidIndex(DisciplineSlot)
-		? Context.Art->DisciplineIcons[DisciplineSlot].Get() : nullptr;
+	UTexture2D* Icon = UGlobalUtilFunctions::GetDisciplineIcon(DisciplineSlot, GetDisciplineCountForCompany(Context.Industry));
 	if (Icon)
 	{
 		Target->SetBrushFromTexture(Icon);

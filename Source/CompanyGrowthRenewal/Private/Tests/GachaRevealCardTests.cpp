@@ -92,7 +92,7 @@ bool FCGRGachaRevealCardLayoutTest::RunTest(const FString& Parameters)
 {
 	using namespace CGRGachaRevealCardTests;
 
-	TestTrue(TEXT("10회 묶음 = 290×348"), DesignSize(EGachaCardSize::Ten).Equals(FVector2D(290.0, 348.0)));
+	TestTrue(TEXT("10회 묶음 = 290×290"), DesignSize(EGachaCardSize::Ten).Equals(FVector2D(290.0, 290.0)));
 	TestTrue(TEXT("30회 묶음 = 224"), DesignSize(EGachaCardSize::Thirty).Equals(FVector2D(224.0, 224.0)));
 	TestTrue(TEXT("이번 최고 묶음 = 378"), DesignSize(EGachaCardSize::Best).Equals(FVector2D(378.0, 378.0)));
 	TestTrue(TEXT("1회 묶음 = 460"), DesignSize(EGachaCardSize::Single).Equals(FVector2D(460.0, 460.0)));
@@ -112,15 +112,28 @@ bool FCGRGachaRevealCardLayoutTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("범위 밖 등급은 빈 경로"), SurfacePath(ECardPart::Face, EGachaRevealKind::Equipment, 6, EGachaCardSize::Ten).IsNull());
 
 	const FGachaRevealRect Thirty = IconBox(EGachaCardSize::Thirty);
-	TestTrue(TEXT("30회 아이콘 = 72%"), FMath::IsNearlyEqual(Thirty.W, 0.72f * 224.f) && FMath::IsNearlyEqual(Thirty.X, 0.14f * 224.f));
+	TestTrue(TEXT("장비 그림은 두 줄 이름·효과 위에 배치"), Thirty.Y + Thirty.H <= 0.67f * 224.f);
 	const FGachaRevealRect Ten = IconBox(EGachaCardSize::Ten);
-	TestTrue(TEXT("10회 아이콘 = 64%×58%"), FMath::IsNearlyEqual(Ten.W, 0.64f * 290.f) && FMath::IsNearlyEqual(Ten.H, 0.58f * 348.f)
-		&& FMath::IsNearlyEqual(Ten.Y, 0.06f * 348.f));
+	TestTrue(TEXT("장비 그림은 이름·효과 영역을 침범하지 않음"), Ten.Y + Ten.H <= 0.67f * 290.f);
+	const FGachaRevealRect TenSkin = IconBox(EGachaCardSize::Ten, EGachaRevealKind::Skin);
+	TestTrue(TEXT("스킨은 한 줄 이름 위의 넓은 그림 영역 사용"), FMath::Min(TenSkin.W, TenSkin.H) > 0.65f * 290.f
+		&& TenSkin.Y + TenSkin.H <= 0.82f * 290.f);
+	const FGachaRevealRect ThirtySkin = IconBox(EGachaCardSize::Thirty, EGachaRevealKind::Skin);
+	TestTrue(TEXT("30회 스킨도 그림 면적을 확보"), FMath::Min(ThirtySkin.W, ThirtySkin.H) > 0.65f * 224.f);
 	const FGachaRevealRect Spot = IconBox(EGachaCardSize::Spot);
-	TestTrue(TEXT("sz1 아이콘 = 80%"), FMath::IsNearlyEqual(Spot.W, 448.f) && FMath::IsNearlyEqual(Spot.X, 56.f));
+	TestTrue(TEXT("sz1 아이콘 = 80%"), FMath::IsNearlyEqual(Spot.W, 448.f, 0.01f) && FMath::IsNearlyEqual(Spot.X, 56.f, 0.01f));
 	const FGachaRevealRect Single = IconBox(EGachaCardSize::Single);
-	TestTrue(TEXT("1회 아이콘 = 56% 중앙"), FMath::IsNearlyEqual(Single.W, 257.6f) && FMath::IsNearlyEqual(Single.H, 257.6f)
-		&& FMath::IsNearlyEqual(Single.X, 101.2f) && FMath::IsNearlyEqual(Single.Y, 101.2f));
+	TestTrue(TEXT("1회 그림은 카드 안쪽 80% 이상을 활용"), Single.W >= 0.80f * 460.f && Single.H >= 0.80f * 460.f);
+	for (EGachaCardSize Size : AllSizes)
+	{
+		for (EGachaRevealKind Kind : {EGachaRevealKind::Equipment, EGachaRevealKind::Trait, EGachaRevealKind::Skin})
+		{
+			const FGachaRevealRect Bounds = IconBox(Size, Kind);
+			const FVector2D Design = DesignSize(Size);
+			TestTrue(TEXT("모든 그림 영역은 카드 안에서 비율 유지"), Bounds.X >= 0.f && Bounds.Y >= 0.f
+				&& Bounds.X + Bounds.W <= Design.X && Bounds.Y + Bounds.H <= Design.Y);
+		}
+	}
 
 	const FGachaRevealRect Fit = FitContain({ 0.f, 0.f, 100.f, 100.f }, FVector2D(200.0, 100.0));
 	TestTrue(TEXT("contain = 가운데 맞춤"), FMath::IsNearlyEqual(Fit.Y, 25.f) && FMath::IsNearlyEqual(Fit.W, 100.f) && FMath::IsNearlyEqual(Fit.H, 50.f));
@@ -185,6 +198,15 @@ bool FCGRGachaRevealCardSurfacesTest::RunTest(const FString& Parameters)
 	for (const EGachaRevealKind Kind : { EGachaRevealKind::Equipment, EGachaRevealKind::Trait, EGachaRevealKind::Skin })
 	{
 		Expect(EmblemPath(Kind));
+	}
+	// 앞면 그림은 그림 크기 그대로 놓인다 ― 묶음 크기만 바꾸고 다시 굽지 않으면 카드가 칸 밖으로 늘어진다
+	for (const EGachaCardSize Size : AllSizes)
+	{
+		const UTexture2D* FaceTexture = Cast<UTexture2D>(SurfacePath(ECardPart::Face, EGachaRevealKind::Equipment, 0, Size).TryLoad());
+		const FVector2D Want = DesignSize(Size) + SurfacePad(ECardPart::Face, Size) * 2.0;
+		const FIntPoint Got = FaceTexture ? FaceTexture->GetImportedSize() : FIntPoint::ZeroValue;
+		TestTrue(*FString::Printf(TEXT("%s 앞면 그림 %dx%d = 묶음+여유 %.0fx%.0f"), ClassSuffix(Size), Got.X, Got.Y, Want.X, Want.Y),
+			Got.X == FMath::RoundToInt(Want.X) && Got.Y == FMath::RoundToInt(Want.Y));
 	}
 	// 굽기 card/*.png 180장 − 대조용 orb_ref 15장 = 165 + 엠블럼 3
 	TestEqual(TEXT("확인한 그림 수"), Checked, 168);

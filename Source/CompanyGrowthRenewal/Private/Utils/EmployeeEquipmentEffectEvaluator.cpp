@@ -69,6 +69,12 @@ float FEquipmentEffectLoadout::Param(FName Id, FName Key) const
     return Row ? Row->ScalarParameters.FindRef(Key) : 0.f;
 }
 
+const TSharedRef<const FEquipmentEffectLoadout>& FEquipmentEffectLoadout::SharedEmpty()
+{
+    static const TSharedRef<const FEquipmentEffectLoadout> Instance = MakeShared<FEquipmentEffectLoadout>();
+    return Instance;
+}
+
 FEquipmentEffectLoadout FEmployeeEquipmentEffectEvaluator::BuildItemEffects(const FEmployeeEquipmentDefinitionRow& Definition,
     int32 EnhanceLevel, const TMap<FName, FEmployeeEquipmentEffectRow>& Effects, const FEmployeeEquipmentEconomyRow& Economy)
 {
@@ -173,17 +179,18 @@ void FEmployeeEquipmentEffectEvaluator::AdvanceTime(FEquipmentAttemptRuntime& At
         const auto* Participant = Participants.FindByPredicate([&](const auto& P) { return P.EmployeeId == Pair.Key; });
         if (!Participant)
         {
-            SyncLoadout(Pair.Value, FEquipmentEffectLoadout(), false);
+            SyncLoadout(Pair.Value, *FEquipmentEffectLoadout::SharedEmpty(), false);
             continue;
         }
-        SyncLoadout(Pair.Value, Participant->Loadout, false);
+        const FEquipmentEffectLoadout& Loadout = *Participant->Loadout;
+        SyncLoadout(Pair.Value, Loadout, false);
         if (Participant->bTyping) Pair.Value.TypedSeconds += DeltaTime;
         for (auto& Effect : Pair.Value.Effects)
         {
             auto& State = Effect.Value;
             if (!State.bEquipped) continue;
             State.SegmentExposure += DeltaTime;
-            State.SegmentValueSeconds += Participant->Loadout.Basic(Effect.Key) * DeltaTime;
+            State.SegmentValueSeconds += Loadout.Basic(Effect.Key) * DeltaTime;
             if (Participant->bTyping) State.TypedSeconds += DeltaTime;
         }
     }
@@ -242,9 +249,9 @@ float FEmployeeEquipmentEffectEvaluator::TeamScorePercent(const FEquipmentContri
     for (const auto& P : Context.Participants)
     {
         const FName Id(TEXT("EQF_DIVERSITY_PACE"));
-        if (P.bTyping && P.Loadout.Has(Id) && Typing >= P.Loadout.Param(Id, TEXT("MinTyping")) &&
-            Primaries.Num() >= P.Loadout.Param(Id, TEXT("MinDisciplines")))
-            Rate = FMath::Max(Rate, FMath::Min(P.Loadout.Param(Id, TEXT("ScorePercent")), P.Loadout.Rule(TEXT("TeamScoreCapPercent"))));
+        if (P.bTyping && P.Loadout->Has(Id) && Typing >= P.Loadout->Param(Id, TEXT("MinTyping")) &&
+            Primaries.Num() >= P.Loadout->Param(Id, TEXT("MinDisciplines")))
+            Rate = FMath::Max(Rate, FMath::Min(P.Loadout->Param(Id, TEXT("ScorePercent")), P.Loadout->Rule(TEXT("TeamScoreCapPercent"))));
     }
     return Rate;
 }
@@ -543,7 +550,7 @@ bool FEmployeeEquipmentEffectEvaluator::TryVetoDown(FEquipmentAttemptRuntime& At
     TArray<int32> Providers;
     const FName Team(TEXT("EQF_TEAM_STABILITY"));
     for (const auto& P : Participants)
-        if (P.EmployeeId != EmployeeId && P.bSeated && P.Loadout.Has(Team) && Active(Attempt, P.EmployeeId, Team))
+        if (P.EmployeeId != EmployeeId && P.bSeated && P.Loadout->Has(Team) && Active(Attempt, P.EmployeeId, Team))
         {
             const auto* State = EffectState(Attempt, P.EmployeeId, Team);
             if (State && State->Charges > 0) Providers.Add(P.EmployeeId);
@@ -565,7 +572,7 @@ void FEmployeeEquipmentEffectEvaluator::RecordDown(FEquipmentAttemptRuntime& Att
     const FName Vacancy(TEXT("EQF_VACANCY_COVER"));
     for (const auto& P : Participants)
     {
-        if (P.EmployeeId == EmployeeId || !P.bSeated || !P.Loadout.Has(Vacancy) || !Ready(Attempt, P.EmployeeId, Vacancy) ||
+        if (P.EmployeeId == EmployeeId || !P.bSeated || !P.Loadout->Has(Vacancy) || !Ready(Attempt, P.EmployeeId, Vacancy) ||
             Active(Attempt, P.EmployeeId, Vacancy) || PrimarySlot == INDEX_NONE) continue;
         auto& State = Attempt.Employees.FindChecked(P.EmployeeId).Effects.FindChecked(Vacancy);
         Trigger(Attempt, P.EmployeeId, Vacancy); State.TargetSlot = PrimarySlot; State.Charges = 1;
@@ -647,9 +654,9 @@ void FEmployeeEquipmentEffectEvaluator::RecordFever(FEquipmentAttemptRuntime& At
     const FName Fever(TEXT("EQF_FEVER_CONDUCTOR"));
     for (const auto& P : Participants)
     {
-        if (!P.bTyping || !P.Loadout.Has(Fever) || !Ready(Attempt, P.EmployeeId, Fever)) continue;
+        if (!P.bTyping || !P.Loadout->Has(Fever) || !Ready(Attempt, P.EmployeeId, Fever)) continue;
         Trigger(Attempt, P.EmployeeId, Fever);
-        Attempt.Employees.FindChecked(P.EmployeeId).Effects.FindChecked(Fever).Charges = FMath::RoundToInt(P.Loadout.Param(Fever, TEXT("Charges")));
+        Attempt.Employees.FindChecked(P.EmployeeId).Effects.FindChecked(Fever).Charges = FMath::RoundToInt(P.Loadout->Param(Fever, TEXT("Charges")));
     }
 }
 

@@ -25,6 +25,12 @@ public:
 	/** 한도/재화 상태 반영 (RemainingCount -1 = 무제한) */
 	void RefreshState(int32 RemainingCount, bool bCanAfford);
 
+	/** 마지막으로 반영한 상태와 같은지 — 같으면 카드 표면도 그대로다 */
+	bool IsShowingState(int32 RemainingCount, bool bCanAfford) const
+	{
+		return bHasState && CachedRemainingCount == RemainingCount && bCachedCanAfford == bCanAfford;
+	}
+
 	/** 등장 캐스케이드 (Delay 후 페이드+라이즈 인) */
 	void PlayEntrance(float Delay);
 

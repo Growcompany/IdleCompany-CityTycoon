@@ -1,6 +1,7 @@
 // Fill out your copyright notice in the Description page of Project Settings.
 
 #include "Entity/Ambient/StreetLampSpotPool.h"
+#include "Entity/Ambient/NightLightSwitchSubsystem.h"
 
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Components/SpotLightComponent.h"
@@ -333,27 +334,6 @@ void AStreetLampSpotPool::RefreshAssignments()
 		}
 	}
 
-	// [진단/임시] 어느 게이트가 광원을 막는지 런타임 값으로 가른다. 원인 확정되면 지운다.
-	{
-		static int32 DiagCount = 0;
-		static double NextAt = 0.0;
-		const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
-		if (Now < 1.0 && DiagCount > 0) { DiagCount = 0; NextAt = 0.0; }
-		if (DiagCount < 12 && Now >= NextAt)
-		{
-			++DiagCount; NextAt = Now + 2.0;
-			double NearestSq = TNumericLimits<double>::Max();
-			for (const FVector& H : LampHeads)
-			{
-				NearestSq = FMath::Min(NearestSq, FVector::DistSquared(Focus, H));
-			}
-			UE_LOG(LogTemp, Warning, TEXT("[LampSpotDiag] #%d t=%.1f cam=(%.0f,%.0f,%.0f) 시선=(%.0f,%.0f,%.0f) 캠-시선 %.0f / 램프 %d개 / 시선최근접 %.0f / 상한 %.0f / 후보 %d / 풀 %d / 밤=%d"),
-				DiagCount, Now, CamLoc.X, CamLoc.Y, CamLoc.Z, Focus.X, Focus.Y, Focus.Z,
-				FVector::Dist(CamLoc, Focus), LampHeads.Num(),
-				FMath::Sqrt(NearestSq), MaxAssignDistance, Near.Num(), Pool.Num(), bPoolEnabled ? 1 : 0);
-		}
-	}
-
 	for (int32 p = 0; p < Pool.Num(); ++p)
 	{
 		USpotLightComponent* L = Pool[p];
@@ -399,6 +379,7 @@ void AStreetLampSpotPool::Tick(float DeltaSeconds)
 			bNight = (CurSec >= SetSec) || (CurSec < RiseSec);
 		}
 	}
+	if (UNightLightSwitchSubsystem::IsWarmingUpIn(this)) { bNight = true; }
 	if (bNight != bPoolEnabled) { SetPoolEnabled(bNight); }
 	if (!bPoolEnabled) { return; }
 

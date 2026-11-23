@@ -13,23 +13,6 @@ class AOfficeInterior;
 DECLARE_DYNAMIC_MULTICAST_DELEGATE(FOnOfficePlacementEditChanged);
 
 /**
- * 등반 중 카메라가 얹는 상승·후퇴량. 기존 초기 프레이밍 결과 위에 더해지는 값이다.
- * 사무실은 고정이고 땅이 내려가므로, 쌓인 탑을 보여주려면 카메라가 올라가며 물러나야 한다.
- */
-struct COMPANYGROWTHRENEWAL_API FSkylineClimbCameraOffset
-{
-	static constexpr float LiftPerFloorCm = 70.f;
-	static constexpr float PullBackPerFloorCm = 90.f;
-	static constexpr float MaxLiftCm = 600.f;
-	static constexpr float MaxPullBackCm = 800.f;
-
-	float LiftCm = 0.f;
-	float PullBackCm = 0.f;
-
-	static FSkylineClimbCameraOffset Compute(int32 ClearedCount);
-};
-
-/**
  * OfficeMap 전용 카메라 Pawn
  *
  * 특징:
@@ -82,17 +65,9 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Office Camera")
 	bool ApplyInitialOfficeFraming(bool bForce = false);
 
-	// ========== 스카이라인 등반 ==========
-
-	/** 등반으로 넘은 층 수. 목표값만 세팅하고 Tick 이 보간한다. 0 이면 원위치로 돌아간다. */
-	UFUNCTION(BlueprintCallable, Category = "Office Camera|Skyline")
-	void SetSkylineClimbFloors(int32 ClearedCount);
-
-	FSkylineClimbCameraOffset GetSkylineClimbOffset() const { return AppliedClimbOffset; }
-
 	// ========== 연출 당김 ==========
 
-	// 개발 완료 환호처럼 잠깐 바라보는 쪽으로 당긴다 — 줌·등반 값은 두고 SocketOffset 에만 더한다. Fraction = 지금 거리 대비 비율, 흔들림 없음.
+	// 개발 완료 환호처럼 잠깐 바라보는 쪽으로 당긴다 — 줌 값은 두고 SocketOffset 에만 더한다. Fraction = 지금 거리 대비 비율, 흔들림 없음.
 	void PlayPresentationPullIn(float Fraction, float Duration);
 	void ReleasePresentationPullIn(float Duration);
 
@@ -307,15 +282,9 @@ private:
 	// 줌 보간 중인지 여부
 	bool bIsZooming = false;
 
-	// ========== 스카이라인 등반 상태 ==========
-
-	FSkylineClimbCameraOffset TargetClimbOffset;
-	FSkylineClimbCameraOffset AppliedClimbOffset;
-	float ClimbSocketBaseX = 0.f;
-	bool bClimbSocketBaseCaptured = false;
-	void UpdateSkylineClimbOffset(float DeltaTime);
-
-	// 연출 당김(cm) — 등반 후퇴와 같은 SocketOffset.X 기준에 더해진다
+	// 연출 당김(cm) — 첫 당김 때 잡은 SocketOffset.X 기준에 더해진다
+	float PresentationSocketBaseX = 0.f;
+	bool bPresentationSocketBaseCaptured = false;
 	float PresentationPullFromCm = 0.f;
 	float PresentationPullToCm = 0.f;
 	float AppliedPresentationPullCm = 0.f;

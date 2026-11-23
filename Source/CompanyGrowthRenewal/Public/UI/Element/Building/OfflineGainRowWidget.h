@@ -25,6 +25,8 @@ class COMPANYGROWTHRENEWAL_API UOfflineGainRowWidget : public UUserWidget
 
 public:
 	void SetRowData(const FOfflineGainEntry& Entry);
+	// 건물이 아닌 묶음 줄(재출시 등) ― 같은 줄 형식에 제목·부제·금액만 싣는다. 부제가 비면 접는다.
+	void SetSummaryRow(const FText& Title, const FText& Subtitle, double Gain);
 
 protected:
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
@@ -57,4 +59,7 @@ protected:
 	// 운영 수명 만료 중립 태그 ([운영 종료])
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
 	UWidget* LifespanTag = nullptr;
+
+private:
+	void ApplyGain(double Gain);
 };

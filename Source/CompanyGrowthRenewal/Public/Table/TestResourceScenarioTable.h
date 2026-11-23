@@ -55,9 +55,6 @@ struct FTestResourceScenarioRow : public FTableRowBase
 	int64 Silicon = 0;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Mining")
-	int64 Wood = 0;
-
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Mining")
 	int64 Lithium = 0;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Mining")
@@ -72,9 +69,6 @@ struct FTestResourceScenarioRow : public FTableRowBase
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "GachaTicket")
 	int32 RecruitTicketPremium = 0;
-
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "GachaTicket")
-	int32 DepartmentTicket = 0;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "GachaTicket")
 	int32 BuildingTraitTicketNormal = 0;

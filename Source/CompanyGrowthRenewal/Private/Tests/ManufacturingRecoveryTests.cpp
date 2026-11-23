@@ -43,7 +43,7 @@ bool Step(FManufacturingWorkState& State, const FManufacturingWorkerInput& Input
     Participant.bSeated = true;
     Participant.bTyping = State.Employees.FindRef(Input.EmployeeId).Rest == EManufacturingRest::None;
     Participant.Fatigue = State.Employees.FindRef(Input.EmployeeId).Fatigue;
-    Participant.Loadout = Input.Loadout;
+    Participant.Loadout = MakeShared<FEquipmentEffectLoadout>(Input.Loadout);
     TArray<FEquipmentParticipant> Participants{Participant};
     FEmployeeEquipmentEffectEvaluator::AdvanceTime(State.Equipment, .25f, Participants);
     return FManufacturingRecoveryRules::Advance(State, Input, Config, .25f, Roll, Participants);

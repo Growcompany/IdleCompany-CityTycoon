@@ -22,9 +22,14 @@ class UAnimSequence;
 class UMaterialInterface;
 class UMaterialInstanceDynamic;
 class UFactoryUpgradeEffectComponent;
+class UFactoryLaborerArrivalComponent;
+class UFactoryLaborerViewComponent;
+class UFactoryStatUpgradeEffectComponent;
 
 // 업그레이드 완료 broadcast — 완료 타입을 파라미터로. AlertMark 같은 외부 UI가 즉시 동기화할 때 사용.
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnFactoryUpgraded, EFactoryUpgradeType, UpgradeType);
+
+DECLARE_MULTICAST_DELEGATE(FOnFactoryPlacementChanged);
 
 UCLASS()
 class COMPANYGROWTHRENEWAL_API ABrickFactory : public AInteractableBaseActor
@@ -51,10 +56,7 @@ protected:
 	UPROPERTY(EditDefaultsOnly, Category = "Input", meta = (AllowPrivateAccess = "true"))
 	TObjectPtr<UInputAction> IA_Factory;
 
-public:	
-	// Called every frame
-	virtual void Tick(float DeltaTime) override;
-
+public:
 	virtual void NotifyActorOnClicked(FKey ButtonPressed) override;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Interaction")
@@ -115,6 +117,8 @@ public:
 	bool IsRelocating() const { return bIsRelocating; }
 	bool IsHoldingBoost() const { return bIsInteracting && !bIsRelocating; }
 
+	FOnFactoryPlacementChanged OnPlacementChanged;
+
 	bool BeginRelocation();
 	// 예약 중심을 고정한 채 미리보기의 방향을 90도 돌린다.
 	void RotatePlacementQuarterTurn();
@@ -131,7 +135,11 @@ public:
 	int32 GetLaborerCapacityAtLevel(int32 ExpansionLevel) const;
 
 	// 잡부 수/배달량/왕복 주기를 현재 강화 값에 맞춘다. 강화·로드 직후에 부른다.
-	void RefreshLaborerCrew();
+	void RefreshLaborerCrew(bool bCelebrateNewHires = false);
+	// 강화 피드백은 홀드 속도선과 별도 인스턴스를 사용한다.
+	void StartUpgradeStreaks(EFactoryUpgradeType UpgradeType);
+	void StopUpgradeStreaks();
+	void ClearUpgradeStreaks();
 
 protected:
 	// 잡부가 재생할 보행 클립. ABP 대신 단일 노드 재생을 쓰는 이유는
@@ -233,6 +241,9 @@ private:
 	void TickHoldSmoke();
 	void StartBoostStreaks();
 	void StopBoostStreaks();
+	bool StartStreaks(TObjectPtr<UInstancedStaticMeshComponent>& StreakISM,
+		TObjectPtr<UMaterialInstanceDynamic>& StreakMID, FName ComponentName,
+		const FLinearColor* TailColor = nullptr, const FLinearColor* TipColor = nullptr);
 
 	UPROPERTY(Transient)
 	TObjectPtr<UInstancedStaticMeshComponent> BoostStreakISM;
@@ -240,13 +251,21 @@ private:
 	UPROPERTY(Transient)
 	TObjectPtr<UMaterialInstanceDynamic> BoostStreakMID;
 
+	UPROPERTY(Transient)
+	TObjectPtr<UInstancedStaticMeshComponent> UpgradeStreakISM;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UMaterialInstanceDynamic> UpgradeStreakMID;
+
 	FTimerHandle HoldSmokeTimerHandle;
 	FTimerHandle BoostStreakHideTimerHandle;
 
-	void SpawnLaborer(int32 LaneIndex, int32 LaneCount);
+	ABrickLaborer* SpawnLaborer(int32 LaneIndex, int32 LaneCount);
+	void HandleLaborerViewChanged(bool bOnScreen);
 	void ApplyLaborerPace(bool bHolding);
 	float GetLaborerPathLength() const;
 	float GetLaborerLegSeconds() const;
+	float CalculateBricksPerSecond(EFactoryUpgradeType UpgradeType, int32 AddedLevels) const;
 
 public:
 
@@ -276,6 +295,16 @@ public:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Factory|Appearance")
 	TObjectPtr<UFactoryUpgradeEffectComponent> UpgradeEffect;
 
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Factory|Laborer")
+	TObjectPtr<UFactoryLaborerArrivalComponent> LaborerArrival;
+
+	// 공장이 화면 밖이면 잡부 이동 표시 갱신을 멈춘다. 생산(문 도착·수확)은 그대로 돈다.
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Factory|Laborer")
+	TObjectPtr<UFactoryLaborerViewComponent> LaborerView;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Factory|Appearance")
+	TObjectPtr<UFactoryStatUpgradeEffectComponent> StatUpgradeEffect;
+
 	// 하나라도 강화 가능한 업그레이드 타입이 있는지 (자금 충분 + MaxLevel 미만 + 잠금 해제 조건 만족)
 	UFUNCTION(BlueprintCallable, Category = "Factory")
 	bool CanUpgradeAny() const;
@@ -298,12 +327,14 @@ public:
 	// 자리를 비운 동안 받을 수 있는 벽돌 상한. DT 값이 0 이하면 기본 100
 	// (정산 지급과 패널 표시가 같은 값을 보게 하는 단일 경로)
 	UFUNCTION(BlueprintCallable, Category = "Factory")
-	int32 GetAutoCollectionCapacity() const;
+	int64 GetAutoCollectionCapacity() const;
 
 	// 자리를 비운 동안의 초당 벽돌 생산량. 오프라인 정산과 패널 안내 문구가 같은 식을 봐야
 	// 표시와 실지급이 어긋나지 않는다. 문 간격(액터 지오메트리)에 의존하므로 세이브만으론 못 구한다.
 	UFUNCTION(BlueprintCallable, Category = "Factory")
 	float GetOfflineBricksPerSecond() const;
+	// 비용 차감 없이 다음 한 단계의 실제 정수 생산율을 비교한다.
+	float PreviewUpgradeBricksPerSecond(EFactoryUpgradeType UpgradeType) const;
 
 	// 방금 해금됐는지 1회만 알려준다(소비형). 패널이 다음 오픈에서 해금 연출을 태울 때 사용
 	bool ConsumeAutoUnlockCelebration();
@@ -399,13 +430,6 @@ private:
 
 	void StartSteamSound(const FVector& Location);
 	void StopSteamSound();
-
-	// 산업 앰비언스 — Steam 과 병렬로 깔리는 배경 루프. 별도 채널이라 DT 행에서 볼륨 독립 조정 가능
-	UPROPERTY()
-	class UAudioComponent* CachedAmbienceAudio = nullptr;
-
-	void StartAmbienceSound(const FVector& Location);
-	void StopAmbienceSound();
 
 // 야간 발광 조명 — 메시의 "Light*" 소켓에 상시 점등 광구 배치 (항공장애등과 동일한 Unlit+Additive 방식, 동적 광원 0)
 private:

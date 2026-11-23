@@ -23,6 +23,7 @@
 #include "CommonTextBlock.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Table/ShopItemTable.h"
+#include "Global/GlobalUtilFunctions.h"
 
 namespace
 {
@@ -32,7 +33,8 @@ namespace
 		FORCEINLINE FLinearColor Mute() { return FLinearColor::FromSRGBColor(FColor(0x50, 0x68, 0x87)); }
 		FORCEINLINE FLinearColor Value() { return FLinearColor::FromSRGBColor(FColor(0x13, 0x83, 0x4D)); }
 		FORCEINLINE FLinearColor Short() { return FLinearColor::FromSRGBColor(FColor(0xC4, 0x33, 0x2F)); }
-		FORCEINLINE FLinearColor Off() { return FLinearColor::FromSRGBColor(FColor(0x7A, 0x8B, 0xA0)); }
+		// 흐린 상태(0장·오르지 않는 확률)도 밝은 판에서 4.3:1 이상 ― 기획 보드 쓰지 않는 분야 잉크와 같은 값
+		FORCEINLINE FLinearColor Off() { return FLinearColor::FromSRGBColor(FColor(0x5A, 0x6B, 0x7D)); }
 	}
 
 	const FLinearColor DrawerResetLabelDim = FLinearColor(0.353f, 0.420f, 0.490f, 1.f);
@@ -86,8 +88,9 @@ namespace
 	const FLinearColor ChanceChipRise = FLinearColor::FromSRGBColor(FColor(0xE2, 0xF3, 0xE9));
 	const FLinearColor ChanceChipNone = FLinearColor::FromSRGBColor(FColor(0xE6, 0xEB, 0xF1));
 
-	// 명함 아이콘 = 288² 정사각 가운데 카드(19,67)-(269,221) — 투명한 위아래를 잘라 카드만 그린다(1px 여유)
-	const FBox2f PotCardArtUV(FVector2f(18.f / 288.f, 66.f / 288.f), FVector2f(270.f / 288.f, 222.f / 288.f));
+	// 명함 아이콘 = 288² 정사각 가운데 카드(알파 17,65 ~ 270,222) — 투명한 위아래를 잘라 카드만 그린다.
+	// 카드 가장자리는 반투명으로 번지고 작게 그리면 밉이 1~2px 더 번지므로 사방 8px 여유를 둔다(딱 맞추면 위아래 테두리가 평평하게 잘린다)
+	const FBox2f PotCardArtUV(FVector2f(9.f / 288.f, 57.f / 288.f), FVector2f(279.f / 288.f, 231.f / 288.f));
 
 	void ApplyCardArtCrop(UImage* Art)
 	{
@@ -102,12 +105,6 @@ namespace
 
 	// 서버 소비 단위 — EmployeeManager::RequestPotentialReroll 은 1회에 명함 1장(maxPerOp 1)
 	constexpr int32 CardsPerReroll = 1;
-
-	FText FormatChancePercent(float Chance)
-	{
-		const bool bWhole = FMath::IsNearlyEqual(Chance, FMath::RoundToFloat(Chance), 0.05f);
-		return FText::FromString(FString::Printf(bWhole ? TEXT("%.0f%%") : TEXT("%.1f%%"), Chance));
-	}
 
 	// 등급 칩 면 = 등급색 22% — TierChipBorder 와 같은 규칙
 	FLinearColor GradeChipFill(ELootBoxRarity Rarity)
@@ -135,6 +132,63 @@ namespace
 	{
 		return 1.f - FMath::Pow(1.f - FMath::Clamp(T, 0.f, 1.f), 3.f);
 	}
+
+	// CSS cubic-bezier(X1,Y1,X2,Y2) 의 y(x) — x(t) 가 단조라 이분법으로 t 를 찾는다
+	float PotFxBezier(float X, float X1, float Y1, float X2, float Y2)
+	{
+		auto Curve = [](float T, float P1, float P2)
+		{
+			const float U = 1.f - T;
+			return 3.f * U * U * T * P1 + 3.f * U * T * T * P2 + T * T * T;
+		};
+		const float Clamped = FMath::Clamp(X, 0.f, 1.f);
+		float Lo = 0.f;
+		float Hi = 1.f;
+		for (int32 Iter = 0; Iter < 20; ++Iter)
+		{
+			const float Mid = .5f * (Lo + Hi);
+			(Curve(Mid, X1, X2) < Clamped ? Lo : Hi) = Mid;
+		}
+		return Curve(.5f * (Lo + Hi), Y1, Y2);
+	}
+
+	// 재설정 B+ 시간표(초) — 승인 시안 docs/05_UI/mockups/OfficeEmployeePanelPolish_2026-10-23 의 sweepPlus
+	constexpr float SweepToTop = .19f;
+	constexpr float SweepFirstLine = .11f;
+	constexpr float SweepNextLine = .12f;
+	constexpr float SweepStampDown = .06f;
+	constexpr float SweepStampUp = .08f;
+	constexpr float SweepPastLast = .12f;
+	constexpr float SweepReturn = .24f;
+	constexpr float SweepFade = .07f;
+	constexpr float SweepGhostDelay[2] = { .045f, .09f };
+	constexpr float SweepGhostOpacity[2] = { .35f, .16f };
+	// 줄 교체는 명함이 닿기 조금 전에 시작한다 — 옛 글자 퇴장 → 새 글자 등장
+	constexpr float SweepSwapLead = .04f;
+	constexpr float SweepOldExit = .08f;
+	constexpr float SweepNewEnter = .2f;
+	constexpr float SweepTextShift = 30.f;
+	constexpr float SweepBand = .24f;
+	constexpr float SweepBandGap = 20.f;
+	constexpr float SweepCountUp = .26f;
+	// 좋은 줄 — 도장 눌림 · 면 번짐 · 테 빛 (명함이 닿은 시각 기준)
+	constexpr float SweepLinePressDelay = .04f;
+	constexpr float SweepLinePress = .15f;
+	constexpr float SweepLinePressDrop = 8.f;
+	constexpr float SweepFaceDelay = .06f;
+	constexpr float SweepFace = .22f;
+	constexpr float SweepFaceAlpha = .22f;
+	constexpr float SweepGlowDelay = .08f;
+	constexpr float SweepGlow = .52f;
+	constexpr float SweepHomePress = .16f;
+	// 명함 위치 = 왼쪽 위 모서리(캔버스 로컬). 시안 명함 96×132 기준 오프셋
+	constexpr float SweepCardHalfHeight = 66.f;
+	constexpr float SweepStampLift = 58.f;
+	constexpr float SweepAboveFirst = 110.f;
+	constexpr float SweepBelowLast = 10.f;
+	constexpr float SweepLineX = .62f;
+	const FVector2D SweepHomeOffset(20.f, 10.f);
+	const FVector2D SweepReturnOffset(10.f, 20.f);
 
 	void PotFxHide(UWidget* Layer)
 	{
@@ -211,14 +265,22 @@ void UPotentialResetWorkspaceWidget::CollectRerollFxLayers()
 		LineShines[i] = Cast<UImage>(Find(FString::Printf(TEXT("PotLineShine%d"), i)));
 		LineSparks[i][0] = Cast<UImage>(Find(FString::Printf(TEXT("PotLineSparkA%d"), i)));
 		LineSparks[i][1] = Cast<UImage>(Find(FString::Printf(TEXT("PotLineSparkB%d"), i)));
+		LineFaces[i] = Cast<UImage>(Find(FString::Printf(TEXT("PotLineFace%d"), i)));
 	}
 
 	// 펀치·눌림은 가운데를 축으로
 	UWidget* Pivoted[] = { PotLine0, PotLine1, PotLine2, TierChipBorder, CardTile0, CardTile1, CardTile2,
-		CardChanceChip0, CardChanceChip1, CardChanceChip2, OddsLabelText, OddsValueText, OddsSubText, OddsGradeRow };
+		CardChanceChip0, CardChanceChip1, CardChanceChip2, OddsLabelText, OddsValueText, OddsSubText, OddsGradeRow,
+		FxFlyCard, FxFlyGhost1, FxFlyGhost2 };
 	for (UWidget* Widget : Pivoted)
 	{
 		if (Widget) Widget->SetRenderTransformPivot(FVector2D(.5f, .5f));
+	}
+	// 숨김은 불투명도 0 으로만 한다 — 보이기 전환이 없어 첫 프레임 배치가 흔들리지 않는다
+	UImage* Flyers[] = { FxFlyCard, FxFlyGhost1, FxFlyGhost2 };
+	for (UImage* Flyer : Flyers)
+	{
+		if (Flyer) Flyer->SetVisibility(ESlateVisibility::HitTestInvisible);
 	}
 }
 
@@ -281,6 +343,11 @@ void UPotentialResetWorkspaceWidget::NativeTick(const FGeometry& MyGeometry, flo
 // FX 를 중간에 끊으면 마지막 틱이 쓴 변형/오파시티가 그대로 굳는다 — 재사용 인스턴스라 다음 오픈까지 따라간다
 void UPotentialResetWorkspaceWidget::ResetRerollFxVisuals()
 {
+	// 장수 복원은 쓴 명함 번호가 지워지기 전에 — 실제 장수로 다시 그린다
+	SetRerollPreCountShown(false);
+	bRerollCardSweep = false;
+	bCardSweepPathPlaced = false;
+	CardSweepKeys.Reset();
 	RerollFxElapsed = -1.f;
 	RerollCardIndex = INDEX_NONE;
 	bRerollUpgraded = false;
@@ -293,11 +360,14 @@ void UPotentialResetWorkspaceWidget::ResetRerollFxVisuals()
 	for (int32 i = 0; i < 3; ++i)
 	{
 		RerollLineSwapped[i] = true;
+		RerollCountUpDone[i] = true;
 		if (Lines[i])
 		{
 			Lines[i]->SetRenderScale(FVector2D(1.f, 1.f));
+			Lines[i]->SetRenderTranslation(FVector2D::ZeroVector);
 			Lines[i]->SetRenderOpacity(1.f);
 		}
+		PotFxHide(LineFaces[i].Get());
 		if (UWidget* Row = LineRows[i].Get())
 		{
 			Row->SetRenderTranslation(FVector2D::ZeroVector);
@@ -315,6 +385,9 @@ void UPotentialResetWorkspaceWidget::ResetRerollFxVisuals()
 		if (Widget) Widget->SetRenderScale(FVector2D(1.f, 1.f));
 	}
 	PotFxHide(RerollCostFloat);
+	PotFxHide(FxFlyCard);
+	PotFxHide(FxFlyGhost1);
+	PotFxHide(FxFlyGhost2);
 }
 
 void UPotentialResetWorkspaceWidget::StartRerollFx(bool bUpgraded, ELootBoxRarity PreRarity, ELootBoxRarity NewRarity, EItemType UsedCard)
@@ -347,6 +420,31 @@ void UPotentialResetWorkspaceWidget::StartRerollFx(bool bUpgraded, ELootBoxRarit
 	}
 
 	if (RerollCostFloat) RerollCostFloat->SetText(FText::FromString(FString::Printf(TEXT("-%d"), CardsPerReroll)));
+
+	bRerollCardSweep = bCardSweepRerollFx && !USettingsManagerSubsystem::IsReduceMotion(this)
+		&& RerollLineCount > 0 && RerollCardIndex != INDEX_NONE && FxFlyCard && RerollFxCanvas;
+	if (bRerollCardSweep)
+	{
+		// 서버 응답 뒤라 장수는 이미 줄었다 — 명함이 돌아올 때까지 쓰기 전 장수를 보인다
+		RerollPreCount = (ItemManager ? ItemManager->GetItemCount(UsedCard) : 0) + CardsPerReroll;
+		SetRerollPreCountShown(true);
+		UImage* Arts[3] = { CardArt0, CardArt1, CardArt2 };
+		// 그림 자원·자르기 영역만 옮긴다 — 둥근 모서리·흰 테는 WBP 브러시 설정 그대로
+		if (const UImage* SourceArt = Arts[RerollCardIndex])
+		{
+			UImage* Flyers[] = { FxFlyCard, FxFlyGhost1, FxFlyGhost2 };
+			for (UImage* Flyer : Flyers)
+			{
+				if (!Flyer) continue;
+				FSlateBrush FlyBrush = Flyer->GetBrush();
+				FlyBrush.SetResourceObject(SourceArt->GetBrush().GetResourceObject());
+				const FBox2f SourceUV = SourceArt->GetBrush().GetUVRegion();
+				FlyBrush.SetUVRegion(SourceUV);
+				Flyer->SetBrush(FlyBrush);
+			}
+		}
+		BuildCardSweepPath();
+	}
 
 	// 등급이 오르면 화면 전체 연출이 먼저 뜨고, 그것이 걷히는 순간 줄이 다시 뽑힌다. 등급별 소리는 연출이 낸다
 	RerollReleaseTime = 0.f;
@@ -406,6 +504,17 @@ float UPotentialResetWorkspaceWidget::GetRerollFxEnd() const
 	const bool bReduce = USettingsManagerSubsystem::IsReduceMotion(this);
 	const float LineStart = bRerollUpgraded ? RerollReleaseTime : 0.f;
 	if (LineStart >= TNumericLimits<float>::Max()) return TNumericLimits<float>::Max();
+	if (bRerollCardSweep && CardSweepKeys.Num() > 0)
+	{
+		float SweepEnd = CardSweepKeys.Last().Time + SweepGhostDelay[1];
+		for (int32 i = 0; i < RerollLineCount; ++i)
+		{
+			SweepEnd = FMath::Max(SweepEnd, CardSweepHit[i] - SweepSwapLead + SweepOldExit + FMath::Max(SweepNewEnter, SweepCountUp));
+			SweepEnd = FMath::Max(SweepEnd, CardSweepHit[i] + SweepGlowDelay + SweepGlow);
+		}
+		SweepEnd = FMath::Max(SweepEnd, CardSweepArrive + FMath::Max(PotFxCostFloatTime, SweepHomePress));
+		return FMath::Max(PotFxCardPress, LineStart + SweepEnd) + .02f;
+	}
 	const float LineSpan = bReduce ? PotFxReduceSwap : FMath::Max(PotFxLineExit + PotFxLineEnter, PotFxLineExit + PotFxShineTime);
 	const bool bGlow = RerollTopLineMask != 0 || bRerollUpgraded;
 	float End = FMath::Max(PotFxCardPress, PotFxCostFloatTime);
@@ -429,6 +538,11 @@ bool UPotentialResetWorkspaceWidget::GetFxLocalPoint(const UWidget* Widget, cons
 
 void UPotentialResetWorkspaceWidget::ApplyRerollFx(float Time)
 {
+	if (bRerollCardSweep)
+	{
+		ApplyCardSweepFx(Time);
+		return;
+	}
 	const bool bReduce = USettingsManagerSubsystem::IsReduceMotion(this);
 
 	// 쓴 명함 판 눌림 — 원래 크기 이하
@@ -545,6 +659,297 @@ void UPotentialResetWorkspaceWidget::ApplyRerollLines(float Time, float LineStar
 	}
 }
 
+void UPotentialResetWorkspaceWidget::BuildCardSweepPath()
+{
+	CardSweepKeys.Reset();
+	UBorder* Lines[3] = { PotLine0, PotLine1, PotLine2 };
+	UBorder* Tiles[3] = { CardTile0, CardTile1, CardTile2 };
+	const int32 LineCount = FMath::Clamp(RerollLineCount, 0, 3);
+
+	// 위치를 못 재면(첫 배치 전) 시각만 세우고 다음 틱에 다시 잰다
+	FVector2D TileTopLeft = FVector2D::ZeroVector;
+	FVector2D LineTop[3] = { FVector2D::ZeroVector, FVector2D::ZeroVector, FVector2D::ZeroVector };
+	FVector2D LineBottom[3] = { FVector2D::ZeroVector, FVector2D::ZeroVector, FVector2D::ZeroVector };
+	bool bPlaced = LineCount > 0 && RerollCardIndex != INDEX_NONE
+		&& GetFxLocalPoint(Tiles[RerollCardIndex], FVector2D::ZeroVector, TileTopLeft);
+	for (int32 i = 0; i < LineCount; ++i)
+	{
+		bPlaced = bPlaced && GetFxLocalPoint(Lines[i], FVector2D::ZeroVector, LineTop[i])
+			&& GetFxLocalPoint(Lines[i], FVector2D(1.f, 1.f), LineBottom[i]);
+	}
+
+	const FVector2D Home = TileTopLeft + SweepHomeOffset;
+	const double CenterX = LineTop[0].X + (LineBottom[0].X - LineTop[0].X) * SweepLineX;
+	float KeyTime = 0.f;
+	auto Push = [this, &KeyTime](float Delta, const FVector2D& Position, float Angle, float Scale, float Opacity)
+	{
+		KeyTime += Delta;
+		FCardSweepKey& Key = CardSweepKeys.AddDefaulted_GetRef();
+		Key.Time = KeyTime;
+		Key.Position = Position;
+		Key.Angle = Angle;
+		Key.Scale = Scale;
+		Key.Opacity = Opacity;
+	};
+
+	Push(0.f, Home, -10.f, 1.f, 1.f);
+	Push(SweepToTop, FVector2D(CenterX, LineTop[0].Y - SweepAboveFirst), -6.f, 1.f, 1.f);
+	for (int32 i = 0; i < LineCount; ++i)
+	{
+		const double MidY = (LineTop[i].Y + LineBottom[i].Y) * .5;
+		// 손으로 긋듯 줄마다 기울기가 엇갈린다
+		Push(i == 0 ? SweepFirstLine : SweepNextLine, FVector2D(CenterX, MidY - SweepCardHalfHeight), (i % 2) ? 5.f : -3.f, 1.f, 1.f);
+		CardSweepHit[i] = KeyTime;
+		if (((RerollTopLineMask >> i) & 1) != 0)
+		{
+			// 좋은 줄 = 도장 — 0.9배로 눌렀다 돌아온다(이후 시간이 그만큼 밀린다)
+			Push(SweepStampDown, FVector2D(CenterX, MidY - SweepStampLift), 0.f, .9f, 1.f);
+			Push(SweepStampUp, FVector2D(CenterX, MidY - SweepCardHalfHeight), 0.f, 1.f, 1.f);
+		}
+	}
+	const int32 LastLine = FMath::Max(0, LineCount - 1);
+	Push(SweepPastLast, FVector2D(CenterX, LineBottom[LastLine].Y + SweepBelowLast), 6.f, 1.f, 1.f);
+	Push(SweepReturn, Home + SweepReturnOffset, -8.f, .6f, 1.f);
+	CardSweepArrive = KeyTime;
+	Push(SweepFade, Home + SweepReturnOffset, -8.f, .6f, 0.f);
+	bCardSweepPathPlaced = bPlaced;
+}
+
+void UPotentialResetWorkspaceWidget::ApplyCardSweepFlyer(UImage* Flyer, float SweepTime, float OpacityScale) const
+{
+	if (!Flyer) return;
+	if (!bCardSweepPathPlaced || CardSweepKeys.Num() < 2 || SweepTime < 0.f || SweepTime >= CardSweepKeys.Last().Time)
+	{
+		PotFxHide(Flyer);
+		return;
+	}
+	int32 KeyIndex = 0;
+	while (KeyIndex + 2 < CardSweepKeys.Num() && CardSweepKeys[KeyIndex + 1].Time <= SweepTime) ++KeyIndex;
+	const FCardSweepKey& From = CardSweepKeys[KeyIndex];
+	const FCardSweepKey& To = CardSweepKeys[KeyIndex + 1];
+	const float Alpha = To.Time > From.Time ? FMath::Clamp((SweepTime - From.Time) / (To.Time - From.Time), 0.f, 1.f) : 1.f;
+	const float Scale = FMath::Lerp(From.Scale, To.Scale, Alpha);
+	Flyer->SetRenderTransform(FWidgetTransform(From.Position + (To.Position - From.Position) * Alpha,
+		FVector2D(Scale, Scale), FVector2D::ZeroVector, FMath::Lerp(From.Angle, To.Angle, Alpha)));
+	Flyer->SetRenderOpacity(FMath::Lerp(From.Opacity, To.Opacity, Alpha) * OpacityScale);
+}
+
+void UPotentialResetWorkspaceWidget::SetRerollPreCountShown(bool bShown)
+{
+	if (bRerollPreCountShown == bShown || (bShown && RerollCardIndex == INDEX_NONE)) return;
+	bRerollPreCountShown = bShown;
+	RefreshCards(GetEmployee());
+}
+
+void UPotentialResetWorkspaceWidget::ApplyCardSweepFx(float Time)
+{
+	// 등급이 오르면 화면 전체 연출이 걷힌 뒤(OnRelease)에 명함이 출발한다 — 그 전엔 명함 시계가 음수
+	const float LineStart = bRerollUpgraded ? RerollReleaseTime : 0.f;
+	const float SweepTime = LineStart >= TNumericLimits<float>::Max() ? -1.f : Time - LineStart;
+	if (!bCardSweepPathPlaced && SweepTime >= 0.f) BuildCardSweepPath();
+
+	// 쓴 명함 판 — 누를 때 0.94, 명함이 돌아와 닿을 때 0.96 (원래 크기 이하)
+	UBorder* Tiles[3] = { CardTile0, CardTile1, CardTile2 };
+	if (RerollCardIndex != INDEX_NONE && Tiles[RerollCardIndex])
+	{
+		float Scale = 1.f - .06f * FMath::Sin(PI * FMath::Clamp(Time / PotFxCardPress, 0.f, 1.f));
+		const float HomeK = SweepTime >= 0.f ? (SweepTime - CardSweepArrive) / SweepHomePress : -1.f;
+		if (HomeK >= 0.f && HomeK < 1.f) Scale = FMath::Min(Scale, 1.f - .04f * (1.f - FMath::Abs(2.f * HomeK - 1.f)));
+		Tiles[RerollCardIndex]->SetRenderScale(FVector2D(Scale, Scale));
+	}
+
+	SetRerollPreCountShown(SweepTime < CardSweepArrive);
+
+	// 소비량 -1 — 명함이 돌아와 닿는 순간 「장」 바로 오른쪽 제자리에 떴다가 사라진다
+	if (RerollCostFloat)
+	{
+		UCommonTextBlock* Units[3] = { CardCountUnit0, CardCountUnit1, CardCountUnit2 };
+		FVector2D Anchor;
+		const float T = SweepTime >= 0.f ? (SweepTime - CardSweepArrive) / PotFxCostFloatTime : -1.f;
+		if (RerollCardIndex != INDEX_NONE && T >= 0.f && T < 1.f && GetFxLocalPoint(Units[RerollCardIndex], FVector2D(1.f, .5f), Anchor))
+		{
+			const float HalfWidth = static_cast<float>(RerollCostFloat->GetDesiredSize().X) * .5f;
+			RerollCostFloat->SetRenderTranslation(Anchor + FVector2D(HalfWidth + 2.f, 4.f));
+			RerollCostFloat->SetRenderOpacity(T < .45f ? 1.f : 1.f - (T - .45f) / .55f);
+		}
+		else
+		{
+			RerollCostFloat->SetRenderOpacity(0.f);
+		}
+	}
+
+	ApplyCardSweepFlyer(FxFlyCard, SweepTime, 1.f);
+	ApplyCardSweepFlyer(FxFlyGhost1, SweepTime - SweepGhostDelay[0], SweepGhostOpacity[0]);
+	ApplyCardSweepFlyer(FxFlyGhost2, SweepTime - SweepGhostDelay[1], SweepGhostOpacity[1]);
+	ApplyCardSweepLines(SweepTime);
+}
+
+void UPotentialResetWorkspaceWidget::ApplyCardSweepLines(float SweepTime)
+{
+	const FEmployeeInstance* Employee = GetEmployee();
+	UBorder* Lines[3] = { PotLine0, PotLine1, PotLine2 };
+	UCommonTextBlock* Values[3] = { PotLineValue0, PotLineValue1, PotLineValue2 };
+
+	for (int32 i = 0; i < FMath::Min(RerollLineCount, 3); ++i)
+	{
+		UBorder* Line = Lines[i];
+		UWidget* Row = LineRows[i].Get();
+		UImage* GlowLayer = LineGlows[i].Get();
+		PotFxHide(LineSparks[i][0].Get());
+		PotFxHide(LineSparks[i][1].Get());
+
+		// 교체 시계(명함이 닿기 SweepSwapLead 전에 시작)와 명함이 닿은 뒤의 시계
+		const float Local = SweepTime - (CardSweepHit[i] - SweepSwapLead);
+		const float HitLocal = SweepTime - CardSweepHit[i];
+		if (SweepTime < 0.f || Local < 0.f)
+		{
+			if (Row)
+			{
+				Row->SetRenderTranslation(FVector2D::ZeroVector);
+				Row->SetRenderOpacity(1.f);
+			}
+			if (Line) Line->SetRenderTranslation(FVector2D::ZeroVector);
+			PotFxHide(LineShines[i].Get());
+			PotFxHide(LineFaces[i].Get());
+			if (GlowLayer) GlowLayer->SetRenderOpacity(0.f);
+			continue;
+		}
+
+		const bool bSwapNow = Local >= SweepOldExit;
+		if (bSwapNow && !RerollLineSwapped[i])
+		{
+			RerollLineSwapped[i] = true;
+			RerollCountUpDone[i] = false;
+			ApplyLineView(i, MakeLineView(i, Employee));
+		}
+
+		// 옛 글자는 오른쪽으로 빠지고, 새 글자는 왼쪽에서 들어온다
+		float ShiftX = 0.f;
+		float RowAlpha = 1.f;
+		if (!bSwapNow)
+		{
+			const float K = Local / SweepOldExit;
+			ShiftX = SweepTextShift * K;
+			RowAlpha = 1.f - K;
+		}
+		else
+		{
+			const float E = PotFxBezier((Local - SweepOldExit) / SweepNewEnter, .22f, 1.f, .36f, 1.f);
+			ShiftX = -SweepTextShift * (1.f - E);
+			RowAlpha = E;
+		}
+		if (Row)
+		{
+			Row->SetRenderTranslation(FVector2D(ShiftX, 0.f));
+			Row->SetRenderOpacity(RowAlpha);
+		}
+
+		// 새 값이 0 에서 최종값까지 굴러 오른다 — 서식은 줄 값 서식 함수 그대로
+		if (bSwapNow && !RerollCountUpDone[i] && Values[i] && Employee && Employee->PotentialAbility.Options.IsValidIndex(i))
+		{
+			const float K = (Local - SweepOldExit) / SweepCountUp;
+			FPotentialOptionLine Rolled = Employee->PotentialAbility.Options[i];
+			if (K < 1.f)
+			{
+				Rolled.Value *= PotFxEaseOut(K);
+			}
+			else
+			{
+				RerollCountUpDone[i] = true;
+			}
+			Values[i]->SetText(UEmployeePotentialHelper::GetPotentialOptionValueText(Rolled));
+		}
+
+		const FLinearColor Grade = RerollLineGrade[i];
+		const FLinearColor Ink = RerollLineInk[i];
+		// 빛 띠 — 등급색을 흰색에 30% 섞은 띠가 줄을 한 번 쓴다
+		if (UImage* Shine = LineShines[i].Get())
+		{
+			const float K = Local / SweepBand;
+			const float LineWidth = Line ? static_cast<float>(Line->GetCachedGeometry().GetLocalSize().X) : 0.f;
+			if (K < 1.f && LineWidth > 1.f)
+			{
+				const float ShineWidth = FMath::Max(1.f, static_cast<float>(Shine->GetCachedGeometry().GetLocalSize().X));
+				Shine->SetRenderTransform(FWidgetTransform(FVector2D(FMath::Lerp(-ShineWidth - SweepBandGap, LineWidth,
+					PotFxBezier(K, 0.f, 0.f, .58f, 1.f)), 0.f), FVector2D(1.f, 1.f), FVector2D::ZeroVector, 0.f));
+				Shine->SetColorAndOpacity(FMath::Lerp(Ink, FLinearColor::White, .7f));
+				Shine->SetRenderOpacity(1.f);
+			}
+			else
+			{
+				PotFxHide(Shine);
+			}
+		}
+
+		const bool bTop = ((RerollTopLineMask >> i) & 1) != 0;
+		// 좋은 줄 — 명함 도장에 맞춰 줄이 아래로 「탁」 눌렸다 돌아온다
+		if (Line)
+		{
+			float Drop = 0.f;
+			const float PressK = (HitLocal - SweepLinePressDelay) / SweepLinePress;
+			if (bTop && PressK >= 0.f && PressK < 1.f)
+			{
+				const float P = PotFxBezier(PressK, 0.f, 0.f, .58f, 1.f);
+				Drop = SweepLinePressDrop * (P < .4f ? P / .4f : 1.f - (P - .4f) / .6f);
+			}
+			Line->SetRenderTranslation(FVector2D(0.f, Drop));
+		}
+		if (UImage* Face = LineFaces[i].Get())
+		{
+			const float FaceK = (HitLocal - SweepFaceDelay) / SweepFace;
+			if (bTop && FaceK >= 0.f && FaceK < 1.f)
+			{
+				Face->SetColorAndOpacity(FLinearColor(Ink.R, Ink.G, Ink.B, 1.f));
+				Face->SetRenderOpacity(SweepFaceAlpha * (1.f - FaceK));
+			}
+			else
+			{
+				PotFxHide(Face);
+			}
+		}
+
+		// 테 빛 — 좋은 줄은 진하게, 등급이 오른 리롤은 열린 줄 모두 약하게 한 번
+		const float Peak = bTop ? 1.f : bRerollUpgraded ? .55f : 0.f;
+		const float GlowK = (HitLocal - SweepGlowDelay) / SweepGlow;
+		const float Glow = Peak > 0.f && GlowK >= 0.f && GlowK < 1.f
+			? Peak * (GlowK < .15f ? GlowK / .15f : 1.f - (GlowK - .15f) / .85f) : 0.f;
+		if (GlowLayer)
+		{
+			GlowLayer->SetColorAndOpacity(FLinearColor(Ink.R, Ink.G, Ink.B, 1.f));
+			GlowLayer->SetRenderOpacity(Glow * .85f);
+		}
+		if (RerollLineSwapped[i]) ApplyPlateStyle(i, Grade, true, .45f + .55f * Glow);
+	}
+}
+
+void UPotentialResetWorkspaceWidget::ApplyOddsChipStyle(UBorder* Chip, UCommonTextBlock* Label, ELootBoxRarity Rarity, bool bTarget)
+{
+	if (Chip)
+	{
+		if (bSingleLineOddsRow)
+		{
+			// 지금 등급은 판 위 글자로만, 다음 등급만 채운 배지 ― 「10 ▶▶ 11」처럼 다음 단계를 색으로 강조한다.
+			// 면과 테를 같은 색으로 칠해 모서리·두께는 WBP 브러시 그대로 쓴다
+			const FLinearColor Fill = bTarget ? EmployeeRarityDisplay::BadgeFill(Rarity) : FLinearColor::Transparent;
+			FSlateBrush ChipBrush = Chip->Background;
+			ChipBrush.TintColor = FSlateColor(Fill);
+			ChipBrush.OutlineSettings.Color = FSlateColor(Fill);
+			Chip->SetBrush(ChipBrush);
+		}
+		else
+		{
+			Chip->SetBrushColor(GradeChipFill(Rarity));
+		}
+	}
+	if (Label)
+	{
+		Label->SetText(FText::FromString(FLootBoxRarityUtility::GetKoreanName(Rarity)));
+		const FLinearColor Ink = !bSingleLineOddsRow ? PotInk::Body()
+			: bTarget ? FLinearColor::White : EmployeeRarityDisplay::InkOnLight(Rarity);
+		Label->SetColorAndOpacity(FSlateColor(Ink));
+	}
+}
+
 void UPotentialResetWorkspaceWidget::Configure(int32 InEmployeeID)
 {
 	if (EmployeeID != InEmployeeID || !bPresentationActive)
@@ -650,8 +1055,12 @@ void UPotentialResetWorkspaceWidget::UpdatePlateMaterialSizes()
 		{ CardTileBG1, TilePlateSelected[1] ? PotSelectedTilePlate : PotTilePlate },
 		{ CardTileBG2, TilePlateSelected[2] ? PotSelectedTilePlate : PotTilePlate },
 		{ OddsWellBG, PotWellPlate } };
+	constexpr int32 ParamCount = 6;
+	const FName* const Params[ParamCount] = { &PotPlateRadius, &PotPlateEdge, &PotPlateLip, &PotPlateMargin, &PotPlateDrop, &PotPlateDropSoft };
+	int32 PlateIndex = 0;
 	for (const FPlate& Plate : Plates)
 	{
+		FPlateSizeStamp& Stamp = PlateSizeStamps[PlateIndex++];
 		if (!Plate.Image) continue;
 		const FVector2D LocalSize = Plate.Image->GetCachedGeometry().GetLocalSize();
 		// 재질 좌표 1 = 이미지 짧은 변의 절반
@@ -659,18 +1068,26 @@ void UPotentialResetWorkspaceWidget::UpdatePlateMaterialSizes()
 		if (Half < 1.f) continue;
 		UMaterialInstanceDynamic* PlateMaterial = Plate.Image->GetDynamicMaterial();
 		if (!PlateMaterial) continue;
-		auto Put = [PlateMaterial](const FName& Param, float Value)
+		const float Values[ParamCount] = {
+			Plate.Spec.RadiusPx / Half,
+			Plate.Spec.EdgePx / Half,
+			// 립 띠 두께 = LipHeight × 2 (재질 좌표)
+			Plate.Spec.InnerLipPx / (Half * 2.f),
+			Plate.Spec.MarginPx / Half,
+			Plate.Spec.DropPx / Half,
+			// 아래 립 가장자리는 1px 로 딱 떨어지게
+			Plate.Spec.DropPx > 0.f ? 1.f / Half : 0.f };
+		// 재질이 새로 만들어졌으면(브러시 교체) 저작 기본값으로 돌아가 있으므로 전부 다시 넣는다
+		const bool bSameMaterial = Stamp.Material.Get() == PlateMaterial;
+		for (int32 ParamIndex = 0; ParamIndex < ParamCount; ++ParamIndex)
 		{
-			if (!FMath::IsNearlyEqual(PlateMaterial->K2_GetScalarParameterValue(Param), Value, 1e-4f)) PlateMaterial->SetScalarParameterValue(Param, Value);
-		};
-		Put(PotPlateRadius, Plate.Spec.RadiusPx / Half);
-		Put(PotPlateEdge, Plate.Spec.EdgePx / Half);
-		// 립 띠 두께 = LipHeight × 2 (재질 좌표)
-		Put(PotPlateLip, Plate.Spec.InnerLipPx / (Half * 2.f));
-		Put(PotPlateMargin, Plate.Spec.MarginPx / Half);
-		Put(PotPlateDrop, Plate.Spec.DropPx / Half);
-		// 아래 립 가장자리는 1px 로 딱 떨어지게
-		Put(PotPlateDropSoft, Plate.Spec.DropPx > 0.f ? 1.f / Half : 0.f);
+			if (!bSameMaterial || !FMath::IsNearlyEqual(Stamp.Values[ParamIndex], Values[ParamIndex], 1e-4f))
+			{
+				PlateMaterial->SetScalarParameterValue(*Params[ParamIndex], Values[ParamIndex]);
+				Stamp.Values[ParamIndex] = Values[ParamIndex];
+			}
+		}
+		Stamp.Material = PlateMaterial;
 	}
 }
 
@@ -774,7 +1191,9 @@ void UPotentialResetWorkspaceWidget::RefreshCards(const FEmployeeInstance* Emplo
 	for (int32 i = 0; i < 3; ++i)
 	{
 		const EItemType CardType = CardTypes[i];
-		const int32 Count = ItemManager ? ItemManager->GetItemCount(CardType) : 0;
+		// B+ 연출 중 쓴 명함은 명함이 돌아올 때까지 쓰기 전 장수를 보인다
+		const int32 Count = bRerollPreCountShown && i == RerollCardIndex ? RerollPreCount
+			: ItemManager ? ItemManager->GetItemCount(CardType) : 0;
 		const bool bSelected = CardType == SelectedCard;
 		FShopItemTable CardDefinition;
 		const bool bHasDefinition = TableMgr && TableMgr->GetShopItemByItemType(CardType, CardDefinition);
@@ -819,7 +1238,7 @@ void UPotentialResetWorkspaceWidget::RefreshCards(const FEmployeeInstance* Emplo
 		if (ChanceArrows[i]) ChanceArrows[i]->SetColorAndOpacity(FSlateColor(ChanceInk));
 		if (ChanceTexts[i])
 		{
-			ChanceTexts[i]->SetText(FormatChancePercent(Chance));
+			ChanceTexts[i]->SetText(UGlobalUtilFunctions::FormatProbabilityPercent(Chance));
 			ChanceTexts[i]->SetColorAndOpacity(FSlateColor(ChanceInk));
 		}
 		if (Checks[i])
@@ -843,7 +1262,7 @@ void UPotentialResetWorkspaceWidget::RefreshOddsAndAction(const FEmployeeInstanc
 	{
 		OddsLabelText->SetText(!Employee ? FText::GetEmpty() : bHighestRarity ? FText::FromString(TEXT("최고 등급 달성"))
 			: bCanRise ? RiseLabelText : FText::FromString(TEXT("상위 명함으로 등급 상승")));
-		FLinearColor LabelInk = bHighestRarity
+		FLinearColor LabelInk = bSingleLineOddsRow ? OddsLabelInk : bHighestRarity
 			? FLootBoxRarityUtility::GetRarityInkOnLight(ELootBoxRarity::Legendary) * 0.18f : PotInk::Mute();
 		LabelInk.A = 1.f;
 		OddsLabelText->SetColorAndOpacity(FSlateColor(LabelInk));
@@ -856,23 +1275,13 @@ void UPotentialResetWorkspaceWidget::RefreshOddsAndAction(const FEmployeeInstanc
 	{
 		// 상승 가능 = 현재 < 명함 상한 ≤ 레전드 이므로 다음 등급이 항상 존재한다
 		const ELootBoxRarity NextRarity = static_cast<ELootBoxRarity>(static_cast<uint8>(CurrentRarity) + 1);
-		if (OddsFromChip) OddsFromChip->SetBrushColor(GradeChipFill(CurrentRarity));
-		if (OddsToChip) OddsToChip->SetBrushColor(GradeChipFill(NextRarity));
-		if (OddsFromText)
-		{
-			OddsFromText->SetText(FText::FromString(FLootBoxRarityUtility::GetKoreanName(CurrentRarity)));
-			OddsFromText->SetColorAndOpacity(FSlateColor(PotInk::Body()));
-		}
-		if (OddsToText)
-		{
-			OddsToText->SetText(FText::FromString(FLootBoxRarityUtility::GetKoreanName(NextRarity)));
-			OddsToText->SetColorAndOpacity(FSlateColor(PotInk::Body()));
-		}
+		ApplyOddsChipStyle(OddsFromChip, OddsFromText, CurrentRarity, false);
+		ApplyOddsChipStyle(OddsToChip, OddsToText, NextRarity, true);
 	}
 	if (OddsValueText)
 	{
-		OddsValueText->SetText(bCanRise ? FormatChancePercent(Chance) : FText::GetEmpty());
-		OddsValueText->SetColorAndOpacity(FSlateColor(PotInk::Value()));
+		OddsValueText->SetText(bCanRise ? UGlobalUtilFunctions::FormatProbabilityPercent(Chance) : FText::GetEmpty());
+		OddsValueText->SetColorAndOpacity(FSlateColor(bSingleLineOddsRow ? OddsValueInk : PotInk::Value()));
 		OddsValueText->SetVisibility(bCanRise ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
 	}
 	if (OddsSubText)
@@ -1017,7 +1426,12 @@ void UPotentialResetWorkspaceWidget::DebugSeekRerollFx(bool bTierUp, float Time,
 	const ELootBoxRarity Current = Employee->PotentialAbility.CurrentRarity;
 	const ELootBoxRarity Previous = Current == ELootBoxRarity::Common ? Current : static_cast<ELootBoxRarity>(static_cast<uint8>(Current) - 1);
 	StartRerollFx(bTierUp, Previous, Current, SelectedCard);
-	if (ForcedTopLineMask >= 0) RerollTopLineMask = static_cast<uint8>(ForcedTopLineMask & 7);
+	if (ForcedTopLineMask >= 0)
+	{
+		RerollTopLineMask = static_cast<uint8>(ForcedTopLineMask & 7);
+		// B+ 시각표는 좋은 줄 도장만큼 밀린다 — 강제한 줄로 다시 세운다
+		if (bRerollCardSweep) BuildCardSweepPath();
+	}
 	bRerollFxFrozen = true;
 	ApplyRerollFx(FMath::Max(0.f, Time));
 }
@@ -1041,8 +1455,12 @@ bool UPotentialResetWorkspaceWidget::DebugIsRerollFxAtRest(FString& OutDetail) c
 		CardChanceChip0, CardChanceChip1, CardChanceChip2, OddsLabelText, OddsValueText, OddsSubText, OddsGradeRow };
 	for (const UWidget* Layer : Visible) Expect(Layer, false);
 	Expect(RerollCostFloat, true);
+	Expect(FxFlyCard, true);
+	Expect(FxFlyGhost1, true);
+	Expect(FxFlyGhost2, true);
 	for (int32 i = 0; i < 3; ++i)
 	{
+		Expect(LineFaces[i].Get(), true);
 		Expect(LineRows[i].Get(), false);
 		Expect(LineGlows[i].Get(), true);
 		Expect(LineShines[i].Get(), true);

@@ -201,6 +201,10 @@ private:
 	// 마지막으로 표시된 값 (값 변경 감지용)
 	float LastDisplayedValue = 0.f;
 
+	// 런타임에 이름/값 텍스트를 받았는가 — 재구성 때 DefaultStatName/DefaultStatValue 로 덮지 않게 한다
+	bool bHasRuntimeStatName = false;
+	bool bHasRuntimeStatValue = false;
+
 	// 애니메이션 진행 중 텍스트 및 스케일 업데이트
 	void UpdateAnimatedDisplay(float CurrentDisplayValue);
 

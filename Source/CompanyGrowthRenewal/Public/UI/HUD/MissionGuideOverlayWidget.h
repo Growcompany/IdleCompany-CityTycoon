@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "Blueprint/UserWidget.h"
 #include "UI/HUD/GuideHoleTransition.h"
+#include "UI/HUD/GuideTooltipPlacement.h"
 #include "MissionGuideOverlayWidget.generated.h"
 
 class UMissionManagerSubsystem;
@@ -14,101 +15,11 @@ class UGuideTooltipWidget;
 class UGestureHintWidget;
 enum class EGestureHintKind : uint8;
 
-/** 설명 페이즈 한 틱의 처분. */
-enum class EGuideExplainAction : uint8
-{
-	Idle,      // 설명 페이즈가 아님
-	Show,      // 타겟이 모였다 — 딤 + 구멍 + 툴팁
-	Wait,      // 아직 안 모였다 — 다음 틱에 다시 묻는다
-	Timeout,   // 끝내 안 모였다 — 자동 통과
-};
-
-/**
- * ⚠ Wait 가 무한히 계속되면 미션이 갇힌다 — 플레이어가 자리를 비운 사이 운영이 끝나면 진행 Bar 가
- * 사라져 타겟이 영영 안 모이고, 설명 페이즈를 넘길 입력이 존재하지 않는다(세이브 삭제 외 탈출로 없음).
- * 그래서 미해결 누적이 한계를 넘으면 Timeout 으로 자동 통과시킨다.
- *
- * ⚠ TimeoutSeconds 는 카메라 대기까지 포함한 절대값이다 — 글라이드가 끝내 안 끝나도 탈출한다.
- */
-inline EGuideExplainAction ResolveGuideExplainAction(
-	bool bPhaseActive, bool bTargetsResolved, bool bCameraSettled,
-	float UnresolvedSeconds, float TimeoutSeconds)
-{
-	if (!bPhaseActive)
-	{
-		return EGuideExplainAction::Idle;
-	}
-	if (bTargetsResolved && bCameraSettled)
-	{
-		return EGuideExplainAction::Show;
-	}
-	return (UnresolvedSeconds >= TimeoutSeconds) ? EGuideExplainAction::Timeout : EGuideExplainAction::Wait;
-}
-
-/** 다음 설명 스텝. 마지막이면 INDEX_NONE ― 호출자는 그때 다음 페이즈로 넘긴다. */
-inline int32 ResolveNextExplainStep(int32 CurrentStep, int32 StepCount)
-{
-	const int32 Next = CurrentStep + 1;
-	return (Next < StepCount) ? Next : INDEX_NONE;
-}
-
-enum class EGuideExplainAdvanceAction : uint8
-{
-	WaitForNextTarget,
-	CommitNextStep,
-	FinishExplainPhase,
-};
-
-/** 다음 설명 타겟이 준비된 프레임에만 스텝을 바꿔 빈 딤 프레임을 만들지 않는다. */
-inline EGuideExplainAdvanceAction ResolveGuideExplainAdvanceAction(
-	int32 CurrentStep,
-	int32 StepCount,
-	bool bNextTargetReady)
-{
-	if (ResolveNextExplainStep(CurrentStep, StepCount) == INDEX_NONE)
-	{
-		return EGuideExplainAdvanceAction::FinishExplainPhase;
-	}
-	return bNextTargetReady
-		? EGuideExplainAdvanceAction::CommitNextStep
-		: EGuideExplainAdvanceAction::WaitForNextTarget;
-}
-
-/** 실제 설명 표시 시간만 누적한다. 스텝 전환과 숨김은 읽기 시간을 새로 시작한다. */
-struct FGuideExplainReadGate
-{
-	int32 Step = INDEX_NONE;
-	float VisibleSeconds = 0.f;
-
-	void Update(int32 CurrentStep, bool bVisibleAndSettled, float DeltaSeconds)
-	{
-		if (Step != CurrentStep)
-		{
-			Step = CurrentStep;
-			VisibleSeconds = 0.f;
-			return;
-		}
-		VisibleSeconds = bVisibleAndSettled
-			? VisibleSeconds + FMath::Max(0.f, DeltaSeconds) : 0.f;
-	}
-
-	bool CanAdvance(int32 CurrentStep, float MinimumSeconds) const
-	{
-		return CurrentStep != INDEX_NONE && Step == CurrentStep && VisibleSeconds >= MinimumSeconds;
-	}
-
-	void Reset()
-	{
-		Step = INDEX_NONE;
-		VisibleSeconds = 0.f;
-	}
-};
-
 /**
  * 미션 가이드 오버레이 — 현 페이즈의 하이라이트 타겟 위젯을 소프트 유도.
  * 타겟 바깥에 밝은 라운드 외곽선과 퍼지는 파동을 그려 버튼 내용이 가려지지 않게 한다.
  * 설명은 대상 옆 말풍선에 한 문장으로 표시한다.
- * 또한 매니저가 월드 액터 스포트라이트 대상을 지정하면(GetCurrentSpotlightActor) 화면을 어둡게
+ * 또한 매니저가 월드 액터 스포트라이트 대상을 지정하면(GetCurrentSpotlightActor) 걸음 진입 후 2초 동안 화면을 어둡게
  * 딤 처리하고 그 액터 위만 부드러운 라운드박스로 컷아웃해 밝게 비춘다(M_UI_SpotlightCutout MID).
  * 스포트라이트 활성 동안 컷아웃은 숨쉬듯 브리딩하고, 구멍 위에 바운싱하는 아래 방향 셰브론 2겹을 그린다.
  * 말풍선은 입력을 통과시키고, 입력 게이트와 보상 수령은 별도 차단 레이어가 처리한다.
@@ -126,6 +37,11 @@ public:
 	bool IsGuideTransitionSettled() const { return !bSpotlightMoving; }
 	// 지금 보이는 말풍선(0번)의 절대 좌표 사각형. 숨김·투명·이동 중이면 false
 	bool GetVisibleTooltipRect(FSlateRect& OutAbsoluteRect) const;
+	UWidget* GetExplainTapTargetWidget() const;
+	// 구멍 밖 입력을 지금 실제로 막고 있는가 ― 뒤로가기도 같은 판정을 써야 탭과 어긋나지 않는다
+	bool IsGateBlocking() const { return (CurrentBlockMode == EBlockMode::Gate || CurrentBlockMode == EBlockMode::Explain) && IsVisible(); }
+	// 지금 화면에 깔린 딤 알파(0~1). 딤이 없거나 오버레이가 숨었으면 0
+	float GetCurrentDimAlpha() const;
 
 protected:
 	virtual void NativeConstruct() override;
@@ -140,7 +56,7 @@ private:
 	bool bHasTarget = false;
 	FVector2D TargetCenterLocal = FVector2D::ZeroVector;
 	FVector2D TargetSizeLocal = FVector2D::ZeroVector;
-	// 개발 요구점수 행의 두 번째 링. 딤과 입력 게이트는 기본 타겟만 처리한다.
+	// 예상치 설명과 개발 요구점수의 두 번째 링.
 	bool bHasSecondaryTarget = false;
 	FVector2D SecondaryTargetCenterLocal = FVector2D::ZeroVector;
 	FVector2D SecondaryTargetSizeLocal = FVector2D::ZeroVector;
@@ -153,13 +69,44 @@ private:
 	static constexpr float CornerRadius = 20.f;  // 라운드렉트 기본 코너 반경 px
 	static constexpr int32 WaveCount = 3;       // 바깥으로 퍼지는 파동 수
 	static constexpr float WaveMaxExpand = 52.f;// 파동의 바깥 확장 거리 px
+	// 딤 없이 강조만 하는 튜토리얼 버튼 대상 ― 어둠 대신 링이 시선을 끌어야 해서 더 크고 굵게
+	static constexpr float WaveMaxExpandStrong = 72.f;
+	static constexpr float CoreThickness = 4.f;
+	static constexpr float CoreThicknessStrong = 5.f;
+
+	// 이번 프레임 튜토리얼 버튼 대상을 딤 없이 강조하는가(강한 파동·포커스 링·셰브론·오탭 반응)
+	bool bEmphasizeTarget = false;
+	// 이번 프레임 대상이 관찰 걸음(누를 곳 아님)인가 ― 말풍선 자리로만 쓰고 링은 그리지 않는다
+	bool bObserveTarget = false;
+
+	// 대상이 바뀌면 큰 링이 대상 둘레로 오므라든다
+	TWeakObjectPtr<UObject> FocusRingTarget;
+	float FocusRingElapsed = 0.f;
+	static constexpr float FocusRingSeconds = 0.5f;
+	static constexpr float FocusRingMinExtraPx = 160.f; // 작은 버튼도 시작 링이 충분히 크게
+
+	// 작거나 화면 가장자리에 붙은 버튼은 링만으로 놓치기 쉽다 ― 셰브론을 더한다
+	static constexpr float ChevronSmallTargetPx = 90.f;
+	static constexpr float ChevronEdgeMarginPx = 40.f;
+	static constexpr float WidgetChevronGapPx = 26.f;   // 대상 변 ↔ 셰브론 꼭짓점(링 바깥)
+	void ResolveWidgetChevron();
+	// 셰브론이 가리키는 방향(단위 벡터). 기본 = 아래. 구석 버튼은 옆에서 가리킬 수 있다
+	FVector2D ChevronDir = FVector2D(0.f, 1.f);
+
+	// 막힌 탭에도 반응이 있어야 멈춘 게임처럼 보이지 않는다 ― 잠깐 딤 + 강한 파동 1회
+	UFUNCTION()
+	void OnBlockerPressed();
+	float WrongTapElapsed = 1.f;
+	static constexpr float WrongTapSeconds = 0.8f;
+	static constexpr float WrongTapDimAlpha = 0.35f;
+	static constexpr float WrongTapBurstExpand = 96.f;
 
 	// ===== 월드 액터 스포트라이트 (화면 딤 + 라운드박스 컷아웃) =====
 	// 첫 사용 시 소프트 로드 후 MID 생성, 멤버로 캐시(GC 보호). 로드 실패 시 스포트라이트 영구 생략(딤 없음).
 	void EnsureSpotlightMID();
 
 	// 액터 바운드 8코너를 화면 투영해 구멍 렉트 산출 + MID 파라미터 갱신 (틱에서 호출)
-	// DimScale = 딤 알파 배율(1=기존 체인 가이드, 미션판 안내는 2초에 걸쳐 0으로 흘려보낸다)
+	// DimScale = 딤 알파 배율(체인·미션판 모두 걸음 진입 후 2초에 걸쳐 0으로 흘려보낸다, 관찰 걸음은 0)
 	void UpdateSpotlight(AActor* SpotActor, float DimScale = 1.f);
 
 	UPROPERTY(Transient)
@@ -181,7 +128,7 @@ private:
 	// 캔버스는 ZOrder 오름차순으로 그린다 — 음수라야 차단 레이어/툴팁(기본 0) 아래로 고정된다
 	static constexpr int32 DimZOrder = -100;
 
-	// 이번 프레임 딤을 원하는가 — 구멍 개수와 무관한 독립 축이다(구멍 0개 딤이 존재한다, ShowFullDim).
+	// 이번 프레임 딤을 원하는가.
 	// 실제 가시성은 SyncDimVisibility 가 정한다 — 딤 레이어(DimImage)가 붙었고 MID 가 있을 때만 보인다.
 	// 아래 단일 구멍 렉트는 내 로컬 공간(틱에서 캐시→페인트에서 읽기)
 	bool bHasSpotlight = false;
@@ -189,10 +136,6 @@ private:
 	FVector2D HoleSizeLocal = FVector2D::ZeroVector;
 
 	// 지금 뚫려 있는 구멍 목록(최대 3) — 모든 스포트라이트 경로가 자기 구멍을 여기 게시한다(단일 구멍도 1칸 배열).
-	// 0개일 수 있다: 카메라 대기 중 ShowFullDim 은 딤만 깔고 구멍을 뚫지 않는다 —
-	// 딤 여부는 위 bHasSpotlight 축이 답하므로 빈 배열을 그 대용으로 읽지 말 것.
-	// [0] 은 위 단일 필드와 동일. 게이트를 다구멍으로 넓힐 때 이 배열을 순회할 것 — ApplyBlockMode 는 아직 [0] 하나만 연다.
-	static constexpr int32 MaxSpotlightHoles = 3;
 	TArray<FVector2D> HoleCentersLocal;
 	TArray<FVector2D> HoleSizesLocal;
 
@@ -229,14 +172,6 @@ private:
 	void UpdateSpotlightFromWidget(UWidget* TargetWidget, float DimAlpha, float Pad, float BreatheAmp, bool bChevron,
 		FVector2D& OutCenter, FVector2D& OutSize);
 
-	// 여러 타겟을 한 딤에 뚫는다. 셰브론/브리딩 없음 — 설명 페이즈는 대상이 여럿이라 화살표가 클러터가 된다
-	void UpdateSpotlightFromWidgets(const TArray<UWidget*>& Targets, float DimAlpha, float Pad,
-		TArray<FVector2D>& OutCenters, TArray<FVector2D>& OutSizes);
-
-	// 구멍 없는 풀스크린 딤 — 카메라 글라이드 동안 "지금부터 설명" 신호를 먼저 깐다.
-	// UpdateSpotlightFromWidgets 에 빈 배열을 넘기면 Wpx/DimA 를 세우기 전에 조기 반환해 딤이 안 켜진다.
-	// 반환 false = 딤을 못 깔았다(머티리얼 누락/레이아웃 미산출) — 호출자는 입력 차단도 걷어야 한다
-	bool ShowFullDim(float DimAlpha);
 	// 위젯 하이라이트 타겟 해석(NativeTick 후반부 추출 — early-return 없이 멤버 플래그만 세팅)
 	void ResolveWidgetTarget(UMissionManagerSubsystem* Mgr, UWidget* Target, float DimScale = 1.f);
 
@@ -247,7 +182,7 @@ private:
 	void UpdateGuideState(float InDeltaTime);
 
 	// 입력 차단 레이어 — 코드 생성(루트 패널에 투명 버튼 자식). 구멍 밖 4버튼=차단 / 풀스크린 1버튼=클레임 탭.
-	enum class EBlockMode : uint8 { None, Gate, Claim };
+	enum class EBlockMode : uint8 { None, Gate, Claim, Explain };
 	EBlockMode CurrentBlockMode = EBlockMode::None;
 	void EnsureBlockerLayer();
 	void ApplyBlockMode(EBlockMode Mode, const FVector2D& HoleMin, const FVector2D& HoleMax);
@@ -266,24 +201,56 @@ private:
 	// NativePaint 가 클레임 분기(셰브론 확대)에 사용
 	bool bClaimMode = false;
 
-	// 이번 프레임 스포트라이트에 셰브론을 그릴지 (액터/클레임=true, 진행중 버튼 라이트 딤=false — 패널 위 화살표 클러터 회피)
+	// 이번 프레임 셰브론을 그릴지 (액터/클레임/작거나 구석인 버튼=true, 일반 버튼=false — 패널 위 화살표 클러터 회피)
 	bool bSpotlightChevron = false;
 
-	// 게이트 구멍을 타겟 윤곽보다 살짝 키워 탭 여유 확보
-	static constexpr float GateHolePadding = 8.f;
+	// 딤 없는 게이트 구멍 = 타겟 + 이 여유. 링(대상 밖 8~20px)을 누른 탭도 대상으로 통과시킨다
+	static constexpr float GateHolePadding = 24.f;
 
 	// 소프트 존 지연 힌트 — 페이즈 진입 후 이 시간 동안 무진전일 때만 가이드 점등 (스펙 2026-08-02 §4)
 	static constexpr float HintDelaySeconds = 5.f;
 
-	// 미션판 안내 — 점등 직후 이 시간에 걸쳐 딤이 걷힌다. 이후엔 링/셰브론만 남는다
-	// (자유 플레이 중이라 화면을 계속 어둡게 잠그지 않는다)
-	static constexpr float TrackedDimSeconds = 2.0f;
+	// 미션판 안내·체인 월드 대상·수령 대기 — 점등 직후 이 시간에 걸쳐 딤이 걷힌다. 이후엔 링/셰브론/손만 남는다
+	static constexpr float GuideDimFadeSeconds = 2.0f;
 
 	// 미션판 안내 누적 시간 + 직전 대상 (대상이 바뀌면 딤을 처음부터 다시 태운다)
 	float TrackedElapsed = 0.f;
 	FName LastTrackedID = NAME_None;
 
-	// 진행 중 일반 버튼 하이라이트 딤 — 액터(0.55)/클레임(0.63)보다 약간 옅게 (2026-06-21 사용자 조정: 0.40→0.52, "더 진하게")
+	// 체인 걸음 딤 시계 ― 미션·대상·딤 종류 중 하나라도 바뀌면 처음부터.
+	// 페이즈 번호는 키로 쓰지 않는다 ― 도출형은 걸음보다 0.25초 늦게 따라와 딤이 두 번 시작된다
+	enum class EStepDimKind : uint8 { None, World, Claim };
+	void TickStepDimClock(const UMissionManagerSubsystem* Mgr, UObject* Subject, EStepDimKind Kind, float InDeltaTime);
+	float StepDimElapsed = 0.f;
+	FName StepDimMission = NAME_None;
+	EStepDimKind StepDimKind = EStepDimKind::None;
+	TWeakObjectPtr<UObject> StepDimSubject;
+
+	// 마지막으로 MID 에 쓴 딤 알파 ― 자동 플레이 타임라인 증거용
+	float CurrentDimAlpha = 0.f;
+
+	// 이번 틱 0번 말풍선 자리(내 로컬) ― 셰브론이 말풍선을 피해 자리를 고른다
+	FSlateRect PlacedTooltipRectLocal;
+	// 셰브론이 피할 화면 내용(내 로컬) ― 옆 버튼·글자 위에 겹치지 않게. 셰브론이 실제로 자리를 고를 때만 채운다
+	TArray<FSlateRect> ChevronAvoidRectsLocal;
+
+	// 말풍선 배치가 남기는 회피 수집 요청 ― 위젯 트리 스캔은 무거워서 셰브론이 쓰는 프레임에만 한다
+	bool bChevronAvoidRequested = false;
+	bool bChevronAvoidKeepNearAnchor = false;
+	TWeakObjectPtr<UWidget> ChevronAvoidHintTarget;
+	FVector2D ChevronAvoidAnchorCenter = FVector2D::ZeroVector;
+	void GatherChevronAvoidRects();
+
+	// 화면 내용 스캔(최대 1024 위젯) + 앉은 직원 투영 결과 캐시 ― 같은 창·같은 화면 크기면 이 주기 안에서는 다시 쓴다
+	FGuideTooltipAvoid CachedAvoid;
+	TWeakObjectPtr<UWidget> CachedAvoidScanRoot;
+	TWeakObjectPtr<UWidget> CachedAvoidWindow;
+	FVector2D CachedAvoidOverlaySize = FVector2D::ZeroVector;
+	bool bCachedAvoidScanned = false;
+	double CachedAvoidTime = -1.0;
+	static constexpr double AvoidCacheSeconds = 0.2;
+
+	// 버튼 하이라이트 딤(미션판 안내 진입 직후 · 체인은 막힌 탭 플래시의 기준) — 액터(0.55)/클레임(0.63)보다 약간 옅게 (2026-06-21 사용자 조정: 0.40→0.52, "더 진하게")
 	static constexpr float WidgetSpotlightDimAlpha = 0.52f;
 
 	// 클레임 전용 튜닝 (살짝 더 진한 딤 + 큰 스포트라이트/브리딩 — "엄청 크게크게")
@@ -291,9 +258,10 @@ private:
 	static constexpr float ClaimSpotlightPadding = 48.f; // 트래커를 크게 감싸는 컷아웃 여백
 	static constexpr float ClaimBreatheAmpPx = 12.f;     // 클레임 컷아웃 브리딩 진폭
 
-	// ===== M7 설명 페이즈 (딤 1장 + 구멍 1 + 툴팁 1, 탭하면 다음 설명) =====
+	// ===== 대상 옆 안내 말풍선 =====
+	// HintTarget = 말풍선이 짚는 위젯 ― 그 위젯이 든 창(스택 밖 팝업·지도 위 서랍)의 내용을 먼저 피한다
 	void LayoutExplainTooltips(const TArray<FVector2D>& Centers, const TArray<FVector2D>& Sizes,
-		const TArray<struct FGuideExplainCopy>& Copy, bool bKeepNearAnchor = false);
+		const TArray<struct FGuideExplainCopy>& Copy, bool bKeepNearAnchor = false, UWidget* HintTarget = nullptr);
 	void ClearExplainTooltips();
 	UGuideTooltipWidget* GetOrCreateExplainTooltip(int32 Index);
 
@@ -301,26 +269,15 @@ private:
 	TArray<TObjectPtr<UGuideTooltipWidget>> ExplainTooltipPool;
 	bool bTooltipShownThisTick = false;
 
-	// 설명이 아직 성립하지 않은 채 흐른 시간 — 타겟 미해결과 카메라 글라이드 대기를 한 축에 함께 누적한다
-	// (Wait 진입 사유가 둘). ExplainResolveTimeout 을 넘으면 설명을 자동 통과시킨다
-	float ExplainUnresolvedSeconds = 0.f;
-
-	// 직전 틱의 설명 스텝 — 스텝이 바뀌면 위 예산을 새로 준다(안 그러면 앞 설명이 쓴 시간을 뒷 설명이 물려받는다).
-	// 매니저에서 밀지 않고 여기서 감지한다 — 결합을 늘리지 않는 쪽
-	int32 LastExplainStep = INDEX_NONE;
-	FGuideExplainReadGate ExplainReadGate;
-
 	// DT_WidgetClass 행 누락 경고 1회 래치 — 매 틱 × 툴팁 3장이면 로그가 프레임마다 쏟아진다
 	bool bExplainTooltipClassMissingLogged = false;
 
-	// 연출 박자가 아니라 소프트락 탈출용 상한 ― 대기 경로에 카메라 글라이드가 들어와 5초로는 정상 경로까지 잘렸다
-	static constexpr float ExplainResolveTimeout = 12.f;   // 소프트락 방지 자동 통과 한계(초)
-	static constexpr float ExplainReadSeconds = 1.2f;
 	static constexpr float ExplainSafeMargin = 72.f;       // 화면 가장자리(코너 라운딩 대비)
 	static constexpr float ExplainTooltipGap = 30.f;       // 구멍 가장자리 ↔ 툴팁
-	static constexpr float ExplainMaxRetreat = 48.f;       // 손·닫기·내용을 피하려고 더 물러나는 상한 ― 넘으면 무엇을 가리키는지 잃는다
 	static constexpr float ExplainTailSize = 30.f;
 	static constexpr float ExplainTailCornerInset = 24.f;  // 꼬리가 코너 라운딩을 안 침범하게
+	// 부족 걸음인데 꺼진 버튼도 화면에 없을 때 말풍선 윗변 ― 화면 위 가운데에서 재화 바(알림 줄 시작 128)와 알림 한 줄 높이를 비운 자리
+	static constexpr float ShortfallTopBubbleY = 260.f;
 
 	// ===== 제스처 힌트 (스펙 2026-08-22) — 손끝을 앵커 액터 투영 중심에 둔다. 딤/게이트 상태와 독립 =====
 	UGestureHintWidget* GetOrCreateGestureHint();

@@ -1,6 +1,7 @@
 #if WITH_EDITOR
 
 #include "CoreMinimal.h"
+#include "DataTableUtils.h"
 #include "Editor.h"
 #include "Engine/DataTable.h"
 #include "HAL/FileManager.h"
@@ -10,28 +11,82 @@
 #include "Misc/FileHelper.h"
 #include "Misc/PackageName.h"
 #include "Misc/Paths.h"
+#include "Serialization/Csv/CsvParser.h"
 #include "Data/ManufacturingReservationRules.h"
 #include "Data/ManufacturingResearchRules.h"
+#include "Editor/NumericBalanceAuthoring.h"
 #include "Table/EmployeeEquipmentTable.h"
 #include "Table/DepartmentDisplayTable.h"
 #include "Table/DisciplineDisplayTable.h"
 #include "Table/ProductRecipeTable.h"
+#include "Table/CountryInfoTable.h"
 #include "UObject/Package.h"
 #include "UObject/SavePackage.h"
+#include "UObject/UnrealType.h"
 
 namespace ManufacturingRecipeAuthoring
 {
+	// 엔진 CSV 임포터는 수로 읽히지 않는 칸(오타·천 단위 쉼표 등)을 문제로 보고하지 않고 0 이나 앞부분 숫자만 넣는다.
+	// 동기화할 숫자 열의 모든 원문 칸이 임시 표에 정확히 들어갔을 때만 통과시킨다.
+	static bool ColumnImportedExactly(const FString& Csv, const UDataTable& Incoming, FName Column)
+	{
+		const FNumericProperty* Numeric = CastField<FNumericProperty>(FProductRecipeTable::StaticStruct()->FindPropertyByName(Column));
+		const FCsvParser Parser(Csv);
+		const TArray<TArray<const TCHAR*>>& Rows = Parser.GetRows();
+		int32 ColumnIndex = INDEX_NONE;
+		int32 HeaderMatches = 0;
+		for (int32 CellIndex = 0; !Rows.IsEmpty() && CellIndex < Rows[0].Num(); ++CellIndex)
+		{
+			if (FString(Rows[0][CellIndex]) == Column.ToString())
+			{
+				ColumnIndex = CellIndex;
+				++HeaderMatches;
+			}
+		}
+		if (!Numeric || HeaderMatches != 1)
+		{
+			UE_LOG(LogTemp, Error, TEXT("[ManufacturingRecipes] CSV needs exactly one numeric %s column; untouched"), *Column.ToString());
+			return false;
+		}
+		for (int32 RowIndex = 1; RowIndex < Rows.Num(); ++RowIndex)
+		{
+			const TArray<const TCHAR*>& Cells = Rows[RowIndex];
+			if (Cells.IsEmpty()) { continue; }
+			const uint8* Imported = Incoming.FindRowUnchecked(DataTableUtils::MakeValidName(Cells[0]));
+			if (!Imported || !Cells.IsValidIndex(ColumnIndex)
+				|| !NumericBalanceAuthoring::CellImportedExactly(*Numeric, Cells[ColumnIndex], Numeric->ContainerPtrToValuePtr<void>(Imported)))
+			{
+				UE_LOG(LogTemp, Error, TEXT("[ManufacturingRecipes] CSV cell is not an exact number: %s.%s = '%s'; untouched"),
+					Cells[0], *Column.ToString(), Cells.IsValidIndex(ColumnIndex) ? Cells[ColumnIndex] : TEXT(""));
+				return false;
+			}
+		}
+		return true;
+	}
+
 	static void Sync(const TArray<FString>& Args)
 	{
 		if ((Args.Num() != 2 && Args.Num() != 3) || (Args[0] != TEXT("check") && Args[0] != TEXT("apply"))
 			|| (Args[1] != TEXT("Electronics") && Args[1] != TEXT("Automobile") && Args[1] != TEXT("Semiconductor"))
-			|| (Args.Num() == 3 && Args[2] != TEXT("prices"))
+			|| (Args.Num() == 3 && Args[2] != TEXT("prices") && Args[2] != TEXT("specialty") && Args[2] != TEXT("marketcap"))
 			|| !GEditor || GEditor->PlayWorld)
 		{
-			UE_LOG(LogTemp, Error, TEXT("[ManufacturingRecipes] Usage: CGR.Manufacturing.SyncRecipes check|apply Electronics|Automobile|Semiconductor [prices]; PIE stopped"));
+			UE_LOG(LogTemp, Error, TEXT("[ManufacturingRecipes] Usage: CGR.Manufacturing.SyncRecipes check|apply Electronics|Automobile|Semiconductor [prices|specialty|marketcap]; PIE stopped"));
 			return;
 		}
-		const bool bPricesOnly = Args.Num() == 3;
+		const bool bPricesOnly = Args.Num() == 3 && Args[2] == TEXT("prices");
+		const bool bSpecialtyOnly = Args.Num() == 3 && Args[2] == TEXT("specialty");
+		const bool bMarketCapOnly = Args.Num() == 3 && Args[2] == TEXT("marketcap");
+		const TCHAR* FieldDescription = bSpecialtyOnly ? TEXT("factory specialties")
+			: bPricesOnly ? TEXT("sale prices")
+			: bMarketCapOnly ? TEXT("base market caps") : TEXT("costs and research requirements");
+		UDataTable* Countries = bSpecialtyOnly ? LoadObject<UDataTable>(nullptr,
+			TEXT("/Game/CompanyGrowth/Table/WorldMap/DT_CountryInfo.DT_CountryInfo")) : nullptr;
+		if (bSpecialtyOnly && (!Countries || Countries->GetRowStruct() != FCountryInfoTable::StaticStruct()))
+		{
+			UE_LOG(LogTemp, Error, TEXT("[ManufacturingRecipes] Country definitions unavailable; untouched"));
+			return;
+		}
 		const FString AssetName = TEXT("DT_Recipe_") + Args[1];
 		const FString AssetPath = TEXT("/Game/CompanyGrowth/Table/Company/Recipe/") + AssetName + TEXT(".") + AssetName;
 		UDataTable* Table = LoadObject<UDataTable>(nullptr, *AssetPath);
@@ -41,7 +96,11 @@ namespace ManufacturingRecipeAuthoring
 			return;
 		}
 		FString Csv;
-		if (!FFileHelper::LoadFileToString(Csv, *(FPaths::ProjectDir() / TEXT("DataImport") / (AssetName + TEXT("_Import.csv"))))) return;
+		if (!FFileHelper::LoadFileToString(Csv, *(FPaths::ProjectDir() / TEXT("DataImport") / (AssetName + TEXT("_Import.csv")))))
+		{
+			UE_LOG(LogTemp, Error, TEXT("[ManufacturingRecipes] CSV could not be read: %s_Import.csv; untouched"), *AssetName);
+			return;
+		}
 		UDataTable* Incoming = NewObject<UDataTable>(GetTransientPackage(), NAME_None, RF_Transient);
 		Incoming->RowStruct = FProductRecipeTable::StaticStruct();
 		const TArray<FString> Problems = Incoming->CreateTableFromCSVString(Csv);
@@ -55,6 +114,12 @@ namespace ManufacturingRecipeAuthoring
 			UE_LOG(LogTemp, Error, TEXT("[ManufacturingRecipes] Expected 100 rows in both tables; untouched"));
 			return;
 		}
+		const FName ExactColumn = bPricesOnly ? GET_MEMBER_NAME_CHECKED(FProductRecipeTable, BaseSalePrice)
+			: bMarketCapOnly ? GET_MEMBER_NAME_CHECKED(FProductRecipeTable, BaseMarketCap) : FName();
+		if (!ExactColumn.IsNone() && !ColumnImportedExactly(Csv, *Incoming, ExactColumn))
+		{
+			return;
+		}
 		TMap<FName, FProductRecipeTable> Before;
 		TMap<FName, FProductRecipeTable> Expected;
 		bool bMatches = true;
@@ -65,8 +130,10 @@ namespace ManufacturingRecipeAuthoring
 			if (!Source || Source->CompanyType != Current.CompanyType || Source->ProjectIndex != Current.ProjectIndex
 				|| Source->ProjectIndex < 1 || Source->ProjectIndex > 100
 				|| Pair.Key != FName(*FString::Printf(TEXT("Recipe%03d"), Source->ProjectIndex))
-				|| (bPricesOnly ? Source->BaseSalePrice <= 0
-					: (!ManufacturingReservationRules::HasValidCosts(Source->DevelopmentPointCosts)
+				|| (bPricesOnly && Source->BaseSalePrice <= 0)
+				|| (bMarketCapOnly && Source->BaseMarketCap <= 0)
+				|| (!bSpecialtyOnly && !bPricesOnly && !bMarketCapOnly
+					&& (!ManufacturingReservationRules::HasValidCosts(Source->DevelopmentPointCosts)
 						|| !ManufacturingResearchRules::HasValidDefinition(Source->RequiredTeamCapability, Source->ResearchWorkSeconds))))
 			{
 				UE_LOG(LogTemp, Error, TEXT("[ManufacturingRecipes] Invalid/mismatched row %s; untouched"), *Pair.Key.ToString());
@@ -74,9 +141,27 @@ namespace ManufacturingRecipeAuthoring
 			}
 			Before.Add(Pair.Key, Current);
 			FProductRecipeTable Next = Current;
-			if (bPricesOnly)
+			if (bSpecialtyOnly)
+			{
+				if (Source->FactorySpecialtyCountry != ECountryType::None)
+				{
+					const FName CountryRow(*StaticEnum<ECountryType>()->GetNameStringByValue(static_cast<int64>(Source->FactorySpecialtyCountry)));
+					const FCountryInfoTable* Country = Countries->FindRow<FCountryInfoTable>(CountryRow, TEXT("FactorySpecialty"), false);
+					if (!Country || !Country->bSupportsFactory || !Country->SupportedIndustries.Contains(Source->CompanyType))
+					{
+						UE_LOG(LogTemp, Error, TEXT("[ManufacturingRecipes] Invalid specialty country for %s; untouched"), *Pair.Key.ToString());
+						return;
+					}
+				}
+				Next.FactorySpecialtyCountry = Source->FactorySpecialtyCountry;
+			}
+			else if (bPricesOnly)
 			{
 				Next.BaseSalePrice = Source->BaseSalePrice;
+			}
+			else if (bMarketCapOnly)
+			{
+				Next.BaseMarketCap = Source->BaseMarketCap;
 			}
 			else
 			{
@@ -85,7 +170,9 @@ namespace ManufacturingRecipeAuthoring
 				Next.ResearchWorkSeconds = Source->ResearchWorkSeconds;
 			}
 			Expected.Add(Pair.Key, Next);
-			bMatches &= bPricesOnly ? Current.BaseSalePrice == Next.BaseSalePrice
+			bMatches &= bSpecialtyOnly ? Current.FactorySpecialtyCountry == Next.FactorySpecialtyCountry
+				: bPricesOnly ? Current.BaseSalePrice == Next.BaseSalePrice
+				: bMarketCapOnly ? Current.BaseMarketCap == Next.BaseMarketCap
 				: (Current.DevelopmentPointCosts == Next.DevelopmentPointCosts
 					&& Current.RequiredTeamCapability == Next.RequiredTeamCapability
 					&& Current.ResearchWorkSeconds == Next.ResearchWorkSeconds);
@@ -94,11 +181,11 @@ namespace ManufacturingRecipeAuthoring
 		{
 			if (bMatches)
 			{
-				UE_LOG(LogTemp, Display, TEXT("[ManufacturingRecipes] CHECK PASS %s: %d %s match"), *Args[1], Expected.Num(), bPricesOnly ? TEXT("sale prices") : TEXT("costs and research requirements"));
+				UE_LOG(LogTemp, Display, TEXT("[ManufacturingRecipes] CHECK PASS %s: %d %s match"), *Args[1], Expected.Num(), FieldDescription);
 			}
 			else
 			{
-				UE_LOG(LogTemp, Error, TEXT("[ManufacturingRecipes] CHECK FAIL %s: %s differ"), *Args[1], bPricesOnly ? TEXT("sale prices") : TEXT("costs or research requirements"));
+				UE_LOG(LogTemp, Error, TEXT("[ManufacturingRecipes] CHECK FAIL %s: %s differ"), *Args[1], FieldDescription);
 			}
 			return;
 		}
@@ -111,7 +198,11 @@ namespace ManufacturingRecipeAuthoring
 		const FString Filename = FPackageName::LongPackageNameToFilename(Package->GetName(), FPackageName::GetAssetPackageExtension());
 		const FString BackupDir = FPaths::ProjectSavedDir() / TEXT("ManufacturingDevelopment/Recipes") / FDateTime::Now().ToString(TEXT("%Y%m%d_%H%M%S"));
 		if (!IFileManager::Get().MakeDirectory(*BackupDir, true)
-			|| IFileManager::Get().Copy(*(BackupDir / (AssetName + TEXT(".uasset"))), *Filename) != COPY_OK) return;
+			|| IFileManager::Get().Copy(*(BackupDir / (AssetName + TEXT(".uasset"))), *Filename) != COPY_OK)
+		{
+			UE_LOG(LogTemp, Error, TEXT("[ManufacturingRecipes] Backup failed: %s; untouched"), *AssetName);
+			return;
+		}
 		for (const auto& Pair : Expected) Table->AddRow(Pair.Key, Pair.Value);
 		Table->HandleDataTableChanged();
 		Package->MarkPackageDirty();
@@ -126,11 +217,11 @@ namespace ManufacturingRecipeAuthoring
 			UE_LOG(LogTemp, Error, TEXT("[ManufacturingRecipes] Save failed; restored memory; backup %s"), *BackupDir);
 			return;
 		}
-		UE_LOG(LogTemp, Display, TEXT("[ManufacturingRecipes] APPLY PASS %s: %d %s; other fields preserved"), *Args[1], Expected.Num(), bPricesOnly ? TEXT("sale prices") : TEXT("costs and research requirements"));
+		UE_LOG(LogTemp, Display, TEXT("[ManufacturingRecipes] APPLY PASS %s: %d %s; other fields preserved"), *Args[1], Expected.Num(), FieldDescription);
 	}
 
 	static FAutoConsoleCommand SyncCommand(TEXT("CGR.Manufacturing.SyncRecipes"),
-		TEXT("Merge development costs and research requirements, or prices-only with [prices], from recipe CSV without recreating rooted DataTables."),
+		TEXT("Merge development costs and research requirements, or a single [prices|specialty|marketcap] field from recipe CSV without recreating rooted DataTables."),
 		FConsoleCommandWithArgsDelegate::CreateStatic(&Sync));
 }
 

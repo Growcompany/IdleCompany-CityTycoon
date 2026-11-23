@@ -1,10 +1,14 @@
-﻿// Fill out your copyright notice in the Description page of Project Settings.
+// Fill out your copyright notice in the Description page of Project Settings.
 
 
 #include "Entity/Factory/BrickFactory.h"
+#include "Entity/Ambient/NightLightSwitchSubsystem.h"
 
 #include "Entity/Factory/BrickLaborer.h"
 #include "Entity/Factory/FactoryUpgradeEffectComponent.h"
+#include "Entity/Factory/FactoryLaborerArrivalComponent.h"
+#include "Entity/Factory/FactoryLaborerViewComponent.h"
+#include "Entity/Factory/FactoryStatUpgradeEffectComponent.h"
 #include "Entity/Ambient/VacantPlotDressingManager.h"
 #include "Components/BoxComponent.h"
 #include "Data/BrickLaborerRules.h"
@@ -17,7 +21,6 @@
 #include "Data/FactoryUpgradeConfig.h"
 #include "Data/FactoryUpgradeData.h"
 #include "Data/FactoryOfflineGainPolicy.h"
-#include "Data/TutorialDerivedMissionRules.h"
 #include "Manager/TableManagerSubsystem.h"
 #include "Manager/MissionManagerSubsystem.h"
 #include "Manager/SaveLoadManager.h"
@@ -63,6 +66,9 @@ ABrickFactory::ABrickFactory()
 	// Factory 데이터 초기화
 	FactoryData = FFactorySaveData(FactoryID);
 	UpgradeEffect = CreateDefaultSubobject<UFactoryUpgradeEffectComponent>(TEXT("UpgradeEffect"));
+	LaborerArrival = CreateDefaultSubobject<UFactoryLaborerArrivalComponent>(TEXT("LaborerArrival"));
+	LaborerView = CreateDefaultSubobject<UFactoryLaborerViewComponent>(TEXT("LaborerView"));
+	StatUpgradeEffect = CreateDefaultSubobject<UFactoryStatUpgradeEffectComponent>(TEXT("StatUpgradeEffect"));
 
 	// 야간 조명 ISM — 루트에 붙여 공장 재배치 시 조명이 따라오게 한다
 	LightISM = CreateDefaultSubobject<UInstancedStaticMeshComponent>(TEXT("LightISM"));
@@ -109,6 +115,10 @@ void ABrickFactory::BeginPlay()
 	UpgradeEffect->OnConcealed.AddUObject(this, &ABrickFactory::ApplyPendingFactoryAppearance);
 	UpgradeEffect->OnRevealed.AddUObject(this, &ABrickFactory::HandleUpgradeRevealed);
 	UpgradeEffect->OnFinished.AddUObject(this, &ABrickFactory::HandleUpgradeEffectFinished);
+	if (LaborerView)
+	{
+		LaborerView->OnViewChanged.AddUObject(this, &ABrickFactory::HandleLaborerViewChanged);
+	}
 	RefreshFactoryAppearance(false);
 
 	if (UGameInstance* GI = GetGameInstance())
@@ -137,12 +147,14 @@ void ABrickFactory::BeginPlay()
 
 	SetupBodyNightEmissive();
 	BuildNightLights();
+	UNightLightSwitchSubsystem::RegisterOwner(this, true, [this]() { ApplyNightVisibility(UNightLightSwitchSubsystem::IsLitFor(this, CachedTimeCycle.Get())); });
 
 	RefreshLaborerCrew();
 }
 
 void ABrickFactory::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+	if (StatUpgradeEffect) StatUpgradeEffect->Cancel();
 	if (UpgradeEffect)
 	{
 		UpgradeEffect->Cancel();
@@ -150,12 +162,15 @@ void ABrickFactory::EndPlay(const EEndPlayReason::Type EndPlayReason)
 		UpgradeEffect->OnRevealed.RemoveAll(this);
 		UpgradeEffect->OnFinished.RemoveAll(this);
 	}
+	if (LaborerView)
+	{
+		LaborerView->OnViewChanged.RemoveAll(this);
+	}
 	GetWorldTimerManager().ClearTimer(HoldSmokeTimerHandle);
 	GetWorldTimerManager().ClearTimer(BoostStreakHideTimerHandle);
 	ClearSmokeVFX();
-	// Steam/Ambience 사운드 컴포넌트가 World에 분리 spawn 되어 있어 Actor 종료 시 명시적 정리 필요
+	// 증기 사운드 컴포넌트가 World에 분리 spawn 되어 있어 Actor 종료 시 명시적 정리 필요
 	StopSteamSound();
-	StopAmbienceSound();
 
 	if (UGameInstance* GI = GetGameInstance())
 	{
@@ -170,6 +185,7 @@ void ABrickFactory::EndPlay(const EEndPlayReason::Type EndPlayReason)
 	{
 		Clock->OnVisualTimeChanged.RemoveDynamic(this, &ABrickFactory::HandleVisualTimeChanged);
 	}
+	UNightLightSwitchSubsystem::UnregisterOwner(this);
 
 	// 잡부는 Owner 만 걸고 따로 spawn 된 액터다 — UE 는 Owner 로 수명을 잇지 않아
 	// 공장이 사라지면 월드에 멈춰 선 채로 남는다(Tick 이 OwnerFactory 무효로 조기 반환).
@@ -231,6 +247,7 @@ void ABrickFactory::ApplyNightVisibility(bool bNight)
 
 void ABrickFactory::HandleVisualTimeChanged()
 {
+	if (UNightLightSwitchSubsystem::Defer(this)) { return; }
 	if (const ATimeCycleManager* Clock = CachedTimeCycle.Get())
 	{
 		ApplyNightVisibility(Clock->IsVisualNight());
@@ -425,13 +442,6 @@ void ABrickFactory::OnEndInteract_Implementation(APlayerController* PC)
 	}
 }
 
-
-// Called every frame
-void ABrickFactory::Tick(float DeltaTime)
-{
-	Super::Tick(DeltaTime);
-}
-
 void ABrickFactory::HarvestBricksAt(const FVector& WorldLocation, int32 Amount)
 {
 	if (Amount <= 0) return;
@@ -572,6 +582,8 @@ FVector2D ABrickFactory::GetPlacementFootprintHalfExtent(bool bWorldAxes, bool b
 bool ABrickFactory::BeginRelocation()
 {
 	if (bIsRelocating) return false;
+	if (StatUpgradeEffect) StatUpgradeEffect->Cancel();
+	if (LaborerArrival) LaborerArrival->Cancel();
 	OnEndInteract_Implementation(GetWorld() ? GetWorld()->GetFirstPlayerController() : nullptr);
 	if (UpgradeEffect && UpgradeEffect->IsPlaying())
 	{
@@ -618,6 +630,7 @@ void ABrickFactory::FinishRelocation(bool bCommit, FName DestinationPlotId)
 		Laborer->SetActorHiddenInGame(false);
 		Laborer->SetActorTickEnabled(true);
 	}
+	OnPlacementChanged.Broadcast();
 	if (bCommit)
 	{
 		if (UGameInstance* FactoryGameInstance = GetGameInstance())
@@ -719,7 +732,7 @@ namespace BrickLaborerDefaults
 	}
 }
 
-void ABrickFactory::SpawnLaborer(int32 LaneIndex, int32 LaneCount)
+ABrickLaborer* ABrickFactory::SpawnLaborer(int32 LaneIndex, int32 LaneCount)
 {
 	UClass* LoadedClass = LaborerClass.IsNull() ? nullptr : LaborerClass.LoadSynchronous();
 	if (!LoadedClass)
@@ -732,7 +745,7 @@ void ABrickFactory::SpawnLaborer(int32 LaneIndex, int32 LaneCount)
 	{
 		UE_LOG(LogTemp, Error, TEXT("[BrickFactory] 잡부 BP 를 기본 경로에서도 못 찾았다: %s"),
 			BrickLaborerDefaults::LaborerBP);
-		return;
+		return nullptr;
 	}
 
 	FActorSpawnParameters Params;
@@ -744,18 +757,20 @@ void ABrickFactory::SpawnLaborer(int32 LaneIndex, int32 LaneCount)
 	if (!Laborer)
 	{
 		UE_LOG(LogTemp, Warning, TEXT("[BrickFactory] 잡부 스폰 실패 (class=%s)"), *LoadedClass->GetName());
-		return;
+		return nullptr;
 	}
 
 	Laborer->InitLaborer(this, LaneIndex, LaneCount);
+	Laborer->SetPoseUpdatesEnabled(!LaborerView || LaborerView->IsOnScreen());
 	// 밤에 스폰된 신입만 혼자 환하게 서 있지 않도록 현재 밤 상태를 바로 물려준다
 	Laborer->SetNightMode(bLightVisible);
 	Laborer->SetActorHiddenInGame(bIsRelocating);
 	Laborer->SetActorTickEnabled(!bIsRelocating);
 	Laborers.Add(Laborer);
+	return Laborer;
 }
 
-void ABrickFactory::RefreshLaborerCrew()
+void ABrickFactory::RefreshLaborerCrew(bool bCelebrateNewHires)
 {
 	if (!GetWorld())
 	{
@@ -766,11 +781,23 @@ void ABrickFactory::RefreshLaborerCrew()
 	Laborers.RemoveAll([](const ABrickLaborer* L) { return !IsValid(L); });
 
 	const int32 Desired = GetDesiredLaborerCount();
+	TArray<ABrickLaborer*> NewLaborers;
+
+	// 해고 대기 중에 명수가 다시 늘었으면 정원 안의 잡부는 해고를 거둔다 — 안 그러면 다음 문에서 빠져 정원보다 적게 남는다
+	for (int32 i = 0; i < FMath::Min(Desired, Laborers.Num()); ++i)
+	{
+		Laborers[i]->CancelRetireRequest();
+	}
 
 	for (int32 i = Laborers.Num(); i < Desired; ++i)
 	{
-		SpawnLaborer(i, Desired);
+		if (ABrickLaborer* AddedLaborer = SpawnLaborer(i, Desired))
+		{
+			if (bCelebrateNewHires) NewLaborers.Add(AddedLaborer);
+		}
 	}
+	if (LaborerArrival && !NewLaborers.IsEmpty()) LaborerArrival->Play(NewLaborers);
+	if (LaborerView) LaborerView->SetMonitoring(!Laborers.IsEmpty());
 
 	// 줄어든 경우: 초과분은 지금 들고 있는 벽돌을 배달한 뒤 스스로 빠진다
 	for (int32 i = Desired; i < Laborers.Num(); ++i)
@@ -936,6 +963,18 @@ void ABrickFactory::ClearSmokeVFX()
 void ABrickFactory::NotifyLaborerRetired(ABrickLaborer* Laborer)
 {
 	Laborers.Remove(Laborer);
+	if (LaborerView && Laborers.IsEmpty()) LaborerView->SetMonitoring(false);
+}
+
+void ABrickFactory::HandleLaborerViewChanged(bool bOnScreen)
+{
+	for (ABrickLaborer* Laborer : Laborers)
+	{
+		if (IsValid(Laborer))
+		{
+			Laborer->SetPoseUpdatesEnabled(bOnScreen);
+		}
+	}
 }
 
 
@@ -1060,11 +1099,16 @@ bool ABrickFactory::UpgradeFactory(EFactoryUpgradeType UpgradeType, int32 Count)
 		UpgradeType == EFactoryUpgradeType::LaborerCount ||
 		UpgradeType == EFactoryUpgradeType::FactoryExpansion)
 	{
-		RefreshLaborerCrew();
+		RefreshLaborerCrew(UpgradeType == EFactoryUpgradeType::LaborerCount);
 	}
 	if (UpgradeType == EFactoryUpgradeType::FactoryExpansion)
 	{
+		if (StatUpgradeEffect) StatUpgradeEffect->Cancel();
 		RefreshFactoryAppearance(true);
+	}
+	else if (StatUpgradeEffect && !bIsRelocating)
+	{
+		StatUpgradeEffect->Play(UpgradeType, Laborers);
 	}
 
 	OnFactoryUpgraded.Broadcast(UpgradeType);
@@ -1151,7 +1195,7 @@ int32 ABrickFactory::GetUpgradeMaxLevel(EFactoryUpgradeType UpgradeType) const
 		{
 			return INDEX_NONE;
 		}
-		const int32 CapacityLevel = Capacity - 1;
+		const int32 CapacityLevel = Capacity;
 		MaxLevel = MaxLevel > 0 ? FMath::Min(MaxLevel, CapacityLevel) : CapacityLevel;
 	}
 	return MaxLevel;
@@ -1201,29 +1245,6 @@ int32 ABrickFactory::GetAllowedUpgradeCount(EFactoryUpgradeType UpgradeType) con
 		{
 			Allowed = InitialCapacity > 0 && GetDesiredLaborerCount() >= InitialCapacity
 				? FMath::Min(Allowed, FMath::Max(0, InitialExpansionLevel + 1 - CurrentLevel)) : 0;
-		}
-		else
-		{
-			Allowed = 0;
-		}
-		break;
-	}
-	case EMissionConditionType::UpgradeFactoryStats:
-	{
-		if (Missions->GetActiveMissionID() != TEXT("M2_UpgradeFactory"))
-		{
-			break;
-		}
-		FMissionTable Mission;
-		if (!Missions->GetActiveMission(Mission))
-		{
-			return 0;
-		}
-		if (UpgradeType == EFactoryUpgradeType::HoldProductionSpeed
-			|| UpgradeType == EFactoryUpgradeType::HoldProductionAmount)
-		{
-			const int32 Target = FTutorialDerivedMissionRules::ResolveTarget(Mission.ConditionAmount);
-			Allowed = FMath::Min(Allowed, FMath::Max(0, Target - CurrentLevel));
 		}
 		else
 		{
@@ -1282,7 +1303,7 @@ void ABrickFactory::ApplyAutoCollectionUnlock(bool bAllowCelebration)
 	// 열려 있는 공장 패널이 잠금 슬롯을 즉시 갱신하도록
 	OnFactoryUpgraded.Broadcast(EFactoryUpgradeType::LaborerCount);
 
-	UE_LOG(LogTemp, Log, TEXT("[BrickFactory] 자동(오프라인) 카테고리 해금 — 획득 상한 %d개"),
+	UE_LOG(LogTemp, Log, TEXT("[BrickFactory] 자동(오프라인) 카테고리 해금 — 획득 상한 %lld개"),
 		GetAutoCollectionCapacity());
 }
 
@@ -1352,28 +1373,45 @@ bool ABrickFactory::IsAutoCollectionUnlocked() const
 	return FactoryData.bAutoCollectionUnlocked;
 }
 
-int32 ABrickFactory::GetAutoCollectionCapacity() const
+int64 ABrickFactory::GetAutoCollectionCapacity() const
 {
-	const int32 Capacity = FMath::RoundToInt(GetUpgradeValue(EFactoryUpgradeType::AutoCollectionCapacity));
-	return Capacity > 0 ? Capacity : 100;
+	// 강화 값은 누적 시간(분)이다. 생산율이 오르면 같은 시간의 벽돌 수도 함께 커진다.
+	const double Minutes = FMath::Max(1.0, static_cast<double>(GetUpgradeValue(EFactoryUpgradeType::AutoCollectionCapacity)));
+	const double Bricks = Minutes * 60.0 * FMath::Max(0.0, static_cast<double>(GetOfflineBricksPerSecond()));
+	// 후반 생산율에서는 32비트를 넘는다(8시간 기준 초당 약 7만 개부터)
+	return static_cast<int64>(FMath::Clamp(Bricks, 1.0, 9.0e18));
 }
 
 float ABrickFactory::GetOfflineBricksPerSecond() const
 {
-	// 자리를 비운 동안에도 잡부는 평소 속도로 일했다고 본다 — 적립 속도를 따로 강화하지 않는 이유.
-	float CurveCycle = GetUpgradeValue(EFactoryUpgradeType::HoldProductionSpeed);
+	return CalculateBricksPerSecond(EFactoryUpgradeType::HoldProductionAmount, 0);
+}
+
+float ABrickFactory::PreviewUpgradeBricksPerSecond(EFactoryUpgradeType UpgradeType) const
+{
+	return CalculateBricksPerSecond(UpgradeType, 1);
+}
+
+float ABrickFactory::CalculateBricksPerSecond(EFactoryUpgradeType UpgradeType, int32 AddedLevels) const
+{
+	auto ProjectedValue = [this, UpgradeType, AddedLevels](EFactoryUpgradeType ValueType)
+	{
+		const int32 ValueLevel = GetUpgradeLevel(ValueType);
+		return ValueType == UpgradeType && AddedLevels > 0 && ValueLevel < MAX_int32
+			? GetUpgradeValueAtLevel(ValueType, ValueLevel + AddedLevels) : GetUpgradeValue(ValueType);
+	};
+	float CurveCycle = ProjectedValue(EFactoryUpgradeType::HoldProductionSpeed);
 	if (CurveCycle <= 0.f)
 	{
 		CurveCycle = BrickSpawnInterval;
 	}
 
-	const int32 Count = GetDesiredLaborerCount();
-	const int32 PerLaborerOutput = FMath::Max(1, FMath::RoundToInt(GetUpgradeValue(EFactoryUpgradeType::HoldProductionAmount)));
-	const float LegTime = GetLaborerLegSeconds();
-	const int32 PerTrip = FBrickLaborerRules::HarvestPerTrip(
-		PerLaborerOutput, LegTime, CurveCycle, /*SpeedMultiplier=*/1.f, IdleProductionScale);
-
-	return FBrickLaborerRules::BricksPerSecond(PerTrip, Count, LegTime, 1.f);
+	const int32 ExpansionLevel = GetUpgradeLevel(EFactoryUpgradeType::FactoryExpansion);
+	const int32 Capacity = UpgradeType == EFactoryUpgradeType::FactoryExpansion && AddedLevels > 0 && ExpansionLevel < MAX_int32
+		? GetLaborerCapacityAtLevel(ExpansionLevel + AddedLevels) : GetLaborerCapacity();
+	const int32 Count = FBrickLaborerRules::LaborerCountFromValue(ProjectedValue(EFactoryUpgradeType::LaborerCount), Capacity);
+	const int32 PerLaborerOutput = FMath::Max(1, FMath::RoundToInt(ProjectedValue(EFactoryUpgradeType::HoldProductionAmount)));
+	return FBrickLaborerRules::ProductionRate(PerLaborerOutput, CurveCycle, Count, GetLaborerLegSeconds(), IdleProductionScale);
 }
 
 void ABrickFactory::SettleOfflineBricks(float /*TotalGained*/, float OfflineSeconds)
@@ -1386,7 +1424,7 @@ void ABrickFactory::SettleOfflineBricks(float /*TotalGained*/, float OfflineSeco
 		return;
 	}
 
-	const int32 MaxGain = GetAutoCollectionCapacity();
+	const int64 MaxGain = GetAutoCollectionCapacity();
 	const int64 Gained = FactoryOfflineGainPolicy::SettledBricks(
 		GetOfflineBricksPerSecond(), OfflineSeconds, MaxGain,
 		USaveLoadManager::MinOfflineSettleSeconds);
@@ -1403,7 +1441,8 @@ void ABrickFactory::SettleOfflineBricks(float /*TotalGained*/, float OfflineSeco
 		return;
 	}
 
-	ResourceMgr->StoreResource(EResourceType::Brick, Gained, true);
+	// 오프라인 정산을 일으킨 쪽(세션 열기 적용·로컬 정산·프리셋 시드)이 이 방송의 리스너까지 끝난 뒤 한 스냅샷으로 저장한다
+	ResourceMgr->StoreResource(EResourceType::Brick, Gained, /*bShouldSave=*/false);
 
 	// 수령 시점이 아니라 정산 시점에 보고한다 — 수동 수령 단계가 없어졌으므로
 	if (UQuestSubsystem* QuestMgr = GI->GetSubsystem<UQuestSubsystem>())
@@ -1417,7 +1456,7 @@ void ABrickFactory::SettleOfflineBricks(float /*TotalGained*/, float OfflineSeco
 		SaveMgr->AddPendingOfflineBrickGain(Gained);
 	}
 
-	UE_LOG(LogTemp, Log, TEXT("[BrickFactory] 오프라인 %.0f초 · 초당 %.2f개 · 지급 %lld (상한 %d)"),
+	UE_LOG(LogTemp, Log, TEXT("[BrickFactory] 오프라인 %.0f초 · 초당 %.2f개 · 지급 %lld (상한 %lld)"),
 		OfflineSeconds, GetOfflineBricksPerSecond(), Gained, MaxGain);
 }
 
@@ -1442,6 +1481,8 @@ FFactorySaveData ABrickFactory::GetFactoryData() const
 
 void ABrickFactory::SetFactoryData(const FFactorySaveData& InData)
 {
+	if (StatUpgradeEffect) StatUpgradeEffect->Cancel();
+	if (LaborerArrival) LaborerArrival->Cancel();
 	FactoryData = InData;
 	if (!FactoryData.OwningPlotId.IsNone())
 	{
@@ -1464,6 +1505,7 @@ void ABrickFactory::SetFactoryData(const FFactorySaveData& InData)
 		}
 	}
 
+	OnPlacementChanged.Broadcast();
 	UE_LOG(LogTemp, Log, TEXT("[BrickFactory] Factory data loaded for %s"), *FactoryID.ToString());
 }
 
@@ -1476,14 +1518,12 @@ void ABrickFactory::ReCalcBoxExtent() const
 	const FBox MeshBounds = MainMeshComponent->GetStaticMesh()->GetBoundingBox();
 	const FBox RootBounds = MeshBounds.TransformBy(MainMeshComponent->GetRelativeTransform());
 	const FVector Padding(FMath::Max(0.f, BoundGap * 100.f));
-	const FVector2D ReservedHalfExtent = GetPlacementFootprintHalfExtent(false);
-	const FVector ReservedCenter = GetActorTransform().InverseTransformPosition(GetPlacementFootprintCenter());
-	const FVector BoxScale = BoxComponent->GetComponentScale().GetAbs();
-	BoxComponent->SetRelativeLocation(FVector(ReservedCenter.X, ReservedCenter.Y, RootBounds.GetCenter().Z));
+	const FVector BoxScale = BoxComponent->GetRelativeScale3D().GetAbs();
+	BoxComponent->SetRelativeLocation(RootBounds.GetCenter());
 	BoxComponent->SetRelativeRotation(FRotator::ZeroRotator);
 	BoxComponent->SetBoxExtent(FVector(
-		ReservedHalfExtent.X / FMath::Max(UE_DOUBLE_SMALL_NUMBER, BoxScale.X),
-		ReservedHalfExtent.Y / FMath::Max(UE_DOUBLE_SMALL_NUMBER, BoxScale.Y),
+		(RootBounds.GetExtent().X + Padding.X) / FMath::Max(UE_DOUBLE_SMALL_NUMBER, BoxScale.X),
+		(RootBounds.GetExtent().Y + Padding.Y) / FMath::Max(UE_DOUBLE_SMALL_NUMBER, BoxScale.Y),
 		(RootBounds.GetExtent().Z + Padding.Z) / FMath::Max(UE_DOUBLE_SMALL_NUMBER, BoxScale.Z)));
 	// 공유(아키타입) 바디셋업에서 갈라진 뒤 SetBoxExtent 는 물리 모양을 옛 크기로 다시 만든다 — 트레이스가 새 크기를 보게 재생성.
 	if (BoxComponent->IsPhysicsStateCreated())
@@ -1621,7 +1661,6 @@ void ABrickFactory::HandleUpgradeRevealed()
 		LastSmokePulseTime = -1000.f;
 		PulseSmokeVFX();
 	}
-	PlayUpgradeSound(TEXT("Factory_UpgradeReveal"));
 }
 
 void ABrickFactory::HandleUpgradeEffectFinished()
@@ -1707,7 +1746,6 @@ void ABrickFactory::StartSmokeVFX()
 	const FVector SoundLocation = SpawnPoints.Num() > 0 && SpawnPoints[0]
 		? SpawnPoints[0]->GetComponentLocation() : GetActorLocation();
 	StartSteamSound(SoundLocation);
-	StartAmbienceSound(SoundLocation);
 }
 
 void ABrickFactory::StopSmokeVFX()
@@ -1719,32 +1757,41 @@ void ABrickFactory::StopSmokeVFX()
 		if (IsValid(Smoke)) Smoke->Deactivate();
 	}
 	StopSteamSound();
-	StopAmbienceSound();
 }
 
 void ABrickFactory::StartBoostStreaks()
 {
-	if (BoostStreakMaterial.IsNull() || BoostStreakMesh.IsNull() || !MainMeshComponent) return;
-	UMaterialInterface* StreakMaterial = BoostStreakMaterial.LoadSynchronous();
-	if (!StreakMaterial) return;
-
 	GetWorldTimerManager().ClearTimer(BoostStreakHideTimerHandle);
-	if (!BoostStreakISM)
+	StartStreaks(BoostStreakISM, BoostStreakMID, TEXT("BoostStreakISM"));
+}
+
+bool ABrickFactory::StartStreaks(TObjectPtr<UInstancedStaticMeshComponent>& StreakISM,
+	TObjectPtr<UMaterialInstanceDynamic>& StreakMID, FName ComponentName,
+	const FLinearColor* TailColor, const FLinearColor* TipColor)
+{
+	if (BoostStreakMaterial.IsNull() || BoostStreakMesh.IsNull() || !MainMeshComponent) return false;
+	UMaterialInterface* StreakMaterial = BoostStreakMaterial.LoadSynchronous();
+	if (!StreakMaterial) return false;
+
+	if (!StreakISM)
 	{
 		UStaticMesh* PlaneMesh = BoostStreakMesh.LoadSynchronous();
-		if (!PlaneMesh) return;
-		BoostStreakISM = NewObject<UInstancedStaticMeshComponent>(this, TEXT("BoostStreakISM"));
-		BoostStreakISM->SetupAttachment(RootComponent);
-		BoostStreakISM->SetMobility(EComponentMobility::Movable);
-		BoostStreakISM->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-		BoostStreakISM->SetCanEverAffectNavigation(false);
-		BoostStreakISM->SetCastShadow(false);
-		BoostStreakISM->bUseAsOccluder = false;
-		BoostStreakISM->SetStaticMesh(PlaneMesh);
-		BoostStreakISM->RegisterComponent();
-		BoostStreakMID = UMaterialInstanceDynamic::Create(StreakMaterial, this);
-		BoostStreakISM->SetMaterial(0, BoostStreakMID);
+		if (!PlaneMesh) return false;
+		StreakISM = NewObject<UInstancedStaticMeshComponent>(this, ComponentName);
+		StreakISM->SetupAttachment(RootComponent);
+		StreakISM->SetMobility(EComponentMobility::Movable);
+		StreakISM->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		StreakISM->SetCanEverAffectNavigation(false);
+		StreakISM->SetCastShadow(false);
+		StreakISM->bUseAsOccluder = false;
+		StreakISM->SetStaticMesh(PlaneMesh);
+		StreakISM->RegisterComponent();
+		StreakMID = UMaterialInstanceDynamic::Create(StreakMaterial, this);
+		StreakISM->SetMaterial(0, StreakMID);
 	}
+	if (!StreakMID) return false;
+	if (TailColor) StreakMID->SetVectorParameterValue(TEXT("TailColor"), *TailColor);
+	if (TipColor) StreakMID->SetVectorParameterValue(TEXT("TipColor"), *TipColor);
 
 	// 본체 메시 경계만 사용한다. 굴뚝 스폰점/충돌 박스/발광 인스턴스는 범위에 섞지 않는다.
 	const FBoxSphereBounds MeshBounds = MainMeshComponent->Bounds;
@@ -1752,7 +1799,7 @@ void ABrickFactory::StartBoostStreaks()
 	const FVector Center = MeshBounds.Origin;
 	const float Height = FMath::Max(100.f, BoostStreakTravelHeight);
 	const int32 Count = FMath::Clamp(BoostStreakCount, 4, 16);
-	BoostStreakISM->ClearInstances();
+	StreakISM->ClearInstances();
 	for (int32 Index = 0; Index < Count; ++Index)
 	{
 		const float Angle = 2.f * PI * (Index + 0.35f) / Count;
@@ -1762,12 +1809,43 @@ void ABrickFactory::StartBoostStreaks()
 		const FVector Position = Center + FVector(Radial.X * (HalfSize.X * EdgeScale + 100.f),
 			Radial.Y * (HalfSize.Y * EdgeScale + 100.f), -HalfSize.Z + 140.f + Height * 0.5f);
 		const FQuat Rotation = FRotationMatrix::MakeFromXY(Tangent, FVector::UpVector).ToQuat();
-		BoostStreakISM->AddInstance(FTransform(Rotation, Position,
+		StreakISM->AddInstance(FTransform(Rotation, Position,
 			FVector(FMath::Max(1.f, BoostStreakWidth) / 100.f, Height / 100.f, 1.f)), true);
 	}
-	BoostStreakMID->SetScalarParameterValue(TEXT("StartTime"), GetWorld()->GetTimeSeconds());
-	BoostStreakMID->SetScalarParameterValue(TEXT("StopTime"), -1.f);
-	BoostStreakISM->SetVisibility(true);
+	StreakMID->SetScalarParameterValue(TEXT("StartTime"), GetWorld()->GetTimeSeconds());
+	StreakMID->SetScalarParameterValue(TEXT("StopTime"), -1.f);
+	StreakISM->SetVisibility(true);
+	return true;
+}
+
+void ABrickFactory::StartUpgradeStreaks(EFactoryUpgradeType UpgradeType)
+{
+	const FLinearColor TailColor = UpgradeType == EFactoryUpgradeType::HoldProductionSpeed
+		? FLinearColor(0.37f, 0.69f, 1.f, 1.f) : FLinearColor(1.f, 0.78f, 0.35f, 1.f);
+	const FLinearColor TipColor = UpgradeType == EFactoryUpgradeType::HoldProductionSpeed
+		? FLinearColor(0.75f, 0.9f, 1.f, 1.f) : FLinearColor(1.f, 0.97f, 0.77f, 1.f);
+	StartStreaks(UpgradeStreakISM, UpgradeStreakMID, TEXT("UpgradeStreakISM"), &TailColor, &TipColor);
+	PlayUpgradeSound(TEXT("Building_FloorUp_Whoosh"));
+	if (UGameInstance* Instance = GetGameInstance())
+	{
+		if (USoundManagerSubsystem* SoundMgr = Instance->GetSubsystem<USoundManagerSubsystem>())
+		{
+			SoundMgr->PlaySoundWithDuration(TEXT("Building_FloorUp_Rumble"), 1.6f);
+		}
+	}
+}
+
+void ABrickFactory::StopUpgradeStreaks()
+{
+	if (UpgradeStreakISM && UpgradeStreakMID && UpgradeStreakISM->IsVisible())
+	{
+		UpgradeStreakMID->SetScalarParameterValue(TEXT("StopTime"), GetWorld()->GetTimeSeconds());
+	}
+}
+
+void ABrickFactory::ClearUpgradeStreaks()
+{
+	if (UpgradeStreakISM) UpgradeStreakISM->SetVisibility(false);
 }
 
 void ABrickFactory::StopBoostStreaks()
@@ -1820,42 +1898,5 @@ void ABrickFactory::StopSteamSound()
 		// 0.3s fade out — VFX Deactivate 와 자연스럽게 동기화
 		CachedSteamAudio->FadeOut(0.3f, 0.0f);
 		CachedSteamAudio = nullptr;
-	}
-}
-
-void ABrickFactory::StartAmbienceSound(const FVector& Location)
-{
-	UGameInstance* GI = GetGameInstance();
-	if (!GI) return;
-	USoundManagerSubsystem* SoundMgr = GI->GetSubsystem<USoundManagerSubsystem>();
-	if (!SoundMgr) return;
-
-	bool bSuccess = false;
-	FGameSFXTable SoundData = SoundMgr->GetGameSFXData(FName("Factory_Ambience"), bSuccess);
-	if (!bSuccess || SoundData.Sound.IsNull()) return;
-	USoundBase* Sound = SoundData.Sound.LoadSynchronous();
-	if (!Sound) return;
-
-	// Looping 은 SFX_Factory_Ambience.uasset 의 Looping 속성으로 설정해야 함.
-	// 런타임에 SoundWave->bLooping 수정 시 공유 자산이 변경되어 다른 사용처에 부작용 leak
-
-	if (IsValid(CachedAmbienceAudio))
-	{
-		CachedAmbienceAudio->Stop();
-		CachedAmbienceAudio = nullptr;
-	}
-
-	// 위와 동일 — 설정 볼륨/음소거 반영
-	CachedAmbienceAudio = UGameplayStatics::SpawnSoundAtLocation(
-		GetWorld(), Sound, Location, FRotator::ZeroRotator,
-		SoundMgr->GetFinalVolume(ESoundCategory::SFX, SoundData.VolumeMultiplier), SoundData.PitchMultiplier);
-}
-
-void ABrickFactory::StopAmbienceSound()
-{
-	if (IsValid(CachedAmbienceAudio))
-	{
-		CachedAmbienceAudio->FadeOut(0.3f, 0.0f);
-		CachedAmbienceAudio = nullptr;
 	}
 }

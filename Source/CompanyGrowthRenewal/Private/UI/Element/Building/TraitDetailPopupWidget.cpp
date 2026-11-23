@@ -73,18 +73,25 @@ void UTraitDetailPopupWidget::ConfigureForTrait(FName InTraitID, int32 InBuildin
 	UGameInstance* GI = GetGameInstance();
 	UTableManagerSubsystem* TableMgr = GI ? GI->GetSubsystem<UTableManagerSubsystem>() : nullptr;
 	UBuildingTraitManagerSubsystem* TraitMgr = GI ? GI->GetSubsystem<UBuildingTraitManagerSubsystem>() : nullptr;
-	if (!TableMgr) return;
-
 	FBuildingTraitTableRow Row;
-	if (!TableMgr->GetBuildingTraitData(InTraitID, Row)) return;
-
-	// 아이콘 = 기존 UIE_TraitCard(UItemCardWidget) 재사용 — 카드가 프레임/그림자 내장, 여기선 SetIcon 만
-	if (HeaderCard && !Row.Icon.IsNull())
+	if (!TableMgr || !TableMgr->GetBuildingTraitData(InTraitID, Row))
 	{
-		if (UTexture2D* Tex = Row.Icon.LoadSynchronous())
+		// 이전 특성 내용이 남아 다른 특성처럼 보이지 않게 비운다
+		UE_LOG(LogTemp, Warning, TEXT("[TraitDetailPopup] 특성 '%s' 의 DT_BuildingTrait 행을 찾지 못해 상세를 비운다"), *InTraitID.ToString());
+		ClearTraitContent();
+		return;
+	}
+
+	// 아이콘 = 기존 UIE_TraitCard(UItemCardWidget) 재사용 — 카드가 프레임/그림자 내장, 여기선 SetIcon 만.
+	// 행 아이콘이 비었거나 로드에 실패하면 이전 특성의 그림이 남지 않게 그림만 숨긴다
+	if (HeaderCard)
+	{
+		UTexture2D* Tex = Row.Icon.IsNull() ? nullptr : Row.Icon.LoadSynchronous();
+		if (Tex)
 		{
 			HeaderCard->SetIcon(Tex);
 		}
+		HeaderCard->SetIconVisible(Tex != nullptr);
 		HeaderCard->SetItemID(InTraitID);
 	}
 	// 헤더 카드 배경 = 등급별 Trait 버튼 스타일
@@ -160,6 +167,28 @@ void UTraitDetailPopupWidget::ConfigureForTrait(FName InTraitID, int32 InBuildin
 
 	// 세트 보너스 미리보기
 	BuildSetBonusPreview(Row, InBuildingIndex);
+}
+
+void UTraitDetailPopupWidget::ClearTraitContent()
+{
+	if (HeaderCard) HeaderCard->SetIconVisible(false);
+	if (HeaderGlow) HeaderGlow->SetColorAndOpacity(FLinearColor::Transparent);
+	if (NameText) NameText->SetText(FText::GetEmpty());
+	RarityText->SetText(FText::GetEmpty());
+	RequirementText->SetVisibility(ESlateVisibility::Collapsed);
+	EffectTargetText->SetText(FText::GetEmpty());
+	EffectValueText->SetText(FText::GetEmpty());
+	EffectDetailText->SetVisibility(ESlateVisibility::Collapsed);
+	if (SetBonusSection)   SetBonusSection->SetVisibility(ESlateVisibility::Collapsed);
+	else if (SetBonusText) SetBonusText->SetVisibility(ESlateVisibility::Collapsed);
+	if (RestrictionSection)   RestrictionSection->SetVisibility(ESlateVisibility::Collapsed);
+	else if (RestrictionText) RestrictionText->SetVisibility(ESlateVisibility::Collapsed);
+	if (TargetSlotHintText) TargetSlotHintText->SetVisibility(ESlateVisibility::Collapsed);
+
+	// 없는 특성에는 장착/해제할 대상이 없다 — SetEquipTarget 도 장착 버튼을 다시 살리지 않는다
+	bCurrentCanEquip = false;
+	if (EquipButton)   EquipButton->SetVisibility(ESlateVisibility::Collapsed);
+	if (UnequipButton) UnequipButton->SetVisibility(ESlateVisibility::Collapsed);
 }
 
 void UTraitDetailPopupWidget::SetEquipTarget(int32 TargetSlotIndex, bool bSwap, bool bNoUnlockedSlot)

@@ -182,31 +182,45 @@ void UEmployeeAnimInstance::UpdateTypingHandTargets(float DeltaSeconds)
 		return;
 	}
 
-	const auto ReadContactCurve = [this, Contact](const TCHAR* CurveName)
+	// 타이핑 직원마다 매 프레임 읽으므로 커브 이름은 한 번만 FName 으로 만든다.
+	static const FName LeftXCurve(TEXT("TypingLeftX"));
+	static const FName LeftYCurve(TEXT("TypingLeftY"));
+	static const FName LeftZCurve(TEXT("TypingLeftZ"));
+	static const FName RightXCurve(TEXT("TypingRightX"));
+	static const FName RightYCurve(TEXT("TypingRightY"));
+	static const FName RightZCurve(TEXT("TypingRightZ"));
+	static const FName LeftPitchCurve(TEXT("TypingLeftPitch"));
+	static const FName LeftYawCurve(TEXT("TypingLeftYaw"));
+	static const FName LeftRollCurve(TEXT("TypingLeftRoll"));
+	static const FName RightPitchCurve(TEXT("TypingRightPitch"));
+	static const FName RightYawCurve(TEXT("TypingRightYaw"));
+	static const FName RightRollCurve(TEXT("TypingRightRoll"));
+	static const FName MouseWeightCurve(TEXT("TypingMouseWeight"));
+	const auto ReadContactCurve = [this, Contact](const FName& CurveName)
 	{
-		return GetCurveValue(FName(CurveName)) / Contact;
+		return GetCurveValue(CurveName) / Contact;
 	};
 	const FVector LeftOffset(
-		ReadContactCurve(TEXT("TypingLeftX")),
-		ReadContactCurve(TEXT("TypingLeftY")),
-		ReadContactCurve(TEXT("TypingLeftZ")));
+		ReadContactCurve(LeftXCurve),
+		ReadContactCurve(LeftYCurve),
+		ReadContactCurve(LeftZCurve));
 	const FVector RightOffset(
-		ReadContactCurve(TEXT("TypingRightX")),
-		ReadContactCurve(TEXT("TypingRightY")),
-		ReadContactCurve(TEXT("TypingRightZ")));
+		ReadContactCurve(RightXCurve),
+		ReadContactCurve(RightYCurve),
+		ReadContactCurve(RightZCurve));
 	const FRotator LeftRotationDelta(
-		ReadContactCurve(TEXT("TypingLeftPitch")),
-		ReadContactCurve(TEXT("TypingLeftYaw")),
-		ReadContactCurve(TEXT("TypingLeftRoll")));
+		ReadContactCurve(LeftPitchCurve),
+		ReadContactCurve(LeftYawCurve),
+		ReadContactCurve(LeftRollCurve));
 	const FRotator RightRotationDelta(
-		ReadContactCurve(TEXT("TypingRightPitch")),
-		ReadContactCurve(TEXT("TypingRightYaw")),
-		ReadContactCurve(TEXT("TypingRightRoll")));
+		ReadContactCurve(RightPitchCurve),
+		ReadContactCurve(RightYawCurve),
+		ReadContactCurve(RightRollCurve));
 	const UStaticMeshComponent* Mouse = Workstation->MouseMesh;
 	const bool bValidMouse = IsValid(Mouse) && Mouse->IsVisible() && Mouse->GetStaticMesh()
 		&& Mouse->DoesSocketExist(RightWristSocket);
 	TypingMouseBlend = bValidMouse
-		? FMath::Clamp(ReadContactCurve(TEXT("TypingMouseWeight")), 0.0f, 1.0f) : 0.0f;
+		? FMath::Clamp(ReadContactCurve(MouseWeightCurve), 0.0f, 1.0f) : 0.0f;
 	const FTransform WorkerWorldTransform = WorkerMesh->GetComponentTransform();
 
 	FTransform LeftTarget = Equipment->GetSocketTransform(LeftWristSocket, RTS_World);

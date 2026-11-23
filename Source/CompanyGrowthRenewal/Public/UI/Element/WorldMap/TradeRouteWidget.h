@@ -5,11 +5,20 @@
 #include "CommonUserWidget.h"
 #include "CoreMinimal.h"
 #include "Data/WorldMapTypes.h"
+#include "Layout/SlateRect.h"
 #include "Enum/CompanyType.h"
 #include "Enum/CountryType.h"
 #include "TradeRouteWidget.generated.h"
 
 class FSlateWindowElementList;
+
+/** 국가 위치와 띄워 놓은 모형의 연결. Bounds는 모형 앵커 기준 로컬 사각형이며 이름표도 포함한다. */
+struct FCountryMapCallout
+{
+	FVector2D MapAnchor = FVector2D::ZeroVector;
+	FVector2D MarkerAnchor = FVector2D::ZeroVector;
+	FSlateRect MarkerBounds;
+};
 
 /** 한 산업에 대한 국가 하나의 생산력. 값으로 받는 이유 = 매니저 없이 ResolveRoute 를 검증하기 위해서다. */
 USTRUCT()
@@ -169,6 +178,10 @@ public:
 	/** 국가 → 정규화 앵커(0~1). 판 크기는 이 위젯이 자기 지오메트리에서 실측한다. */
 	void SetCountryAnchors(const TMap<ECountryType, FVector2D>& InAnchors);
 
+	void SetCountryCallout(ECountryType Country, const FCountryMapCallout& Callout);
+	/** 이름표 사각형에 들어가기 전에 끝나는 선. 국가 위치가 사각형 안이면 그릴 선이 없다. */
+	static TArray<FVector2D> BuildCountryCalloutLine(const FCountryMapCallout& Callout, const FVector2D& BoardSize);
+
 	void SetRoutes(const TArray<FTradeRoute>& InRoutes);
 	void SetIdleRoutes(const TArray<FTradeRoute>& InRoutes);
 
@@ -306,6 +319,7 @@ private:
 	TArray<FTradeRoute> Routes;
 	TArray<FTradeRoute> IdleRoutes;
 	TMap<ECountryType, FVector2D> CountryAnchors;
+	TMap<ECountryType, FCountryMapCallout> CountryCallouts;
 
 	TArray<FProductionRoute> ProductionRoutes;
 	TArray<FVector2D> ProductionHubAnchors;

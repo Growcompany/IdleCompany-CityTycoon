@@ -104,11 +104,11 @@ void ALegacyWorldMapGameMode::UpdateTiles()
 		NeededTiles.Add(FIntPoint(CurrentTile.X + dx, 0));
 	}
 
-	// 범위 밖 타일 삭제
+	// 범위 밖 타일 삭제. 원본 타일 (0,0)은 레벨 액터 자체라 항목을 남긴다 — 지우면 되돌아올 때 원본 위에 복사본이 겹쳐 스폰된다
 	TArray<FIntPoint> TilesToRemove;
 	for (auto& Pair : SpawnedTiles)
 	{
-		if (!NeededTiles.Contains(Pair.Key))
+		if (Pair.Key != FIntPoint(0, 0) && !NeededTiles.Contains(Pair.Key))
 		{
 			TilesToRemove.Add(Pair.Key);
 		}

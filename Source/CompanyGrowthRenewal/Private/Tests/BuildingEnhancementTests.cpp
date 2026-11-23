@@ -91,36 +91,38 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 bool FCGREmployeeCapacityTest::RunTest(const FString& Parameters)
 {
 	// ===== 출하 기본값 추적 구간 — 여기서는 어떤 노브도 재대입하지 않는다 =====
-	// 기본 구성(BaseEmployees=2 · PerAddedFloor=1.0 = 1칸 1층당 2명)이 바뀌면 이 구간이 RED 가 돼야 한다.
+	// 기본 구성(BaseEmployees=1 · PerAddedFloor=1.0 = 1칸 1층당 1명)이 바뀌면 이 구간이 RED 가 돼야 한다.
 	{
 		FBuildingData Shipped;
-		TestEqual(TEXT("[기본값] 신축 0층 상한"), Shipped.GetEmployeeCapacity(0), 2);
-		TestEqual(TEXT("[기본값] 증축 1층"), Shipped.GetEmployeeCapacity(1), 3);
-		TestEqual(TEXT("[기본값] 증축 10층"), Shipped.GetEmployeeCapacity(10), 12);
+		TestEqual(TEXT("[기본값] 신축 0층 상한"), Shipped.GetEmployeeCapacity(0), 1);
+		TestEqual(TEXT("[기본값] 증축 1층"), Shipped.GetEmployeeCapacity(1), 2);
+		TestEqual(TEXT("[기본값] 증축 10층"), Shipped.GetEmployeeCapacity(10), 11);
 
-		// 신축 상한 = 칸당 2명 정비례 (2 / 4 / 8 / 18)
+		// 신축 상한 = 칸당 1명 정비례 (1 / 2 / 4 / 9)
 		Shipped.FootprintWidthCells = 2; Shipped.FootprintDepthCells = 1;
-		TestEqual(TEXT("[기본값] 2칸"), Shipped.GetEmployeeCapacity(0), 4);
+		TestEqual(TEXT("[기본값] 2칸"), Shipped.GetEmployeeCapacity(0), 2);
 		Shipped.FootprintWidthCells = 2; Shipped.FootprintDepthCells = 2;
-		TestEqual(TEXT("[기본값] 4칸"), Shipped.GetEmployeeCapacity(0), 8);
+		TestEqual(TEXT("[기본값] 4칸"), Shipped.GetEmployeeCapacity(0), 4);
 		Shipped.FootprintWidthCells = 3; Shipped.FootprintDepthCells = 3;
-		TestEqual(TEXT("[기본값] 9칸"), Shipped.GetEmployeeCapacity(0), 18);
+		TestEqual(TEXT("[기본값] 9칸"), Shipped.GetEmployeeCapacity(0), 9);
 
 		// 증축 증가폭도 칸수 배 — 이게 큰 건물을 짓는 이유다 (4칸은 층당 +4)
 		Shipped.FootprintWidthCells = 2; Shipped.FootprintDepthCells = 2;
-		TestEqual(TEXT("[기본값] 4칸 증축 10층"), Shipped.GetEmployeeCapacity(10), 48);
+		TestEqual(TEXT("[기본값] 4칸 증축 10층"), Shipped.GetEmployeeCapacity(10), 44);
 		Shipped.FootprintWidthCells = 3; Shipped.FootprintDepthCells = 3;
-		TestEqual(TEXT("[기본값] 9칸 증축 10층"), Shipped.GetEmployeeCapacity(10), 108);
+		TestEqual(TEXT("[기본값] 9칸 증축 10층"), Shipped.GetEmployeeCapacity(10), 99);
 
 		// 스타터 프리셋 시드 책상보다 초기 인원이 적으면 빈 책상만 남는다 — 칸수별로 짝지어 본다
 		// (DT_OfficeStarterPreset 실측: 1칸 1 · 2칸 3 · 4칸 4~5 · 9칸 6)
+		// 첫 회사 1인 시작은 1칸만의 값이다 — 큰 건물은 표의 BaseEmployees 2 를 유지한다.
 		const TArray<TPair<int32, int32>> SeededDesks = { {1, 1}, {2, 3}, {4, 5}, {9, 6} };
 		for (const TPair<int32, int32>& Pair : SeededDesks)
 		{
 			FBuildingData Sized;
+			Sized.BaseEmployees = Pair.Key > 1 ? 2 : 1;
 			Sized.FootprintWidthCells = Pair.Key;
 			Sized.FootprintDepthCells = 1;
-			TestTrue(*FString::Printf(TEXT("[기본값] %d칸 신축 상한 >= 시드 책상 %d"), Pair.Key, Pair.Value),
+			TestTrue(*FString::Printf(TEXT("[표 값] %d칸 신축 상한 >= 시드 책상 %d"), Pair.Key, Pair.Value),
 				Sized.GetEmployeeCapacity(0) >= Pair.Value);
 		}
 	}

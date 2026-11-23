@@ -269,7 +269,8 @@ FTransform AOfficeInterior::WorldToOfficeLocalTransform(const FTransform& WorldT
 void AOfficeInterior::InitializeComponents()
 {
 	// 모바일은 처음 일치하는 directional 채널만 사용하므로 실내는 채널 1만 선택한다.
-	for (UStaticMeshComponent* InteriorMesh : { Floor, WallLeft, WallRight })
+	for (UStaticMeshComponent* InteriorMesh : { Floor, WallLeft, WallRight,
+		DoorWallLeft.Get(), DoorWallRight.Get(), DoorWallHeader.Get(), DoorWallSill.Get() })
 	{
 		if (InteriorMesh) InteriorMesh->SetLightingChannels(false, true, false);
 	}
@@ -828,6 +829,7 @@ void AOfficeInterior::UpdateExpansionPreview()
 			Slot->SetGenerateOverlapEvents(false);
 			Slot->SetCastShadow(false);
 			Slot->SetCanEverAffectNavigation(false);
+			Slot->SetLightingChannels(false, true, false);
 			Slot->RegisterComponent();
 		};
 

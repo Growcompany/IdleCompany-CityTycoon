@@ -22,11 +22,8 @@ namespace BrickGuide
 	constexpr int32 BoostLaborers = 5;
 	constexpr int32 CollectBricks = 6;
 
-	constexpr int64 FirstDeliveryBricks = 3;
-
-	inline int32 PhaseAfterDelivery(int32 Phase, int64 Bricks, int32 LaborerCount, int32 LaborerCapacity, int32 ExpansionLevel)
+	inline int32 PhaseAfterDelivery(int32 Phase, int64 /*Bricks*/, int32 LaborerCount, int32 LaborerCapacity, int32 ExpansionLevel)
 	{
-		if (Bricks < FirstDeliveryBricks) return Phase;
 		if (ExpansionLevel > 1 && Phase <= ExpandFactory) return BoostLaborers;
 		if (LaborerCapacity > 0 && LaborerCount >= LaborerCapacity && Phase <= AddLaborer) return ExpandFactory;
 		return Phase == ObserveLaborers ? OpenFactory : Phase;
@@ -82,18 +79,26 @@ namespace InHouseGuide
 	constexpr int32 WatchStrip  = 2;  // 개발 중 요구점수·배속 안내
 	constexpr int32 PressLaunch = 3;
 	constexpr int32 DiscardFailed = 4; // 내부 테스트 미달 ― [폐기] 후 다시 착수(추가 개발은 다이아 부족)
-}
-// M7 CollectFirstRevenue — 사무실 [뒤로] → 수입/운영 설명 → 수익 유입 관찰 (cross-map)
-namespace CollectGuide
-{
-	constexpr int32 ExitOffice   = 0;  // 사무실 [뒤로]
-	// 유입(수입 칩)과 운영 진행 게이지를 순서대로 설명한다.
-	constexpr int32 Explain      = 1;
-	// 수익이 실시간으로 들어오는 것을 지켜보는 단계. 수거 버튼이 없어져 스포트라이트 타겟이 없다.
-	constexpr int32 WatchIncome = 2;
-}
+	constexpr int32 WatchFastLine = 5; // x2 관찰 문구만 사용하며 실제 페이즈는 WatchStrip 유지
+	constexpr int32 ExplainExpectations = 6;
+	constexpr int32 StepCount = 7;
 
-// ===== 상태 도출형 걸음 (M8~M31 bDerivedGuide, 성장 도움말 공용) =====
+	inline int32 ResolveBoardPhase(bool bBoardOpen, bool bExplained)
+	{
+		return !bBoardOpen ? OpenBoard : bExplained ? PickInHouse : ExplainExpectations;
+	}
+
+	inline int32 PhaseAfterExplainTap(int32 Phase, bool bTargetsReady)
+	{
+		return Phase == ExplainExpectations && bTargetsReady ? PickInHouse : Phase;
+	}
+
+	inline bool ShouldSkipExplain(bool bPresentationReady, double ElapsedSeconds)
+	{
+		return !bPresentationReady && ElapsedSeconds >= 12.0;
+	}
+}
+// ===== 상태 도출형 걸음 (bDerivedGuide, 성장 도움말 공용) =====
 // 인덱스 = DT_Mission MentorLines/GuideLines 줄 인덱스(성장 도움말은 DT_Goal StepLines). 0 은 항상 장소 이동.
 // StepCount = 그 조건 행의 CSV 줄 수 — 줄이 모자라면 빈 말풍선이 된다.
 // 필수 튜토리얼이 대상을 더 깊이 지목하는 조건은 성장 도움말 번호가 달라 Goal 하위 네임스페이스로 따로 둔다.
@@ -115,7 +120,9 @@ namespace RaiseFloorGuide // M9 / G1 RaiseBuildingFloor
 	constexpr int32 PressBuildUp    = 3;
 	constexpr int32 CloseOtherPanel = 4;
 	constexpr int32 WatchFloorRise  = 5; // 필수 튜토리얼 전용 — 빌드업 뒤 패널을 닫아 층 상승을 보여 준다
-	constexpr int32 StepCount       = 6;
+	constexpr int32 CloseForBricks  = 6;
+	constexpr int32 HoldFactory     = 7;
+	constexpr int32 StepCount       = 8;
 }
 namespace EnhanceStatGuide // M10 EnhanceBuildingStat
 {
@@ -135,7 +142,9 @@ namespace TraitGuide // M11 / G10 EquipFirstTrait
 	constexpr int32 CloseGacha    = 5; // 뽑기 창이 관리 패널을 가린다
 	constexpr int32 OpenTraitTab  = 6; // 회사 탭 → [특성] 탭
 	constexpr int32 EquipCard     = 7;
-	constexpr int32 StepCount     = 8;
+	constexpr int32 PressTraitTab = 8;
+	constexpr int32 ConfirmEquip  = 9;
+	constexpr int32 StepCount     = 10;
 	namespace Goal { constexpr int32 ExitOffice = 0; constexpr int32 OpenGacha = 1; constexpr int32 OpenTraitTab = 2; constexpr int32 StepCount = 3; }
 }
 namespace SkinGuide // M12 / G8 EquipFirstSkin
@@ -148,7 +157,8 @@ namespace SkinGuide // M12 / G8 EquipFirstSkin
 	constexpr int32 CloseGacha    = 5;
 	constexpr int32 OpenSkinTab   = 6; // 회사 탭 → [스킨] 탭
 	constexpr int32 ApplySkin     = 7;
-	constexpr int32 StepCount     = 8;
+	constexpr int32 PressSkinTab  = 8;
+	constexpr int32 StepCount     = 9;
 	namespace Goal { constexpr int32 ExitOffice = 0; constexpr int32 OpenGacha = 1; constexpr int32 OpenSkinTab = 2; constexpr int32 StepCount = 3; }
 }
 namespace SecondDeskGuide // M13·M23 PlaceSecondDesk
@@ -193,7 +203,10 @@ namespace EquipmentGuide // M18 EquipFirstEquipment
 	constexpr int32 ConfirmReveal = 5;
 	constexpr int32 CloseGacha    = 6; // 닫혀야 직원 패널이 돌아온다
 	constexpr int32 Equip         = 7;
-	constexpr int32 StepCount     = 8;
+	constexpr int32 PickEmptySlot = 8;
+	constexpr int32 PickEquipment = 9;
+	constexpr int32 ShowAllParts  = 10;
+	constexpr int32 StepCount     = 11;
 }
 namespace DeskUpgradeGuide // M19 / G13·G18 Upgrade·PromoteFirstWorkstation
 {
@@ -223,17 +236,28 @@ namespace LaunchGoalGuide // M21 / G15·G17·G20 LaunchGoalProject
 		constexpr int32 ClosePreparationPanel = 10;
 		constexpr int32 PreparationAlternatives = 11;
 		constexpr int32 ReducePreparationBulk = 12;
+		constexpr int32 WatchDevelop = 13;
+		constexpr int32 SpeedUpDevelop = 15;
+		constexpr int32 OpenAcceleration = 16;
+		constexpr int32 UseAcceleration = 17;
+		constexpr int32 CloseAcceleration = 18;
+		constexpr int32 EnterOperatingOffice = 19;
+		constexpr int32 ExitOtherOffice = 20;
 	}
 	constexpr int32 EnterOffice = 0;
 	constexpr int32 OpenBoard   = 1;
 	constexpr int32 PickProject = 2;
 	constexpr int32 PressStart  = 3;
 	constexpr int32 PressLaunch = 4;
-	constexpr int32 WaitRunning = 5; // 앞 프로젝트 운영 중 — 기다림
-	constexpr int32 WatchDevelop = 6; // 필수 튜토리얼만 ― 목표 프로젝트 개발 중(관찰)
+	constexpr int32 WaitRunning = 5; // 가속권을 쓸 수 없는 운영 관찰
+	constexpr int32 WatchDevelop = 6; // x1 개발 배속 버튼
 	constexpr int32 PressStartRisk = 7; // 필수 튜토리얼만 ― 카드가 미달 경고로 「그래도 개발」일 때
 	constexpr int32 DiscardFailed = 8; // 필수 튜토리얼만 ― 내부 테스트 미달 창의 [폐기]
-	constexpr int32 StepCount   = 9;
+	constexpr int32 WatchDevelopFast = 9;
+	constexpr int32 OpenAcceleration = 10;
+	constexpr int32 UseAcceleration = 11;
+	constexpr int32 CloseAcceleration = 12;
+	constexpr int32 StepCount   = 13;
 }
 namespace SecondBuildingGuide // M22·M30 / G3·G6·G19 BuildSecondBuilding·BuildOnClearedPlot·BuildIndustry
 {
@@ -248,9 +272,16 @@ namespace SecondBuildingGuide // M22·M30 / G3·G6·G19 BuildSecondBuilding·Bui
 namespace AcquireGuide // M25 / G4·G11 AcquireFirstCompany·AcquireFirstPlot
 {
 	constexpr int32 ExitOffice   = 0;
-	constexpr int32 TapCompany   = 1; // 가장 싼 미인수 회사 — 필수 튜토리얼에서만 지목
-	constexpr int32 PressAcquire = 2;
-	constexpr int32 StepCount    = 3;
+	constexpr int32 OpenCityMap = 1;
+	constexpr int32 OpenCompanyTab = 2;
+	constexpr int32 ShowAllCompanies = 3;
+	constexpr int32 PickMapCompany = 4;
+	constexpr int32 GoToCompany = 5;
+	constexpr int32 TapCompany = 6; // 행이 정한 회사(못 쓰면 단독 입주 최저가) — 필수 튜토리얼에서만 지목
+	constexpr int32 PressAcquire = 7;
+	constexpr int32 UnfoldCityMap = 8;
+	constexpr int32 ShowIncome = 9; // 사무실에서 나온 뒤 운영 중인 첫 회사의 수익을 잠깐 짚는다
+	constexpr int32 StepCount = 10;
 	namespace Goal { constexpr int32 ExitOffice = 0; constexpr int32 FindTarget = 1; constexpr int32 StepCount = 2; }
 }
 namespace SkipRecoveryGuide // M26 SkipCompanyRecovery
@@ -272,32 +303,50 @@ namespace DemolishGuide // M27 / G5 DemolishFirstCompany
 	constexpr int32 StepCount     = 5;
 	namespace Goal { constexpr int32 ExitOffice = 0; constexpr int32 FindTarget = 1; constexpr int32 StepCount = 2; }
 }
-namespace PlotExplainGuide // M28 ExplainPlot
+namespace PlotPurchaseGuide // M30 AcquireFirstPlot (필수 튜토리얼 — 성장 도움말 G11 은 AcquireGuide::Goal 번호를 쓴다)
 {
-	constexpr int32 ExitOffice = 0;
-	constexpr int32 TapPlot    = 1;
-	constexpr int32 Explain    = 2; // 잠긴 [인수] 옆 설명 ― 최소 열람 시간 동안
-	constexpr int32 CloseDialog = 3;
-	constexpr int32 StepCount  = 4;
+	constexpr int32 ExitOffice    = 0;
+	constexpr int32 TapPlot       = 1; // 철거한 회사의 부지 ― 살 수 없으면 살 수 있는 가장 싼 부지
+	constexpr int32 PressPurchase = 2; // 자금이 모자라면 부족 문구
+	constexpr int32 WatchOwned    = 3; // 내 부지로 바뀌는 모습 ― 기다림
+	constexpr int32 StepCount     = 4;
 }
 namespace HQLevelUpGuide // M29 ReachHQLevel (필수 튜토리얼 — 성장 도움말 G2 는 공용 판정 번호를 쓴다)
 {
 	constexpr int32 ExitOffice    = 0;
 	constexpr int32 OpenHQ        = 1;
 	constexpr int32 OpenGrowthTab = 2;
-	constexpr int32 Explain       = 3; // PanelIntro HQManage 순차 — 그동안 미션 오버레이는 그리지 않는다
-	constexpr int32 PressLevelUp  = 4; // 조건 미달로 꺼져 있으면 부족 문구
-	constexpr int32 WatchLevelUp  = 5; // 축하 연출 — 대상 없음
-	constexpr int32 StepCount     = 6;
+	constexpr int32 PressLevelUp  = 3; // 조건 미달로 꺼져 있으면 부족 문구
+	constexpr int32 WatchLevelUp  = 4; // 축하 창 ― 아무 데나 눌러 닫는다
+	constexpr int32 StepCount     = 5;
 }
 namespace MenuTourGuide // M33 MenuTour
 {
 	constexpr int32 ExitOffice   = 0;
 	constexpr int32 OpenMenu     = 1;
-	constexpr int32 ExplainMenu  = 2; // PanelIntro MenuPanel
-	constexpr int32 CloseMenu    = 3;
-	constexpr int32 StepCount    = 4;
+	constexpr int32 CloseMenu    = 2;
+	constexpr int32 StepCount    = 3;
 }
+namespace AccelerateOperationGuide // M38·M34 AccelerateOperation
+{
+	constexpr int32 EnterOffice      = 0;
+	constexpr int32 OpenAcceleration = 1; // 운영 카드 남은 시간 옆 ≫
+	constexpr int32 UseTickets       = 2; // 가속 창 [모두 사용] — 모자라면 [1장 사용]
+	constexpr int32 ConfirmReport    = 3; // 그 회사 운영 결산 창 [확인]
+	constexpr int32 StepCount        = 4;
+}
+namespace ReinvestFactoryGuide // M35 ReinvestFactory
+{
+	constexpr int32 ExitOffice      = 0;
+	constexpr int32 OpenFactory     = 1;
+	constexpr int32 ChooseUpgrade   = 2;
+	constexpr int32 ClosePanel      = 3;
+	constexpr int32 HoldFactory     = 4;
+	constexpr int32 StepCount       = 5;
+}
+
+// M1 → 마지막 수령까지 체인 길이. DT_Mission 행 수와 같고 저작 명령·체인 시험이 함께 쓴다
+constexpr int32 TutorialMissionChainLength = 24;
 
 // 도출형 조건의 걸음 수(= DT_Mission 줄 수). 0 = 도출형 걸음표가 없는 조건
 inline int32 GetDerivedStepCount(EMissionConditionType Condition)
@@ -322,13 +371,14 @@ inline int32 GetDerivedStepCount(EMissionConditionType Condition)
 	case EMissionConditionType::BuildSecondBuilding:
 	case EMissionConditionType::BuildOnClearedPlot:
 	case EMissionConditionType::BuildIndustry:             return SecondBuildingGuide::StepCount;
-	case EMissionConditionType::AcquireFirstCompany:
-	case EMissionConditionType::AcquireFirstPlot:          return AcquireGuide::StepCount;
+	case EMissionConditionType::AcquireFirstCompany:       return AcquireGuide::StepCount;
 	case EMissionConditionType::SkipCompanyRecovery:       return SkipRecoveryGuide::StepCount;
 	case EMissionConditionType::DemolishFirstCompany:      return DemolishGuide::StepCount;
-	case EMissionConditionType::ExplainPlot:               return PlotExplainGuide::StepCount;
+	case EMissionConditionType::AcquireFirstPlot:          return PlotPurchaseGuide::StepCount;
 	case EMissionConditionType::ReachHQLevel:              return HQLevelUpGuide::StepCount;
 	case EMissionConditionType::MenuTour:                  return MenuTourGuide::StepCount;
+	case EMissionConditionType::AccelerateOperation:       return AccelerateOperationGuide::StepCount;
+	case EMissionConditionType::ReinvestFactory:           return ReinvestFactoryGuide::StepCount;
 	default:                                               return 0;
 	}
 }

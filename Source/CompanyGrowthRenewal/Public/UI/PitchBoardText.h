@@ -31,6 +31,34 @@ namespace PitchBoardText
 		return FText::FromString(WorstDisciplineName.ToString() + TEXT(" 투자 시 예상 ") + NextGrade);
 	}
 
+	struct FOutlookTipRow
+	{
+		FText Name;
+		float Score = 0.f;
+		float Target = 0.f;
+		int32 Percent = 0;
+	};
+
+	// 6칸 탭 툴팁 = 활성 분야별 점수/목표/달성률 + 출시 조건. 행 0개면 빈 문자열(호출부가 툴팁을 열지 않는다).
+	inline FString BuildTeamOutlookTip(const TArray<FOutlookTipRow>& Rows, float MinimumRatio, bool bUnmodeledEquipment)
+	{
+		if (Rows.Num() == 0) { return FString(); }
+
+		TArray<FString> Lines;
+		for (const FOutlookTipRow& TipRow : Rows)
+		{
+			// 목표는 대개 정수라 "61.0" 대신 "61" — 소수 목표만 1자리
+			const FString TargetText = FMath::IsNearlyEqual(TipRow.Target, FMath::RoundToFloat(TipRow.Target), 0.05f)
+				? FString::Printf(TEXT("%.0f"), TipRow.Target)
+				: FString::Printf(TEXT("%.1f"), TipRow.Target);
+			Lines.Add(FString::Printf(TEXT("%s  %.1f / 목표 %s  %d%%"), *TipRow.Name.ToString(), TipRow.Score, *TargetText, TipRow.Percent));
+		}
+		Lines.Add(FString());
+		Lines.Add(FString::Printf(TEXT("필요한 분야가 모두 목표의 %d%% 이상이면 출시할 수 있습니다."), FMath::RoundToInt(MinimumRatio * 100.f)));
+		if (bUnmodeledEquipment) { Lines.Add(TEXT("조건부 장비 효과는 예상 점수·등급·수익에 포함되지 않습니다.")); }
+		return FString::Join(Lines, TEXT("\n"));
+	}
+
 	/**
 	 * 6칸 중 최저 달성률(Expected/Target) 직능 1개. 카드 밴드 처방과 보드 타일이 같은 답을 내도록 결정만 모은다.
 	 * 목표 0 이하(비활성)·비유한 값 칸은 건너뛰고, 크기가 6이 아니거나 고를 칸이 없으면 false + INDEX_NONE.
@@ -69,9 +97,9 @@ namespace PitchBoardText
 		FString Grade;                // 예상 등급 글자 (개발함은 기록 등급)
 	};
 
-	inline ETileVerdict ClassifyTile(const FPitchBoardEntry& E, bool bLockedTier, bool bPreviewTier)
+	inline ETileVerdict ClassifyTile(const FPitchBoardEntry& E, bool bLockedTier, bool bPreviewTier, int32 RequiredProjectIndex = 0)
 	{
-		if (bLockedTier) { return ETileVerdict::Locked; }
+		if (bLockedTier || (RequiredProjectIndex > 0 && E.ProjectIndex != RequiredProjectIndex)) { return ETileVerdict::Locked; }
 		if (bPreviewTier) { return ETileVerdict::Preview; }
 		// 로스터 0 = 판정 자체가 없다. 미달(레드)로 칠하면 내리지도 않은 "이 팀으론 안 된다"를 내민다
 		if (!E.bHasOutlook) { return ETileVerdict::Wait; }

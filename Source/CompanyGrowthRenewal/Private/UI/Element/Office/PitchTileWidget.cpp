@@ -157,7 +157,7 @@ void UPitchTileWidget::Configure(const FPitchTileData& InData)
 				{
 					CoverMID = UMaterialInstanceDynamic::Create(MosaicMat, this);
 					CoverMID->SetScalarParameterValue(FName("CellPx"), 29.0f);   // 카드 12px 대비 굵은 ~20열
-					CoverMID->SetScalarParameterValue(FName("Bright"), 0.25f);   // 선형 밝기를 낮춰 출시 원본 커버와 구분한다.
+					CoverMID->SetScalarParameterValue(FName("Bright"), UnreleasedMosaicBright);
 				}
 			}
 			if (CoverMID)
@@ -211,8 +211,8 @@ FLinearColor UPitchTileWidget::ResolvePlateColor() const
 	{
 		return PlateMutedColor;
 	}
-	// 제품 타일의 판은 WBP 가 구운 밝은 표면 ― 틴트하지 않는다(상태는 띠가 말한다).
-	if (ProductBandSwitcher)
+	// 상태 띠가 있는 변형(제품·프로젝트)은 판 면을 WBP 가 구워 두므로 색을 곱하지 않는다.
+	if (ProductBandSwitcher || ProjectStatusSwitcher)
 	{
 		return FLinearColor::White;
 	}
@@ -236,22 +236,10 @@ void UPitchTileWidget::ApplyReleaseHistory(const FPitchTileData& InData)
 	const bool bShowStatus = InData.Verdict != PitchBoardText::ETileVerdict::Locked;
 	const bool bShowHistory = bShowStatus && InData.bHasShipped;
 	const bool bShowProjectStatus = bShowStatus && !InData.bManufacturing;
-	const FLinearColor StampColor = InData.bHasShipped ? DevelopedStampColor : UndevelopedStampColor;
-	if (Text_ReleaseState)
+	if (ProjectStatusSwitcher)
 	{
-		Text_ReleaseState->SetText(bShowProjectStatus
-			? (InData.bHasShipped ? NSLOCTEXT("PitchBoard", "TileDeveloped", "개발 완료")
-				: NSLOCTEXT("PitchBoard", "TileUndeveloped", "미개발"))
-			: FText::GetEmpty());
-		Text_ReleaseState->SetColorAndOpacity(FSlateColor(StampColor));
-		Text_ReleaseState->SetVisibility(bShowProjectStatus ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
-	}
-	if (ReleaseStampFrame)
-	{
-		FSlateBrush StampBrush = ReleaseStampFrame->Background;
-		StampBrush.OutlineSettings.Color = FSlateColor(StampColor);
-		ReleaseStampFrame->SetBrush(StampBrush);
-		ReleaseStampFrame->SetVisibility(bShowProjectStatus ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+		ProjectStatusSwitcher->SetActiveWidgetIndex(InData.bHasShipped ? 1 : 0);
+		ProjectStatusSwitcher->SetVisibility(bShowProjectStatus ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
 	}
 	const bool bShowManufacturingStatus = bShowStatus && InData.bManufacturing;
 	if (ManufacturingStatusFrame)
@@ -319,6 +307,11 @@ void UPitchTileWidget::ApplyReleaseHistory(const FPitchTileData& InData)
 			&& Badge->GetVisibility() != ESlateVisibility::Collapsed
 			&& Text_Badge->GetVisibility() != ESlateVisibility::Collapsed;
 		TileBadgeSize->SetVisibility(bGradeReady ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+	}
+	if (GradeUnknownPlate)
+	{
+		GradeUnknownPlate->SetVisibility(bShowProjectStatus && !InData.bHasShipped
+			? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
 	}
 
 	if (UWidget* ReleaseGroup = GetWidgetFromName(TEXT("ReleaseGroup")))
@@ -388,22 +381,11 @@ void UPitchTileWidget::ApplyProductBand(const FPitchTileData& InData)
 		ProductBandProgressText->SetText(FText::Format(NSLOCTEXT("PitchBoard", "ProductBandPercent", "{0}%"),
 			FText::AsNumber(FMath::FloorToInt(Fraction * 100.f))));
 	}
-	const bool bCanReserve = InData.ManufacturingMaxReservable > 0;
-	if (ProductBandReservableLabel)
-	{
-		ProductBandReservableLabel->SetVisibility(bCanReserve ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
-	}
-	if (ProductBandReservableText)
-	{
-		ProductBandReservableText->SetText(bCanReserve
-			? FText::Format(NSLOCTEXT("PitchBoard", "ProductBandCount", "{0}개"), FText::AsNumber(InData.ManufacturingMaxReservable))
-			: NSLOCTEXT("PitchBoard", "ProductBandShort", "포인트 부족"));
-	}
-	if (ProductBandSecuredText)
-	{
-		ProductBandSecuredText->SetText(FText::Format(NSLOCTEXT("PitchBoard", "ProductBandCount", "{0}개"),
-			FText::AsNumber(InData.ManufacturingSecuredQuantity)));
-	}
+	const bool bUndeveloped = BandIndex == 0;
+	if (ProductStageSwitcher) ProductStageSwitcher->SetActiveWidgetIndex(bUndeveloped ? 1 : 0);
+	if (Text_Name) Text_Name->SetColorAndOpacity(FSlateColor(bUndeveloped ? ProductUndevelopedNameColor : ProductNameColor));
+	if (CoverImage) CoverImage->SetRenderOpacity(bUndeveloped ? 0.4f : 1.f);
+	if (ProductCoverMID) ProductCoverMID->SetScalarParameterValue(TEXT("Desaturation"), bUndeveloped ? 1.f : 0.f);
 }
 
 void UPitchTileWidget::RefreshRecommendation(bool bRestartIntro)

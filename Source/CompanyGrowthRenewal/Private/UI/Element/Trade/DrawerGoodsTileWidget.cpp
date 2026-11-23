@@ -10,7 +10,7 @@ void UDrawerGoodsTileWidget::SetGoods(UTexture2D* Icon, const FText& Name, int64
 	{
 		if (Icon)
 		{
-			IconImage->SetBrushFromTexture(Icon);
+			IconImage->SetBrushFromTexture(Icon, true);
 			IconImage->SetVisibility(ESlateVisibility::HitTestInvisible);
 		}
 		else

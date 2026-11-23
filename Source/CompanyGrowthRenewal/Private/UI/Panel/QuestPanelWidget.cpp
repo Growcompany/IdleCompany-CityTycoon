@@ -83,6 +83,7 @@ void UQuestPanelWidget::NativeDestruct()
 	{
 		TabGroup->OnSelectedButtonBaseChanged.RemoveAll(this);
 		// 풀에서 재사용되는 창이라 등록을 안 풀면 같은 버튼이 다음 오픈의 새 그룹과 옛 그룹 양쪽에 남는다
+		TabGroup->SetSelectionRequired(false);
 		TabGroup->RemoveAll();
 	}
 	if (ClaimAllButton)
@@ -119,7 +120,8 @@ void UQuestPanelWidget::NativeOnActivated()
 			TGuardValue<bool> RefreshGuard(bSuppressRefresh, true);
 			if (UIMgr->ConsumePendingPanelTab() == TEXT("Lifetime") && TabGroup)
 			{
-				TabGroup->SelectButtonAtIndex(2);
+				// 시작 탭을 고르는 것은 탭 클릭이 아니다 — 창이 열리는 소리 위에 탭 누름 소리가 겹치지 않게 무음
+				TabGroup->SelectButtonAtIndex(2, /*bAllowSound=*/false);
 			}
 		}
 	}
@@ -356,7 +358,9 @@ void UQuestPanelWidget::ApplyTabInks(int32 SelectedIndex)
 	{
 		if (Tabs[Index])
 		{
-			Tabs[Index]->SetTextColor(Index == SelectedIndex ? RailInkSelected : RailInkNormal);
+			const bool bSelected = Index == SelectedIndex;
+			Tabs[Index]->SetTextColor(bSelected ? RailInkSelected : RailInkNormal);
+			Tabs[Index]->SetIconColor(bSelected ? RailIconSelected : RailIconNormal);
 		}
 	}
 }

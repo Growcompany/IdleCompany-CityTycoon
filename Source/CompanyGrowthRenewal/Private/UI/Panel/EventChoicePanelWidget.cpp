@@ -51,6 +51,11 @@ void UEventChoicePanelWidget::SetEventData(const FProjectEventData& EventData)
 
 void UEventChoicePanelWidget::HandleCardSelected(int32 ChoiceIndex)
 {
+	// 선택은 한 번만 — 첫 선택이 패널을 닫으므로 닫히는 동안 들어온 연타·다른 카드 클릭은 무시한다
+	if (!IsActivated())
+	{
+		return;
+	}
 	if (USoundManagerSubsystem* SoundMgr = GetGameInstance() ? GetGameInstance()->GetSubsystem<USoundManagerSubsystem>() : nullptr)
 	{
 		SoundMgr->PlaySound(FName("Event_CardSelect"));

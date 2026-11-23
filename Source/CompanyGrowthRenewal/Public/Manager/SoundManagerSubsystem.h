@@ -43,6 +43,10 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Sound Manager")
 	void PlaySound(FName SoundID);
 
+	/** 중단 가능한 행동 SFX. 재생 중에도 마스터/SFX 설정을 반영한다. */
+	UFUNCTION(BlueprintCallable, Category = "Sound Manager")
+	UAudioComponent* PlayActionSound(FName SoundID);
+
 	/** 게임 SFX 재생 (3D, 위치 기반) — 월드 공간 SFX. UI 는 PlayUISound 사용 */
 	UFUNCTION(BlueprintCallable, Category = "Sound Manager")
 	void PlaySoundAtLocation(FName SoundID, FVector Location);
@@ -161,4 +165,6 @@ private:
 
 	float CalculateFinalVolume(ESoundCategory Category, float VolumeMultiplier) const;
 	void UpdateMusicVolume();
+	void UpdateActionVolumes();
+	TMap<TWeakObjectPtr<UAudioComponent>, float> ActiveActionSounds;
 };

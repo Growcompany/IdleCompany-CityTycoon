@@ -1,7 +1,6 @@
 #include "Misc/AutomationTest.h"
 #include "Player/PlayerCamera.h"
 #include "UI/HUD/GuideTooltipPlacement.h"
-#include "UI/HUD/MissionGuideOverlayWidget.h"
 #include "UI/HUD/PanelIntroOverlayWidget.h"
 #include "UI/Element/Common/GuideTooltipWidget.h"
 #include "UI/HUD/GuideHoleTransition.h"
@@ -135,105 +134,64 @@ bool FCGRGuideTooltipPositionTest::RunTest(const FString& Parameters)
 	return true;
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCGRGuideTooltipAvoidanceTest,
-	"CGR.GuideTooltip.ContentAvoidance",
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCGRGuideTooltipAdjacentTest,
+	"CGR.GuideTooltip.AdjacentPlacement",
 	EAutomationTestFlags::ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
-bool FCGRGuideTooltipAvoidanceTest::RunTest(const FString& Parameters)
+bool FCGRGuideTooltipAdjacentTest::RunTest(const FString& Parameters)
 {
-	const FVector2D Tip(580., 170.);
-	const FVector2D Button(320., 100.);
-	for (const double Width : {2304., 2880., 3120.})
+	const FVector2D Screen(1920., 1080.);
+	const FVector2D Tip(424., 164.);
+	struct FCase
 	{
-		const FVector2D Screen(Width, 1440.);
-		const FVector2D Anchor(Width * 0.5, 1240.);
-		const FSlateRect Rewards(Width * 0.5 - 720., 850., Width * 0.5 + 720., 1170.);
-		const TArray<FSlateRect> Obstacles{Rewards};
+		FVector2D Center;
+		FVector2D Anchor;
+		EGuideTooltipDir Preferred;
+		EGuideTooltipDir Expected;
+		FVector2D Position;
+	};
+	const FCase Cases[] = {
+		{FVector2D(960., 540.), FVector2D(200., 100.), EGuideTooltipDir::Left, EGuideTooltipDir::Left, FVector2D(1090., 458.)},
+		{FVector2D(1720., 540.), FVector2D(200., 100.), EGuideTooltipDir::Left, EGuideTooltipDir::Right, FVector2D(1166., 458.)},
+		{FVector2D(960., 540.), FVector2D(1300., 100.), EGuideTooltipDir::Left, EGuideTooltipDir::Up, FVector2D(748., 620.)},
+		{FVector2D(960., 900.), FVector2D(1300., 100.), EGuideTooltipDir::Left, EGuideTooltipDir::Down, FVector2D(748., 656.)},
+		{FVector2D(960., 540.), FVector2D(200., 100.), EGuideTooltipDir::Down, EGuideTooltipDir::Down, FVector2D(748., 296.)},
+		{FVector2D(600., 120.), FVector2D(200., 100.), EGuideTooltipDir::Left, EGuideTooltipDir::Left, FVector2D(730., 72.)},
+	};
+	for (const FCase& Case : Cases)
+	{
 		const FGuideTooltipLayout Result = ResolveGuideTooltipLayout(
-			EGuideTooltipDir::Down, Anchor, Button, Tip, Screen, 72.f, 30.f, Obstacles);
-		TestTrue(TEXT("launch reward row remains readable at each supported width"), Result.bAvoidsContent);
-		TestTrue(TEXT("tooltip clears reward bottom or side"),
-			Result.Position.Y >= Rewards.Bottom || Result.Position.X + Tip.X <= Rewards.Left || Result.Position.X >= Rewards.Right);
-		TestTrue(TEXT("launch tooltip stays inside safe screen"), Result.Position.X >= 72. && Result.Position.Y >= 72.
-			&& Result.Position.X + Tip.X <= Width - 72. && Result.Position.Y + Tip.Y <= 1368.);
+			Case.Preferred, Case.Center, Case.Anchor, Tip, Screen, 72.f, 30.f);
+		TestTrue(TEXT("a fitting side is found"), Result.bFitsSafeArea);
+		TestEqual(TEXT("first fitting side or explicit preference"), Result.Direction, Case.Expected);
+		TestEqual(TEXT("adjacent position with only cross-axis screen slide"), Result.Position, Case.Position);
+		TestTrue(TEXT("bubble stays within the safe screen"), Result.Position.X >= 72. && Result.Position.Y >= 72.
+			&& Result.Position.X + Tip.X <= 1848. && Result.Position.Y + Tip.Y <= 1008.);
+		const FVector2D Half = Case.Anchor * 0.5;
+		TestTrue(TEXT("bubble never covers its target"), Result.Position.X >= Case.Center.X + Half.X
+			|| Result.Position.X + Tip.X <= Case.Center.X - Half.X
+			|| Result.Position.Y >= Case.Center.Y + Half.Y || Result.Position.Y + Tip.Y <= Case.Center.Y - Half.Y);
+	}
+	// t20_tut 0078: 물리 좌표를 DPI 0.75로 나눈 값이며 오른쪽 선호에도 실제 공간은 부족하다.
+	for (const double Width : {2560., 3120.})
+	{
+		const double Shift = (Width - 2560.) * 0.5;
+		const FGuideTooltipLayout Result = ResolveGuideTooltipLayout(EGuideTooltipDir::Left,
+			FVector2D(1925.67 + Shift, 1199.93), FVector2D(623.6, 174.8), FVector2D(565.33, 218.4),
+			FVector2D(Width, 1440.), 72.f, 30.f);
+		TestTrue(TEXT("M7 start bubble fits at both captured and estimated wide widths"), Result.bFitsSafeArea);
+		TestEqual(TEXT("M7 right preference falls back left when the screen is full"), Result.Direction, EGuideTooltipDir::Right);
 	}
 	{
-		const FVector2D Anchor(1152., 800.);
-		const FVector2D Screen(2304., 1440.);
-		const TArray<FSlateRect> Obstacles{FSlateRect(900., 450., 1400., 740.)};
-		const FGuideTooltipLayout Result = ResolveGuideTooltipLayout(
-			EGuideTooltipDir::Down, Anchor, Button, Tip, Screen, 72.f, 30.f, Obstacles);
-		TestTrue(TEXT("chooses unoccupied opposite side instead of covering price text"), Result.bAvoidsContent);
-		TestEqual(TEXT("tail follows resolved side"), Result.Direction, EGuideTooltipDir::Up);
+		const FGuideTooltipLayout Result = ResolveGuideTooltipLayout(EGuideTooltipDir::Left,
+			FVector2D(960., 540.), FVector2D(1700., 800.), Tip, Screen, 72.f, 30.f);
+		TestFalse(TEXT("no adjacent space is reported instead of covering the target"), Result.bFitsSafeArea);
+		TestEqual(TEXT("no-fit fallback is not pushed onto the primary axis"), Result.Position.X, 1840.);
 	}
 	{
-		const FGuideTooltipLayout Result = ResolveGuideTooltipLayout(EGuideTooltipDir::Down,
-			FVector2D(200., 120.), Button, Tip, FVector2D(2304., 1440.), 72.f, 30.f, {});
-		TestTrue(TEXT("screen-edge panel intro can flip without hiding its anchor"), Result.bAvoidsContent);
-		TestEqual(TEXT("top-edge tail points up"), Result.Direction, EGuideTooltipDir::Up);
-	}
-	{
-		// 우측 공장 패널 ― 인부 버튼이 든 자기 행과 위아래 다른 강화 행. 패널 밖 멀리 나가지 않고 자기 행 위에 놓인다
-		const FVector2D FactoryButton(2110., 720.);
-		const TArray<FSlateRect> FactoryRows{FSlateRect(1450., 170., 2260., 420.), FSlateRect(1450., 600., 2260., 840.),
-			FSlateRect(1450., 1020., 2260., 1270.)};
-		const FGuideTooltipLayout Result = ResolveGuideTooltipLayout(EGuideTooltipDir::Right,
-			FactoryButton, Button, Tip, FVector2D(2304., 1440.), 72.f, 30.f, FactoryRows);
-		const FSlateRect TipRect(Result.Position.X, Result.Position.Y, Result.Position.X + Tip.X, Result.Position.Y + Tip.Y);
-		const FSlateRect ButtonRect(FactoryButton.X - Button.X * 0.5, FactoryButton.Y - Button.Y * 0.5,
-			FactoryButton.X + Button.X * 0.5, FactoryButton.Y + Button.Y * 0.5);
-		const double GapX = FMath::Max3(0., double(ButtonRect.Left - TipRect.Right), double(TipRect.Left - ButtonRect.Right));
-		const double GapY = FMath::Max3(0., double(ButtonRect.Top - TipRect.Bottom), double(TipRect.Top - ButtonRect.Bottom));
-		TestTrue(TEXT("dense factory content keeps the tooltip next to its button"), FMath::Max(GapX, GapY) <= 30. + 48. + 1.);
-		TestTrue(TEXT("the button's own row is not content to avoid, other rows stay clear"), Result.bAvoidsContent);
-		TestEqual(TEXT("factory tooltip sits beside its button"), Result.Direction, EGuideTooltipDir::Right);
-	}
-	{
-		// 오른쪽 위 닫기(X)를 짚는데 아래가 행으로 꽉 차 있다 ― 마지막 행 밑까지 내려가지 않는다
-		const FVector2D CloseCenter(2150., 150.);
-		const FVector2D CloseSize(104., 104.);
-		const FSlateRect Rows(1300., 230., 2260., 1300.);
-		const FGuideTooltipLayout Result = ResolveGuideTooltipLayout(EGuideTooltipDir::Down,
-			CloseCenter, CloseSize, Tip, FVector2D(2304., 1440.), 72.f, 30.f, {Rows});
-		const double DistanceBelow = Result.Position.Y - (CloseCenter.Y + CloseSize.Y * 0.5);
-		const double DistanceLeft = (CloseCenter.X - CloseSize.X * 0.5) - (Result.Position.X + Tip.X);
-		TestTrue(TEXT("close-button tooltip stays beside the button"),
-			FMath::Max(DistanceBelow, DistanceLeft) <= 30. + 48. + 1.);
-	}
-	{
-		// 덮으면 안 되는 것(다른 창의 닫기 X·손 그림)은 읽는 내용보다 먼저 피한다
-		const FVector2D Anchor(1152., 800.);
-		const FVector2D Screen(2304., 1440.);
-		FGuideTooltipAvoid Avoid;
-		Avoid.Hard.Add(FSlateRect(1100., 520., 1204., 624.));   // 기본 자리(위쪽)를 지나는 닫기 X
-		Avoid.Hard.Add(FSlateRect(1000., 880., 1300., 1100.));  // 아래쪽을 덮는 손 그림
-		const FGuideTooltipLayout Result = ResolveGuideTooltipLayoutAvoiding(
-			EGuideTooltipDir::Down, Anchor, Button, Tip, Screen, 72.f, 30.f, Avoid);
-		TestEqual(TEXT("hard rects are never covered when a side is free"),
-			SumGuideTooltipOverlap(Result.Position, Tip, Avoid.Hard, 0.), 0.);
-		TestTrue(TEXT("free side is the left or right of the button"),
-			Result.Direction == EGuideTooltipDir::Left || Result.Direction == EGuideTooltipDir::Right);
-	}
-	{
-		// 같은 거리 후보 중에서는 다른 버튼보다 글자를 덮는 편을 고른다
-		const FVector2D Anchor(1152., 800.);
-		FGuideTooltipAvoid Avoid;
-		Avoid.Controls.Add(FSlateRect(992., 890., 1312., 990.));  // 바로 아래 다른 버튼
-		Avoid.Soft.Add(FSlateRect(700., 540., 1600., 735.));      // 위쪽 설명 글자
-		const FGuideTooltipLayout Result = ResolveGuideTooltipLayoutAvoiding(
-			EGuideTooltipDir::Up, Anchor, Button, Tip, FVector2D(2304., 1440.), 72.f, 30.f, Avoid);
-		TestEqual(TEXT("neighbor button stays uncovered"), SumGuideTooltipOverlap(Result.Position, Tip, Avoid.Controls, 0.), 0.);
-	}
-	{
-		// 버튼만 비워 두고 사방이 내용으로 찬 화면(버튼을 감싼 하나짜리 묶음은 대상 자신이라 피할 내용이 아니다)
-		const TArray<FSlateRect> Full{FSlateRect(0., 0., 2304., 700.), FSlateRect(0., 900., 2304., 1440.),
-			FSlateRect(0., 700., 900., 900.), FSlateRect(1404., 700., 2304., 900.)};
-		const FGuideTooltipLayout Result = ResolveGuideTooltipLayout(EGuideTooltipDir::Down,
-			FVector2D(1152., 800.), Button, Tip, FVector2D(2304., 1440.), 72.f, 30.f, Full);
-		TestFalse(TEXT("crowded fallback is not reported as unobstructed"), Result.bAvoidsContent);
-		TestTrue(TEXT("crowded fallback still keeps actionable button uncovered"),
-			Result.Position.Y + Tip.Y <= 750. || Result.Position.Y >= 850.
-			|| Result.Position.X + Tip.X <= 992. || Result.Position.X >= 1312.);
+		const FGuideTooltipLayout Result = ResolveGuideTooltipLayout(EGuideTooltipDir::Up,
+			FVector2D(960., 540.), FVector2D(200., 100.), FVector2D(1900., 164.), Screen, 72.f, 30.f);
+		TestFalse(TEXT("cross-axis overflow cannot be declared a fit"), Result.bFitsSafeArea);
 	}
 	return true;
 }
@@ -357,15 +315,15 @@ bool FCGRGuideTooltipSideTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("상단 Up 유지"),     Side(EGuideTooltipDir::Up,    FVector2D(1152.0, 100.0), Tip), Up);
 	TestEqual(TEXT("하단 Down 유지"),   Side(EGuideTooltipDir::Down,  FVector2D(1152.0, 1300.0), Tip), Down);
 
-	// ===== 자리가 없으면 반대편으로 =====
+	// ===== 자리가 없으면 오른쪽·왼쪽·아래·위 순서로 =====
 	// 좌단 건물 + Right(툴팁 왼쪽) = -583 → 클램프 72 라 Bar 를 덮는다
 	TestEqual(TEXT("좌단이면 Right→Left"), Side(EGuideTooltipDir::Right, FVector2D(150.0, 720.0), Tip), Left);
 	// 우단 건물 + Left(툴팁 오른쪽) = 2333+600 → 오른쪽 안전선 초과
 	TestEqual(TEXT("우단이면 Left→Right"), Side(EGuideTooltipDir::Left,  FVector2D(2200.0, 720.0), Tip), Right);
-	TestEqual(TEXT("하단이면 Up→Down"),    Side(EGuideTooltipDir::Up,    FVector2D(1300.0, 1300.0), Tip), Down);
-	TestEqual(TEXT("상단이면 Down→Up"),    Side(EGuideTooltipDir::Down,  FVector2D(1152.0, 120.0), Tip), Up);
+	TestEqual(TEXT("하단이면 오른쪽부터 재시도"), Side(EGuideTooltipDir::Up, FVector2D(1300.0, 1300.0), Tip), Left);
+	TestEqual(TEXT("상단이면 오른쪽부터 재시도"), Side(EGuideTooltipDir::Down, FVector2D(1152.0, 120.0), Tip), Left);
 
-	// ===== 양쪽 다 없으면 선호 유지(뒤집어도 클램프는 같으므로 방향만 튄다) =====
+	// ===== 모든 방향이 불가하면 선호 유지, Layout의 bFitsSafeArea는 false =====
 	TestEqual(TEXT("과대 툴팁은 선호 유지"),
 		Side(EGuideTooltipDir::Right, FVector2D(1152.0, 720.0), FVector2D(2400.0, 200.0)), Right);
 
@@ -386,107 +344,6 @@ bool FCGRGuideTooltipSideTest::RunTest(const FString& Parameters)
 			Center, Anchor, Tip, EGuideTooltipDir::Left, Screen, Margin, Gap);
 		TestTrue(TEXT("뒤집으면 구멍 오른쪽 바깥"), Good.X >= HoleRight);
 	}
-
-	return true;
-}
-
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(
-	FCGRGuideExplainActionTest,
-	"CGR.GuideTooltip.ExplainAction",
-	EAutomationTestFlags::ApplicationContextMask | EAutomationTestFlags::ProductFilter)
-
-bool FCGRGuideExplainActionTest::RunTest(const FString& Parameters)
-{
-	const float T = 5.0f;
-
-	// 페이즈가 아니면 무조건 Idle — 카메라/타겟 상태와 무관
-	TestEqual(TEXT("비활성"), ResolveGuideExplainAction(false, true,  true,  0.0f, T), EGuideExplainAction::Idle);
-	TestEqual(TEXT("비활성(타임아웃 초과여도)"), ResolveGuideExplainAction(false, false, false, 99.0f, T), EGuideExplainAction::Idle);
-
-	// 타겟이 모여도 카메라가 아직 이동 중이면 기다린다 — 화면 밖 대상에 구멍을 뚫지 않기 위해
-	TestEqual(TEXT("카메라 이동 중이면 Wait"), ResolveGuideExplainAction(true, true, false, 0.0f, T), EGuideExplainAction::Wait);
-
-	// 카메라가 도착해도 타겟이 안 모였으면 기다린다
-	TestEqual(TEXT("타겟 미해결이면 Wait"), ResolveGuideExplainAction(true, false, true, 0.0f, T), EGuideExplainAction::Wait);
-
-	// 둘 다 만족해야 Show
-	TestEqual(TEXT("도착 + 해결 = Show"), ResolveGuideExplainAction(true, true, true, 0.0f, T), EGuideExplainAction::Show);
-	TestEqual(TEXT("도착 + 해결이면 경과 무관 Show"), ResolveGuideExplainAction(true, true, true, 99.0f, T), EGuideExplainAction::Show);
-
-	// 타임아웃은 절대값 — 카메라가 5초 넘게 못 오면 진행 방향으로 탈출시킨다(소프트락 가드)
-	TestEqual(TEXT("경계 5.0 = Timeout"), ResolveGuideExplainAction(true, false, true, 5.0f, T), EGuideExplainAction::Timeout);
-	TestEqual(TEXT("경계 직전은 Wait"), ResolveGuideExplainAction(true, false, true, 4.999f, T), EGuideExplainAction::Wait);
-	// 경계 초과도 Timeout — >= 를 == 로 바꾸는 회귀를 잡는다(실제 누적은 정확히 경계값이 되지 않는다)
-	TestEqual(TEXT("경계 초과 = Timeout"), ResolveGuideExplainAction(true, false, true, 12.0f, T), EGuideExplainAction::Timeout);
-	TestEqual(TEXT("카메라가 안 와도 타임아웃은 걸린다"), ResolveGuideExplainAction(true, true, false, 5.0f, T), EGuideExplainAction::Timeout);
-
-	return true;
-}
-
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCGRGuideExplainStepTest,
-	"CGR.GuideTooltip.ExplainStep",
-	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
-
-bool FCGRGuideExplainStepTest::RunTest(const FString& Parameters)
-{
-	TestEqual(TEXT("0 -> 1"), ResolveNextExplainStep(0, 3), 1);
-	TestEqual(TEXT("1 -> 2"), ResolveNextExplainStep(1, 3), 2);
-	TestEqual(TEXT("마지막이면 끝"), ResolveNextExplainStep(2, 3), (int32)INDEX_NONE);
-	TestEqual(TEXT("스텝 1개면 즉시 끝"), ResolveNextExplainStep(0, 1), (int32)INDEX_NONE);
-
-	return true;
-}
-
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCGRGuideExplainReadGateTest,
-	"CGR.GuideTooltip.ExplainReadGate",
-	EAutomationTestFlags::ApplicationContextMask | EAutomationTestFlags::ProductFilter)
-
-bool FCGRGuideExplainReadGateTest::RunTest(const FString& Parameters)
-{
-	FGuideExplainReadGate Gate;
-	constexpr float ReadSeconds = 1.2f;
-	Gate.Update(0, true, 0.5f);
-	TestFalse(TEXT("first visible frame cannot skip"), Gate.CanAdvance(0, ReadSeconds));
-	Gate.Update(0, true, 0.7f);
-	TestFalse(TEXT("rapid tap before reading time"), Gate.CanAdvance(0, ReadSeconds));
-	Gate.Update(0, true, 0.51f);
-	TestTrue(TEXT("visible reading time permits tap"), Gate.CanAdvance(0, ReadSeconds));
-	Gate.Reset();
-	TestFalse(TEXT("second tap in the same frame cannot advance"), Gate.CanAdvance(0, ReadSeconds));
-	Gate.Update(1, true, 0.5f);
-	Gate.Update(1, true, 1.21f);
-	TestTrue(TEXT("next step earns its own reading time"), Gate.CanAdvance(1, ReadSeconds));
-	TestFalse(TEXT("old step cannot use next step time"), Gate.CanAdvance(0, ReadSeconds));
-	Gate.Update(2, true, 2.f);
-	TestFalse(TEXT("external step change clears old reading time"), Gate.CanAdvance(2, ReadSeconds));
-	Gate.Update(2, true, 1.21f);
-	Gate.Update(2, false, 2.f);
-	TestFalse(TEXT("hidden or moving explanation loses reading time"), Gate.CanAdvance(2, ReadSeconds));
-	Gate.Update(2, true, 0.5f);
-	TestFalse(TEXT("reappearing explanation starts over"), Gate.CanAdvance(2, ReadSeconds));
-	return true;
-}
-
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCGRGuideExplainAtomicAdvanceTest,
-	"CGR.GuideTooltip.AtomicAdvance",
-	EAutomationTestFlags::ApplicationContextMask | EAutomationTestFlags::ProductFilter)
-
-bool FCGRGuideExplainAtomicAdvanceTest::RunTest(const FString& Parameters)
-{
-	// 첫 설명을 탭해도 다음 Bar가 아직 준비되지 않았으면 현재 설명을 유지해야 한다.
-	TestEqual(TEXT("다음 타겟 미준비면 현재 설명 유지"),
-		ResolveGuideExplainAdvanceAction(0, 2, false),
-		EGuideExplainAdvanceAction::WaitForNextTarget);
-
-	// Bar가 준비된 바로 그 프레임에 스텝을 커밋한다.
-	TestEqual(TEXT("다음 타겟 준비 시 원자 전환"),
-		ResolveGuideExplainAdvanceAction(0, 2, true),
-		EGuideExplainAdvanceAction::CommitNextStep);
-
-	// 마지막 설명은 다음 타겟이 없으므로 즉시 설명 페이즈를 끝낸다.
-	TestEqual(TEXT("마지막 설명은 종료"),
-		ResolveGuideExplainAdvanceAction(1, 2, false),
-		EGuideExplainAdvanceAction::FinishExplainPhase);
 
 	return true;
 }

@@ -17,6 +17,11 @@ public:
 
 	void PushFrame(double X, double Y, double Z, double RX = 0, double RY = 0, double RZ = 0);
 	void PopFrame();
+	// 시안 공간에서 앞면을 반시계로 지정하며 현재 프레임을 적용한다.
+	void Triangle(const FVector& A, const FVector& B, const FVector& C, FColor Color);
+	// 각 꼭짓점의 시안 공간 노멀을 현재 프레임으로 변환한다.
+	void SmoothTriangle(const FVector& A, const FVector& B, const FVector& C,
+		const FVector& NormalA, const FVector& NormalB, const FVector& NormalC, FColor Color);
 
 	void Box(double W, double H, double D, FColor Color, double X, double Y, double Z, double RX = 0, double RY = 0, double RZ = 0);
 	void BoxB(double W, double H, double D, FColor Color, double X, double Y, double Z, double RY = 0);

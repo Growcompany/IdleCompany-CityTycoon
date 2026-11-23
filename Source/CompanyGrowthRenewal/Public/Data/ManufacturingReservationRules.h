@@ -4,11 +4,11 @@
 
 namespace ManufacturingReservationRules
 {
-	inline double DiscountedUnitCost(double BaseCost, double ProductionCountBonus)
+	inline double DiscountedUnitCost(double BaseCost, double ProductionEfficiencyPercent)
 	{
-		if (!FMath::IsFinite(BaseCost) || BaseCost <= 0.0 || !FMath::IsFinite(ProductionCountBonus)) return 0.0;
-		const double Bonus = FMath::Max(0.0, ProductionCountBonus);
-		return BaseCost * (8.0 / (8.0 + Bonus));
+		if (!FMath::IsFinite(BaseCost) || BaseCost <= 0.0 || !FMath::IsFinite(ProductionEfficiencyPercent)) return 0.0;
+		const double Bonus = FMath::Max(0.0, ProductionEfficiencyPercent);
+		return BaseCost / (1.0 + Bonus / 100.0);
 	}
 
 	inline bool HasValidCosts(const TArray<double>& Costs)
@@ -23,14 +23,14 @@ namespace ManufacturingReservationRules
 		return bHasRequiredField;
 	}
 
-	inline TArray<double> DiscountedCosts(const TArray<double>& BaseCosts, double ProductionCountBonus)
+	inline TArray<double> DiscountedCosts(const TArray<double>& BaseCosts, double ProductionEfficiencyPercent)
 	{
 		TArray<double> Result;
-		if (!HasValidCosts(BaseCosts) || !FMath::IsFinite(ProductionCountBonus)) return Result;
+		if (!HasValidCosts(BaseCosts) || !FMath::IsFinite(ProductionEfficiencyPercent)) return Result;
 		Result.Reserve(BaseCosts.Num());
 		for (const double Cost : BaseCosts)
 		{
-			const double Discounted = Cost > 0.0 ? DiscountedUnitCost(Cost, ProductionCountBonus) : 0.0;
+			const double Discounted = Cost > 0.0 ? DiscountedUnitCost(Cost, ProductionEfficiencyPercent) : 0.0;
 			if (!FMath::IsFinite(Discounted) || (Cost > 0.0 && Discounted <= 0.0)) return {};
 			Result.Add(Discounted);
 		}

@@ -130,13 +130,22 @@ bool FCGRFactoryRelocationFootprintTest::RunTest(const FString& Parameters)
 			TestTrue(TEXT("Changing appearance does not move the reserved center"), Fixture.Factory->GetPlacementFootprintTransform().Equals(Frame));
 			TestTrue(TEXT("Quarter turns preserve the scaled two by two area"), Fixture.Factory->GetPlacementFootprintHalfExtent().Equals(LocalHalf, 0.01));
 			const FVector BoxCenter = PlacementBox->GetComponentLocation();
-			const FVector ReservedCenter = Fixture.Factory->GetPlacementFootprintCenter();
-			TestTrue(TEXT("The Box XY center matches the reserved plot center for every stage and rotation"),
-				FVector2D(BoxCenter.X, BoxCenter.Y).Equals(FVector2D(ReservedCenter.X, ReservedCenter.Y), 0.01));
+			const FBox BodyRootBounds = StageMesh->GetBoundingBox().TransformBy(Body->GetRelativeTransform());
+			const FVector ExpectedClickCenter = Fixture.Factory->GetActorTransform().TransformPosition(BodyRootBounds.GetCenter());
+			TestTrue(TEXT("Click box follows the displayed body center for every stage and rotation"),
+				BoxCenter.Equals(ExpectedClickCenter, 0.01));
 			const FVector BoxHalfExtent = PlacementBox->GetScaledBoxExtent();
-			TestTrue(TEXT("The Box covers the scaled two by two plot for every stage and rotation"),
-				FVector2D(BoxHalfExtent.X, BoxHalfExtent.Y).Equals(LocalHalf, 0.01));
+			TestTrue(TEXT("Click box follows the displayed body size rather than the reserved plot"),
+				BoxHalfExtent.Equals(BodyRootBounds.GetExtent(), 0.01));
 			TestTrue(TEXT("The Box rotates with the reserved plot"), PlacementBox->GetComponentQuat().Equals(Frame.GetRotation(), 0.0001));
+			if (Stage == 1)
+			{
+				FVector EmptyPlotPoint = Frame.TransformPosition(FVector(LocalHalf.X * 0.95, LocalHalf.Y * 0.95, 0.f));
+				EmptyPlotPoint.Z = ExpectedClickCenter.Z;
+				const FVector BoxLocalPoint = PlacementBox->GetComponentTransform().InverseTransformPosition(EmptyPlotPoint);
+				TestFalse(TEXT("Empty reserved ground outside the initial body does not select the factory"),
+					FMath::PointBoxIntersection(BoxLocalPoint, FBox(-PlacementBox->GetUnscaledBoxExtent(), PlacementBox->GetUnscaledBoxExtent())));
+			}
 			const FBox Bounds = StageMesh->GetBoundingBox();
 			for (const float X : { Bounds.Min.X, Bounds.Max.X })
 			{

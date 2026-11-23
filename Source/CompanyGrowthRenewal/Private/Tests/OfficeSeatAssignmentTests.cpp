@@ -18,7 +18,6 @@ FWorkstationSaveData Workstation(int32 EmployeeID)
 	FWorkstationSaveData Result;
 	FChairSlotState Chair;
 	Chair.OccupantEmployeeID = EmployeeID;
-	Chair.CurrentSkinID = TEXT("ChairSkinFixture");
 	Result.ChairStates.Add(Chair);
 	return Result;
 }
@@ -38,7 +37,6 @@ bool FCGROfficeSavedSeatValidationTest::RunTest(const FString& Parameters)
 	FWorkstationSaveData MissingEmployee = Workstation(1);
 	OfficeSeatAssignmentRules::ValidateSavedSeats(MissingEmployee, Roster, 4, SeatedEmployees);
 	TestEqual(TEXT("Missing employee leaves a usable empty seat"), MissingEmployee.ChairStates[0].OccupantEmployeeID, INDEX_NONE);
-	TestEqual(TEXT("Clearing an assignment preserves chair skin"), MissingEmployee.ChairStates[0].CurrentSkinID, FName(TEXT("ChairSkinFixture")));
 
 	FWorkstationSaveData ValidEmployee = Workstation(14);
 	OfficeSeatAssignmentRules::ValidateSavedSeats(ValidEmployee, Roster, 4, SeatedEmployees);

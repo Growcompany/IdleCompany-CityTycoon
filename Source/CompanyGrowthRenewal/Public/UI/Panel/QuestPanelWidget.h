@@ -117,10 +117,16 @@ protected:
 
 	// 레일 탭 글자 ― 버튼의 TextColor 가 스타일 글자색을 덮으므로 선택 상태에 맞춰 직접 싣는다
 	UPROPERTY(EditAnywhere, Category = "Style|Rail")
-	FSlateColor RailInkSelected = FSlateColor(FLinearColor::White);
+	FSlateColor RailInkSelected = FSlateColor(FLinearColor(FColor(0xDC, 0xEB, 0xFA)));
 
 	UPROPERTY(EditAnywhere, Category = "Style|Rail")
-	FSlateColor RailInkNormal = FSlateColor(FLinearColor(FColor(0x8E, 0x9A, 0xAD)));
+	FSlateColor RailInkNormal = FSlateColor(FLinearColor(FColor(0x8C, 0x97, 0xAA)));
+
+	UPROPERTY(EditAnywhere, Category = "Style|Rail")
+	FLinearColor RailIconSelected = FLinearColor::White;
+
+	UPROPERTY(EditAnywhere, Category = "Style|Rail")
+	FLinearColor RailIconNormal = FLinearColor(FColor(0x8C, 0x97, 0xAA));
 
 private:
 	UFUNCTION()

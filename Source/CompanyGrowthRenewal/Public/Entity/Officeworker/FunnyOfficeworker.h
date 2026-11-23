@@ -293,9 +293,6 @@ private:
 	// 표정 행 조회 — 런타임=TableManagerSubsystem 캐시, 에디터 프리뷰(게임인스턴스 없음)=DT 직접 로드.
 	const FFunnyExpressionTable* FindFaceExpressionRow(EWorkerFaceExpression Expression) const;
 
-	// 코스메틱 6종 소켓-상대 트랜스폼을 BP 튜닝값(*Xform)으로 적용. ApplyWorkerCosmetics / OnConstruction 에서 호출.
-	void FitAllCosmetics();
-
 	// 코스메틱 행 조회 — 런타임=TableManagerSubsystem 캐시, 에디터(게임인스턴스 없음)=DT_WorkerCosmetic 직접 로드 폴백.
 	bool ResolveCosmeticRow(EEmployeeDepartment Department, EEmployeeRank Rank, EGachaTier Tier,
 		FFunnyWorkerCosmeticTable& OutRow) const;

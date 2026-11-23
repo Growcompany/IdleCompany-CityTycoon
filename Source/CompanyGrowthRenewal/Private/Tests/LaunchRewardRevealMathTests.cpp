@@ -11,7 +11,7 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 
-// 아이템 보상의 수량은 Amount 가 아니라 ItemAmount 다 (ULaunchLootManagerSubsystem::RollAndGrant 와 동일 계약)
+// 아이템 보상의 수량은 Amount 가 아니라 ItemAmount 다 (ULaunchLootManagerSubsystem::RollLoot 와 동일 계약)
 static FMissionReward MakeItem(EItemType Type, int32 Amount = 1)
 {
 	FMissionReward R;

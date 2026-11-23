@@ -1,8 +1,8 @@
 ﻿// Fill out your copyright notice in the Description page of Project Settings.
 
 #include "UI/Element/Office/OfficeRecruitmentCardWidget.h"
-#include "Global/CGDevSettings.h"
 #include "UI/Element/Common/StatRowWidget.h"
+#include "UI/Element/Employee/EmployeeRosterCardWidget.h"
 #include "Components/WidgetSwitcher.h"
 #include "Components/VerticalBox.h"
 #include "Components/Image.h"
@@ -12,12 +12,14 @@
 #include "Core/CGGameInstance.h"
 #include "Enum/WidgetType.h"
 #include "Table/UIIconData.h"
-#include "IImageWrapper.h"
-#include "IImageWrapperModule.h"
-#include "Misc/FileHelper.h"
-#include "Misc/Paths.h"
 #include "Engine/Texture2D.h"
 #include "Components/Border.h"
+
+namespace OfficeRecruitmentCardDetail
+{
+	// 촬영 PNG 원본(288×384)을 예산으로 둬 이 카드가 그려 온 원본 해상도를 유지한다
+	const FVector2D PortraitBudget(288.f, 384.f);
+}
 
 void UOfficeRecruitmentCardWidget::NativeConstruct()
 {
@@ -261,57 +263,19 @@ void UOfficeRecruitmentCardWidget::UpdateStatDisplay()
 
 void UOfficeRecruitmentCardWidget::LoadPortraitImage(int32 EmployeeID)
 {
-	FString BasePath = FPaths::ProjectSavedDir();
-	FString FilePath = BasePath / UCGDevSettings::GetPortraitFolderName() / (FString::FromInt(EmployeeID) + TEXT(".png"));
-
-	if (!FPaths::FileExists(FilePath))
+	if (!EntityImage)
 	{
-		UE_LOG(LogTemp, Warning, TEXT("[OfficeRecruitmentCardWidget] Portrait not found: %s"), *FilePath);
 		return;
 	}
 
-	TArray<uint8> RawFileData;
-	if (!FFileHelper::LoadFileToArray(RawFileData, *FilePath))
+	UTexture2D* Portrait = UEmployeeRosterCardWidget::GetCachedPortrait(EmployeeID, OfficeRecruitmentCardDetail::PortraitBudget);
+	if (!Portrait)
 	{
-		UE_LOG(LogTemp, Error, TEXT("[OfficeRecruitmentCardWidget] Failed to load portrait: %s"), *FilePath);
+		UE_LOG(LogTemp, Warning, TEXT("[OfficeRecruitmentCardWidget] Portrait not available - EmployeeID: %d"), EmployeeID);
 		return;
 	}
 
-	IImageWrapperModule& ImageWrapperModule = FModuleManager::LoadModuleChecked<IImageWrapperModule>(FName("ImageWrapper"));
-	TSharedPtr<IImageWrapper> ImageWrapper = ImageWrapperModule.CreateImageWrapper(EImageFormat::PNG);
-
-	if (!ImageWrapper.IsValid() || !ImageWrapper->SetCompressed(RawFileData.GetData(), RawFileData.Num()))
-	{
-		UE_LOG(LogTemp, Error, TEXT("[OfficeRecruitmentCardWidget] Failed to decompress PNG: %s"), *FilePath);
-		return;
-	}
-
-	TArray<uint8> UncompressedBGRA;
-	if (!ImageWrapper->GetRaw(ERGBFormat::BGRA, 8, UncompressedBGRA))
-	{
-		UE_LOG(LogTemp, Error, TEXT("[OfficeRecruitmentCardWidget] Failed to get raw image data: %s"), *FilePath);
-		return;
-	}
-
-	UTexture2D* Texture = UTexture2D::CreateTransient(
-		ImageWrapper->GetWidth(),
-		ImageWrapper->GetHeight(),
-		PF_B8G8R8A8
-	);
-
-	if (!Texture)
-	{
-		UE_LOG(LogTemp, Error, TEXT("[OfficeRecruitmentCardWidget] Failed to create texture"));
-		return;
-	}
-
-	void* TextureData = Texture->GetPlatformData()->Mips[0].BulkData.Lock(LOCK_READ_WRITE);
-	FMemory::Memcpy(TextureData, UncompressedBGRA.GetData(), UncompressedBGRA.Num());
-	Texture->GetPlatformData()->Mips[0].BulkData.Unlock();
-	Texture->UpdateResource();
-
-	EntityImage->SetBrushFromTexture(Texture);
-	UE_LOG(LogTemp, Log, TEXT("[OfficeRecruitmentCardWidget] Portrait loaded: %s"), *FilePath);
+	EntityImage->SetBrushFromTexture(Portrait);
 }
 
 void UOfficeRecruitmentCardWidget::LoadDepartmentImage(EEmployeeDepartment Department)

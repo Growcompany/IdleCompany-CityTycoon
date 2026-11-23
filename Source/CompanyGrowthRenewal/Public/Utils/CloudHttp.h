@@ -7,6 +7,9 @@
 
 class FJsonObject;
 
+/** 봉투 `serverTime`(unix초) 관측. 게임 스레드에서만 방송된다 */
+DECLARE_MULTICAST_DELEGATE_OneParam(FOnCloudServerTimeObserved, int64 /*ServerUnix*/);
+
 /**
  * 서버 응답 봉투(설계서 §6.0) 파싱 결과.
  * 구글 ID 플랫폼처럼 봉투가 아닌 응답도 Root/HttpStatus 로 그대로 읽을 수 있다.
@@ -66,6 +69,9 @@ public:
 	static FString GetClientVersion();
 	static FString GetClientBuild();
 
+	/** ini 플랫폼 이름("Windows"/"Android"/"IOS" …) ― 서버가 로그인 기록에 남긴다 */
+	static FString GetClientPlatform();
+
 	static void ApplyCommonHeaders(
 		const TSharedRef<IHttpRequest, ESPMode::ThreadSafe>& Request,
 		const FString& IdToken,
@@ -74,4 +80,10 @@ public:
 	static bool ParseEnvelope(int32 HttpStatus, const FString& Body, FCloudResponse& OutResponse);
 
 	static void Send(const FCloudRequest& Request, TFunction<void(const FCloudResponse&)> OnDone);
+
+	/**
+	 * `Send` 가 받은 모든 봉투 응답의 `serverTime > 0` 을 방송한다(`/auth/exchange` 포함, 실패 응답도).
+	 * 호출부마다 시계를 부르게 하면 누락이 생겨 한곳에서 관측한다 ― 게임 시계의 샘플 공급원이다.
+	 */
+	static FOnCloudServerTimeObserved& OnServerTimeObserved();
 };

@@ -54,6 +54,15 @@ void USoundManagerSubsystem::Deinitialize()
 		MusicAudioComponent->Stop();
 	}
 
+	for (const auto& Entry : ActiveActionSounds)
+	{
+		if (UAudioComponent* Audio = Entry.Key.Get())
+		{
+			Audio->Stop();
+			Audio->DestroyComponent();
+		}
+	}
+	ActiveActionSounds.Empty();
 	Super::Deinitialize();
 }
 
@@ -222,6 +231,34 @@ void USoundManagerSubsystem::PlaySound(FName SoundID)
 	);
 }
 
+UAudioComponent* USoundManagerSubsystem::PlayActionSound(FName SoundID)
+{
+	bool bFound = false;
+	const FGameSFXTable SoundData = GetGameSFXData(SoundID, bFound);
+	if (!bFound || SoundData.Sound.IsNull() || !GetWorld()
+		|| !FMath::IsFinite(SoundData.PitchMultiplier) || SoundData.PitchMultiplier <= 0.f) return nullptr;
+	USoundBase* ActionSound = SoundData.Sound.LoadSynchronous();
+	if (!ActionSound) return nullptr;
+	UpdateActionVolumes();
+	UAudioComponent* Audio = UGameplayStatics::SpawnSound2D(this, ActionSound,
+		CalculateFinalVolume(ESoundCategory::SFX, SoundData.VolumeMultiplier), SoundData.PitchMultiplier,
+		0.f, nullptr, false, true);
+	if (Audio) ActiveActionSounds.Add(Audio, SoundData.VolumeMultiplier);
+	return Audio;
+}
+
+void USoundManagerSubsystem::UpdateActionVolumes()
+{
+	for (auto It = ActiveActionSounds.CreateIterator(); It; ++It)
+	{
+		if (UAudioComponent* Audio = It.Key().Get())
+		{
+			Audio->SetVolumeMultiplier(CalculateFinalVolume(ESoundCategory::SFX, It.Value()));
+		}
+		else It.RemoveCurrent();
+	}
+}
+
 void USoundManagerSubsystem::PlaySoundWithVolume(FName SoundID, float VolumeScale, float PitchScale)
 {
 	bool bSuccess = false;
@@ -355,10 +392,10 @@ void USoundManagerSubsystem::PlayMusic(EMusicType MusicType, bool bForceRestart)
 		return;
 	}
 
-	float FinalVolume = CalculateFinalVolume(ESoundCategory::Music, 1.0f);
+	float FinalVolume = CalculateFinalVolume(ESoundCategory::Music, MusicData.VolumeMultiplier);
 
 	// CreateSound2D: AudioComponent 만 만들고 자동 활성화 안 함 → World audio device 에 정상 attach.
-	// 이후 FadeIn 이 0 → FinalVolume 페이드와 함께 재생 시작
+	// 최종 볼륨은 컴포넌트에 적용하고 페이드 비율만 0에서 1로 올린다.
 	MusicAudioComponent = UGameplayStatics::CreateSound2D(
 		World, LoadedMusic, FinalVolume, 1.0f, 0.0f, nullptr, false);
 
@@ -367,7 +404,7 @@ void USoundManagerSubsystem::PlayMusic(EMusicType MusicType, bool bForceRestart)
 		return;
 	}
 
-	MusicAudioComponent->FadeIn(MusicData.FadeInDuration, FinalVolume);
+	MusicAudioComponent->FadeIn(MusicData.FadeInDuration, 1.0f);
 
 	CurrentMusicType = MusicType;
 }
@@ -386,6 +423,7 @@ void USoundManagerSubsystem::SetMasterVolume(float Volume)
 {
 	AudioSettings.MasterVolume = FMath::Clamp(Volume, 0.0f, 1.0f);
 	UpdateMusicVolume();
+	UpdateActionVolumes();
 	OnVolumeChanged.Broadcast(ESoundCategory::Master, AudioSettings.MasterVolume);
 	UE_LOG(LogTemp, Log, TEXT("Master volume set to: %f"), AudioSettings.MasterVolume);
 	PushAudioToSaveCache();
@@ -400,9 +438,11 @@ void USoundManagerSubsystem::SetCategoryVolume(ESoundCategory Category, float Vo
 	case ESoundCategory::Music:
 		AudioSettings.MusicVolume = Volume;
 		UpdateMusicVolume();
+		UpdateActionVolumes();
 		break;
 	case ESoundCategory::SFX:
 		AudioSettings.SFXVolume = Volume;
+		UpdateActionVolumes();
 		break;
 	case ESoundCategory::UI:
 		AudioSettings.UIVolume = Volume;
@@ -423,6 +463,7 @@ void USoundManagerSubsystem::SetMuted(bool bMute)
 {
 	AudioSettings.bMuted = bMute;
 	UpdateMusicVolume();
+	UpdateActionVolumes();
 	OnVolumeChanged.Broadcast(ESoundCategory::Master, bMute ? 0.0f : AudioSettings.MasterVolume);
 	UE_LOG(LogTemp, Log, TEXT("Muted: %s"), bMute ? TEXT("true") : TEXT("false"));
 	PushAudioToSaveCache();
@@ -437,6 +478,7 @@ void USoundManagerSubsystem::SetCategoryMuted(ESoundCategory Category, bool bMut
 {
 	AudioSettings.SetCategoryMuted(Category, bMute);
 	UpdateMusicVolume();
+	UpdateActionVolumes();
 	OnVolumeChanged.Broadcast(Category, AudioSettings.GetVolumeForCategory(Category));
 	PushAudioToSaveCache();
 }
@@ -450,6 +492,7 @@ void USoundManagerSubsystem::ApplyAudioSettings(const FGameAudioSettings& NewSet
 {
 	AudioSettings = NewSettings;
 	UpdateMusicVolume();
+	UpdateActionVolumes();
 	UE_LOG(LogTemp, Log, TEXT("Audio settings applied"));
 }
 
@@ -493,6 +536,7 @@ void USoundManagerSubsystem::LoadAudioSettings()
 		{
 			AudioSettings = SaveData->GameData.AudioSettings;
 			UpdateMusicVolume();
+			UpdateActionVolumes();
 			UE_LOG(LogTemp, Log, TEXT("Audio settings loaded"));
 		}
 		else
@@ -547,7 +591,8 @@ void USoundManagerSubsystem::UpdateMusicVolume()
 {
 	if (MusicAudioComponent)
 	{
-		float FinalVolume = CalculateFinalVolume(ESoundCategory::Music, 1.0f);
+		const FMusicTable* MusicData = MusicTable.Find(CurrentMusicType);
+		float FinalVolume = CalculateFinalVolume(ESoundCategory::Music, MusicData ? MusicData->VolumeMultiplier : 1.0f);
 		MusicAudioComponent->SetVolumeMultiplier(FinalVolume);
 	}
 }

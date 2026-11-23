@@ -17,14 +17,14 @@ void UHQIndustryCardWidget::SetIndustry(const FCompanyInfoTable& Info, EHQIndust
 	if (NameText) NameText->SetText(Info.DisplayName);
 	if (CategoryText) CategoryText->SetText(Info.CategoryLabel);
 
-	const FLinearColor Top = bLocked ? LockedRibbonTop : HQIndustryPalette::RibbonTop(Info.AccentColor);
-	const FLinearColor Bottom = bLocked ? LockedRibbonBottom : HQIndustryPalette::RibbonBottom(Info.AccentColor);
-	if (RibbonBorder) RibbonBorder->SetBrushColor(Bottom);
-	if (RibbonSheen) RibbonSheen->SetColorAndOpacity(Top);
+	const FLinearColor Accent = bLocked ? LockedAccent : HQIndustryPalette::RibbonTop(Info.AccentColor);
+	if (RibbonBorder) RibbonBorder->SetBrushColor(RibbonColor);
+	if (RibbonSheen) RibbonSheen->SetColorAndOpacity(RibbonSheenColor);
+	if (RibbonAccent) RibbonAccent->SetColorAndOpacity(Accent);
 	if (NotchRing)
 	{
 		FSlateBrush RingBrush = NotchRing->GetBrush();
-		RingBrush.OutlineSettings.Color = FSlateColor(Top);
+		RingBrush.OutlineSettings.Color = FSlateColor(Accent);
 		NotchRing->SetBrush(RingBrush);
 	}
 	if (LockBadge) LockBadge->SetVisibility(bLocked ? ESlateVisibility::SelfHitTestInvisible : ESlateVisibility::Collapsed);
@@ -63,10 +63,10 @@ void UHQIndustryCardWidget::SetIndustry(const FCompanyInfoTable& Info, EHQIndust
 		}
 	}
 
-	if (StatusStrip) StatusStrip->SetBrushColor(bOperating ? HQIndustryPalette::StripFill(Info.AccentColor) : NeutralStripColor);
+	if (StatusStrip) StatusStrip->SetBrushColor(bOperating ? OperatingStripColor : NeutralStripColor);
 	if (StatusText)
 	{
-		StatusText->SetColorAndOpacity(FSlateColor(bOperating ? HQIndustryPalette::StripInk(Info.AccentColor) : NeutralStripInk));
+		StatusText->SetColorAndOpacity(FSlateColor(bOperating ? OperatingStripInk : NeutralStripInk));
 		StatusText->SetText(bOperating ? NSLOCTEXT("HQ", "IndustryOperating", "운영 중")
 			: bLocked ? NSLOCTEXT("HQ", "IndustryLocked", "잠김")
 			: NSLOCTEXT("HQ", "IndustryNoBuilding", "빌딩 0개"));

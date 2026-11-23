@@ -68,8 +68,10 @@ namespace
 	constexpr float SfGlintInterval = 1.7f;
 	constexpr float SfGlintDuration = 0.32f;
 
-	// v4 스택바: 세그먼트 폭 = 확률(HBox Fill 값), 좁으면 라벨 생략, 0% = 세그먼트째 접기
-	void SetOddsSegment(UTextBlock* RowText, UBorder* Segment, const TCHAR* Label, float Probability)
+	// v4 스택바: 세그먼트 폭 = 확률(HBox Fill 값), 0% = 세그먼트째 접기.
+	// 칸 안에는 글자를 두지 않는다 ― 확률 값은 막대 아래 숫자 줄(SetOddsNumber) 하나로만 말한다.
+	// 빈 글자도 한 줄 높이를 차지하므로 막대 두께는 그대로다
+	void SetOddsSegment(UTextBlock* RowText, UBorder* Segment, float Probability)
 	{
 		if (!RowText)
 		{
@@ -93,9 +95,23 @@ namespace
 				SegSlot->SetSize(SegSize);
 			}
 		}
-		RowText->SetText(Probability >= 0.18f
-			? FText::FromString(FString::Printf(TEXT("%s %d%%"), Label, FMath::RoundToInt(Probability * 100.f)))
-			: FText::GetEmpty());
+		RowText->SetText(FText::GetEmpty());
+	}
+
+	void SetOddsNumber(UTextBlock* NumberText, const TCHAR* Label, float Probability)
+	{
+		if (!NumberText)
+		{
+			return;
+		}
+		if (Probability <= KINDA_SMALL_NUMBER)
+		{
+			NumberText->SetVisibility(ESlateVisibility::Collapsed);
+			return;
+		}
+		NumberText->SetVisibility(ESlateVisibility::HitTestInvisible);
+		NumberText->SetText(FText::Format(NSLOCTEXT("EnhanceStarforce", "OddsNumber", "{0} {1}"),
+			FText::FromString(Label), UGlobalUtilFunctions::FormatProbabilityPercent(Probability * 100.f)));
 	}
 }
 
@@ -106,6 +122,11 @@ void UEnhanceStarforceModalWidget::NativeConstruct()
 	if (UGameInstance* GI = GetGameInstance())
 	{
 		EmployeeManager = GI->GetSubsystem<UEmployeeManager>();
+	}
+	if (!OddsSuccessNumber || !OddsMaintainNumber || !OddsDowngradeNumber)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[EnhanceStarforce] %s: 막대 아래 숫자 칸(Odds*Number) 없음 ― Tools/ProbabilityInfo/author_existing_wbp.py enhance 저작 필요"),
+			*GetClass()->GetName());
 	}
 
 	if (EnhanceActionButton)
@@ -124,6 +145,11 @@ void UEnhanceStarforceModalWidget::NativeConstruct()
 	{
 		BgBtn->OnClicked.AddDynamic(this, &UEnhanceStarforceModalWidget::OnCloseDelegate);
 	}
+
+	// 셰이크 대상 = 루트 오버레이(카드+플래시+버스트), 구 트리면 카드 박스
+	UWidget* ShakeTarget = GetWidgetFromName(TEXT("ModalRootOverlay"));
+	ShakeTargetWidget = ShakeTarget ? ShakeTarget : GetWidgetFromName(TEXT("ModalCardBox"));
+	LevelGlowWidget = GetWidgetFromName(TEXT("LevelGlowImg"));
 
 	// 비활성 오버레이라 NativeOnActivated 등장 트윈이 안 돌아감 — 여기서 직접 (매 오픈 새 인스턴스)
 	StartAppearTween();
@@ -367,12 +393,7 @@ void UEnhanceStarforceModalWidget::NativeTick(const FGeometry& MyGeometry, float
 		ShakeElapsed += InDeltaTime;
 		const float T = FMath::Clamp(ShakeElapsed / SfShakeDuration, 0.f, 1.f);
 		// 화면 전체 임팩트 — 루트 오버레이(카드+플래시+버스트)째 흔들기, 구 카드 단독 셰이크 대체
-		UWidget* ShakeTarget = GetWidgetFromName(TEXT("ModalRootOverlay"));
-		if (!ShakeTarget)
-		{
-			ShakeTarget = GetWidgetFromName(TEXT("ModalCardBox"));
-		}
-		if (ShakeTarget)
+		if (UWidget* ShakeTarget = ShakeTargetWidget.Get())
 		{
 			const float Offset = FMath::Sin(T * 30.f) * ShakeAmplitude * (1.f - T);
 			ShakeTarget->SetRenderTranslation(FVector2D(T >= 1.f ? 0.f : Offset, 0.f));
@@ -491,7 +512,7 @@ void UEnhanceStarforceModalWidget::NativeTick(const FGeometry& MyGeometry, float
 	}
 
 	// 다음 레벨 숫자 배후 글로우 브리딩 (정지 상태 밀도 — 트리 LevelGlowImg, 미배선 WBP 무해)
-	if (UWidget* LvGlow = GetWidgetFromName(TEXT("LevelGlowImg")))
+	if (UWidget* LvGlow = LevelGlowWidget.Get())
 	{
 		LvGlow->SetRenderOpacity(0.45f + 0.18f * FMath::Sin(VfxTime * 1.8f));
 	}
@@ -808,9 +829,12 @@ void UEnhanceStarforceModalWidget::Rebuild()
 	{
 		EmployeeManager->GetEnhanceOdds(E, Success, Maintain, Downgrade);
 	}
-	SetOddsSegment(OddsSuccessText, OddsSuccessChip, TEXT("성공"), Success);
-	SetOddsSegment(OddsMaintainText, OddsMaintainChip, TEXT("유지"), Maintain);
-	SetOddsSegment(OddsDowngradeText, OddsDowngradeChip, TEXT("하락"), Downgrade);
+	SetOddsSegment(OddsSuccessText, OddsSuccessChip, Success);
+	SetOddsSegment(OddsMaintainText, OddsMaintainChip, Maintain);
+	SetOddsSegment(OddsDowngradeText, OddsDowngradeChip, Downgrade);
+	SetOddsNumber(OddsSuccessNumber, TEXT("성공"), Success);
+	SetOddsNumber(OddsMaintainNumber, TEXT("유지"), Maintain);
+	SetOddsNumber(OddsDowngradeNumber, TEXT("하락"), Downgrade);
 	if (OddsMaintainChip)
 	{
 		FSlateBrush MaintainBrush = OddsMaintainChip->Background;
@@ -823,17 +847,24 @@ void UEnhanceStarforceModalWidget::Rebuild()
 	{
 		OddsBar->SetVisibility(bCanTry ? ESlateVisibility::SelfHitTestInvisible : ESlateVisibility::Collapsed);
 	}
+	if (UWidget* OddsNumbers = GetWidgetFromName(TEXT("OddsNumberRow")))
+	{
+		OddsNumbers->SetVisibility(bCanTry ? ESlateVisibility::SelfHitTestInvisible : ESlateVisibility::Collapsed);
+	}
 	// 글로스 밴드는 별도 오버레이라 바 숨김에 같이 따라가야 함
 	if (UWidget* OddsGloss = GetWidgetFromName(TEXT("OddsGloss")))
 	{
 		OddsGloss->SetVisibility(bCanTry ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
 	}
 
-	const int64 Cost = bCanTry ? UEmployeeManager::GetEnhanceCost(E) : 0;
+	const bool bTutorialFree = bCanTry && EmployeeManager && EmployeeManager->IsTutorialFreeEnhance(E);
+	const int64 Cost = bCanTry && !bTutorialFree ? UEmployeeManager::GetEnhanceCost(E) : 0;
+	const FText FreeLabel = NSLOCTEXT("EnhanceStarforce", "TutorialFreeCost", "무료");
 	if (CostChip)
 	{
 		CostChip->SetVisibility(bCanTry ? ESlateVisibility::SelfHitTestInvisible : ESlateVisibility::Collapsed);
 		CostChip->SetValue(Cost);
+		CostChip->SetLabelOverride(bTutorialFree ? FreeLabel : FText::GetEmpty());
 	}
 	if (CostRow)
 	{
@@ -841,7 +872,7 @@ void UEnhanceStarforceModalWidget::Rebuild()
 	}
 	if (CostValueText)
 	{
-		CostValueText->SetText(UGlobalUtilFunctions::FormatExactNumber(Cost));
+		CostValueText->SetText(bTutorialFree ? FreeLabel : UGlobalUtilFunctions::FormatExactNumber(Cost));
 	}
 
 	if (EnhanceActionButton)
@@ -858,7 +889,7 @@ void UEnhanceStarforceModalWidget::Rebuild()
 	{
 		// ★당 보너스가 밴드제로 바뀌어 고정 상수가 없다 — 다음 ★의 실제 증가폭을 보여준다
 		const int32 NextStarDelta = UEmployeeTypeHelper::GetEnhanceStatBonus(E + 1) - UEmployeeTypeHelper::GetEnhanceStatBonus(E);
-		PreviewText->SetText(FText::FromString(FString::Printf(TEXT("성공 시 능력치 (전 능력치 +%d)"), NextStarDelta)));
+		PreviewText->SetText(FText::FromString(FString::Printf(TEXT("강화 성공 시 모든 능력치 +%d"), NextStarDelta)));
 	}
 
 	EnsureDeltaRows();
@@ -923,7 +954,7 @@ void UEnhanceStarforceModalWidget::RefreshAffordability()
 		if (UResourceItemManager* ResourceMgr = GetGameInstance()->GetSubsystem<UResourceItemManager>())
 		{
 			bCanAfford = ResourceMgr->HasResource(
-				EResourceType::Money, UEmployeeManager::GetEnhanceCost(Employee->EnhancementLevel));
+				EResourceType::Money, EmployeeManager->GetEffectiveEnhanceCost(Employee->EnhancementLevel));
 		}
 	}
 

@@ -260,6 +260,12 @@ void UWorkstationDevFxComponent::StartTicking()
 
 void UWorkstationDevFxComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+	ClearLanes();
+	Super::EndPlay(EndPlayReason);
+}
+
+void UWorkstationDevFxComponent::ClearLanes()
+{
 	for (FWorkstationDevFxLane& Lane : Lanes)
 	{
 		UnbindLaneWorker(Lane);
@@ -268,7 +274,6 @@ void UWorkstationDevFxComponent::EndPlay(const EEndPlayReason::Type EndPlayReaso
 		DestroyLaneVisuals(Lane);
 	}
 	Lanes.Reset();
-	Super::EndPlay(EndPlayReason);
 }
 
 //========================================
@@ -337,6 +342,8 @@ int32 UWorkstationDevFxComponent::NotifyDisciplineMilestone(UWorld* InWorld, int
 	int32 Played = 0;
 	for (UWorkstationDevFxComponent* Fx : DevFxUtil::GatherInScreenOrder(InWorld))
 	{
+		// 정리 후 타자 속도 복원을 기다리는 책상은 좌석만 남아 있다 — 여기서 메모지를 만들면 거둘 경로가 없다
+		if (!Fx->IsDevelopmentActive()) continue;
 		for (int32 LaneIndex = 0; LaneIndex < Fx->Lanes.Num(); ++LaneIndex)
 		{
 			const AOfficeworker* LaneWorker = Fx->Lanes[LaneIndex].Worker.Get();
@@ -539,13 +546,7 @@ void UWorkstationDevFxComponent::ResetDevelopment()
 
 void UWorkstationDevFxComponent::BuildLanes()
 {
-	for (FWorkstationDevFxLane& Old : Lanes)
-	{
-		UnbindLaneWorker(Old);
-		RestoreFlowRate(Old, true);
-		DestroyLaneVisuals(Old);
-	}
-	Lanes.Reset();
+	ClearLanes();
 	bPendingRestore = false;
 
 	AWorkstationActorBase* Desk = GetDesk();
@@ -879,7 +880,7 @@ void UWorkstationDevFxComponent::SetDebugFlow(int32 LaneIndex)
 
 void UWorkstationDevFxComponent::PlayMilestoneNote(int32 LaneIndex, int32 InStepNumber)
 {
-	if (!Lanes.IsValidIndex(LaneIndex) || !LoadConfig()) return;
+	if (!bActive || !Lanes.IsValidIndex(LaneIndex) || !LoadConfig()) return;
 	FWorkstationDevFxLane& Lane = Lanes[LaneIndex];
 	RestoreFlowRate(Lane);
 	EnsureLaneVisuals(Lane);
@@ -1239,8 +1240,9 @@ void UWorkstationDevFxComponent::TickComponent(float DeltaTime, ELevelTick TickT
 		}
 		if (bAllRestored)
 		{
+			// 기다리는 동안 들어온 연출(환호의 의자 잡기 등)이 남긴 메시·의자 상태까지 함께 거둔다
 			bPendingRestore = false;
-			Lanes.Reset();
+			ClearLanes();
 			SetComponentTickEnabled(false);
 		}
 		return;

@@ -301,12 +301,6 @@ inline int32 GetPrimaryDisciplineSlot(const FEmployeeInstance& Emp)
     return BestIdx;
 }
 
-// 제조 품질검증에는 기존 QA 그림을 재사용한다. 포인트 슬롯 번호는 바꾸지 않는다.
-inline int32 GetDisciplineIconSlot(int32 ActiveSlot, int32 ProfileCount)
-{
-	return ProfileCount == 3 && ActiveSlot == 2 ? static_cast<int32>(EProductionDiscipline::QA) : ActiveSlot;
-}
-
 // argmax(직능) → 부서. 전부 0/빈 배열 = None(직능 없음).
 inline EEmployeeDepartment GetDerivedDepartment(const FEmployeeInstance& Emp)
 {

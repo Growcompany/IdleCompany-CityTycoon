@@ -63,7 +63,6 @@ namespace LiveOpsMenuTileRender
 	static constexpr double WellColumnGap = 20.0;
 	static constexpr double WellColumnGapTolerance = 2.0;
 	static constexpr double WellSymmetryTolerance = 2.0;
-	static constexpr double WideWidthDiffMax = 2.0;
 	static constexpr double SettingsWidth = 360.0;
 	static constexpr double SettingsWidthTolerance = 2.0;
 	static constexpr double SettingsHeight = 100.0;
@@ -79,8 +78,10 @@ namespace LiveOpsMenuTileRender
 	static constexpr double BadgeMinOverhang = 2.0;
 	static const TCHAR* SquareTileClassName = TEXT("UIE_MenuSheetTile_C");
 	static const TCHAR* WideTileClassName = TEXT("UIE_MenuSheetTile_Wide_C");
-	// 「도전」 두 칸(스카이라인 · 산업 융합)만 가로 타일 ― 「스카이라인」 은 28pt 그대로 정사각에 안 들어간다
+	// 「도전」 칸(스카이라인 · 재출시)은 가로 타일 ― 「스카이라인」 은 28pt 그대로 정사각에 안 들어가고,
+	// 한 줄에 정사각과 가로가 섞이면 줄 높이가 192 로 늘어 가로 타일 면 · 짧은 홈판 MI(164 기준)가 함께 늘어난다
 	static constexpr int32 WideTileFirst = 9;
+	static constexpr double WideTileHeight = 132.0;
 	// 가장자리 띠 색 (sRGB) ― 렌더 픽셀은 이 값 ± 4, 브러시 틴트는 linear 로 ± 0.001
 	static const FColor SheetEdgeRimInk(0x0A, 0x0D, 0x12);
 	static const FColor SheetEdgeLightInk(0x2F, 0x37, 0x46);
@@ -129,7 +130,7 @@ namespace LiveOpsMenuTileRender
 		TEXT("AttendanceTile"), TEXT("QuestTile"), TEXT("EventTile"),
 		TEXT("MailboxTile"), TEXT("AchievementTile"), TEXT("CodexTile"),
 		TEXT("NoticeTile"), TEXT("RankingTile"), TEXT("ProfileTile"),
-		TEXT("SkylineTile"), TEXT("FusionTile") };
+		TEXT("SkylineTile"), TEXT("RerunTile") };
 
 	// 묶음 = 홈판 하나 + 받침 MI 하나. First/Count 는 SheetTileNames 의 구간이다
 	struct FSheetGroup
@@ -628,6 +629,12 @@ bool FLiveOpsMenuTileRenderTest::RunTest(const FString& Parameters)
 						TileBox.Left, TileBox.Top, TileBox.Width, TileBox.Height, Group.Well),
 						HasArea(TileBox) && TileBox.Left >= Well.Left && TileBox.Right() <= Well.Right()
 						&& TileBox.Top >= Well.Top && TileBox.Bottom() <= Well.Bottom());
+					if (Group.First >= WideTileFirst)
+					{
+						TestTrue(FString::Printf(TEXT("[WellsAndRows] 가로 타일 %s 높이 %.1f (기대 %.0f±%.0f)"), TileName,
+							TileBox.Height, WideTileHeight, SheetSizeTolerance),
+							HasArea(TileBox) && FMath::Abs(TileBox.Height - WideTileHeight) <= SheetSizeTolerance);
+					}
 				}
 				if (!bRowMeasured)
 				{
@@ -646,11 +653,6 @@ bool FLiveOpsMenuTileRenderTest::RunTest(const FString& Parameters)
 				TestTrue(FString::Printf(TEXT("[WellsAndRows] %s 좌우 대칭 %.1f / %.1f (차 ≤ %.0f)"), Group.Well,
 					LeftMargin, RightMargin, WellSymmetryTolerance),
 					FMath::Abs(LeftMargin - RightMargin) <= WellSymmetryTolerance);
-				if (Group.Count == 2)
-				{
-					TestTrue(FString::Printf(TEXT("[WellsAndRows] %s 가로 두 칸 폭 %.1f / %.1f (차 ≤ %.0f)"), Group.Well,
-						Row[0].Width, Row[1].Width, WideWidthDiffMax), FMath::Abs(Row[0].Width - Row[1].Width) <= WideWidthDiffMax);
-				}
 
 				for (int32 Offset = 0; Offset < Row.Num(); ++Offset)
 				{
@@ -808,7 +810,7 @@ bool FLiveOpsMenuTileRenderTest::RunTest(const FString& Parameters)
 				const FString FaceName = FString(TEXT("WellFace")) + (FString(Group.Well).RightChop(4));
 				const UImage* Face = Cast<UImage>(Panel->GetWidgetFromName(FName(*FaceName)));
 				const UObject* Resource = Face ? Face->GetBrush().GetResourceObject() : nullptr;
-				const FString Expected = Group.Count == 2 ? TEXT("MI_MenuSheet_WellShort") : TEXT("MI_MenuSheet_Well");
+				const FString Expected = Group.First >= WideTileFirst ? TEXT("MI_MenuSheet_WellShort") : TEXT("MI_MenuSheet_Well");
 				TestEqual(FString::Printf(TEXT("[WellShort] %s 재질"), *FaceName),
 					Resource ? Resource->GetName() : FString(TEXT("none")), Expected);
 			}

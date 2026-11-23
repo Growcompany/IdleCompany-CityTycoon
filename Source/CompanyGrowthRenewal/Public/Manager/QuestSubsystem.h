@@ -11,6 +11,7 @@
 struct FGachaResultData;
 struct FBuildingTraitGachaResult;
 struct FBuildingSkinGachaResult;
+class UTableManagerSubsystem;
 
 /**
  * 퀘스트 원장 — 일일/주간/업적 한 원장. 진행은 ReportCounter 단일 버스, 정의는 DT_Quest, 하루/주 경계는 UGameClockSubsystem.
@@ -24,7 +25,8 @@ class COMPANYGROWTHRENEWAL_API UQuestSubsystem : public UGameInstanceSubsystem
 public:
 	DECLARE_MULTICAST_DELEGATE(FOnQuestBoardChanged);
 	DECLARE_MULTICAST_DELEGATE_TwoParams(FOnCounterReported, EQuestCounter, int64);
-	DECLARE_MULTICAST_DELEGATE_TwoParams(FOnQuestRewardsExpired, const FText& /*Title*/, const TArray<FMissionReward>&);
+	// Sources = 서버 수령 출처 키(우편이 대신 받을 때 그대로 서버로 보낸다)
+	DECLARE_MULTICAST_DELEGATE_ThreeParams(FOnQuestRewardsExpired, const FText& /*Title*/, const TArray<FMissionReward>&, const TArray<FString>& /*Sources*/);
 
 	FOnQuestBoardChanged OnQuestBoardChanged;
 	FOnCounterReported OnCounterReported;
@@ -73,14 +75,24 @@ private:
 
 	// 저장 키와 시계 키가 다르면 롤오버 (로드 직후 · 키 변경 방송 · 수령 직전)
 	bool RolloverIfNeeded(bool bShouldSave);
-	void EmitExpired(const FText& Title, const TArray<FMissionReward>& Rewards);
+	// ExpiredIds·PeriodKey = 만료된 주기의 퀘스트와 그 주기 키 ― 우편이 서버에 같은 출처로 수령한다
+	void EmitExpired(const FText& Title, const TArray<FMissionReward>& Rewards, const TArray<FName>& ExpiredIds, const FString& PeriodKey);
 	int64 ReadAbsolute(EQuestCounter Counter) const;
 	int64 CurrentFor(FName QuestID, const FQuestTable& Row) const;
 	// 수령 가능하면 true, 아니면 토스트를 띄우고 false
 	bool CheckClaimableOrNotify() const;
 	void SaveNow();
 
+	// 증분형 카운터의 일일·주간 진행을 지금 키에 더한다. 바뀐 게 있으면 true
+	bool AddPeriodicProgress(const UTableManagerSubsystem& TableMgr, EQuestCounter Counter, int64 Amount);
+	// 권위 시각이 없는 동안 들어온 증분 보고의 일일·주간 몫을 롤오버가 끝난 지금의 키로 반영하고 재방송한다
+	void FlushCountersWithoutClock();
+
 	FQuestSaveData Save;
 	// 서버 시각이 세이브 로드보다 먼저 도착할 수 있다 — 기본값 Save 로 롤오버·저장하면 실제 세이브를 덮는다
 	bool bLoaded = false;
+	// 권위 시각이 없는 동안의 증분 보고 중 일일·주간 몫(카운터별 합). 그대로 원장에 쌓으면 새 날 오프라인 콜드 스타트의
+	// 오늘 행동이 롤오버 전 어제 키에 쌓여 「어제 완료」 우편과 오늘 진행으로 같은 행동이 일일 보상을 두 번 준다.
+	// 세이브에 남기지 않는다(콜드 스타트 수 초 구간) ― 시각이 끝내 오지 않은 세션의 일일·주간 몫은 사라진다(업적 몫은 즉시 반영)
+	TMap<EQuestCounter, int64> CountersWithoutClock;
 };

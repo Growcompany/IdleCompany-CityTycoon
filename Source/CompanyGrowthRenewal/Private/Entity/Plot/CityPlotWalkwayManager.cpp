@@ -37,6 +37,37 @@ namespace CityPlotWalkwayPrivate
 			&& A.Min.Y < B.Max.Y - 0.1 && A.Max.Y > B.Min.Y + 0.1;
 	}
 
+	bool RequiresAccessInPlot(const FBox2D& Footprint, const FBox2D& PlotBounds)
+	{
+		return Footprint.bIsValid && Overlaps(Footprint, PlotBounds);
+	}
+
+	FBox2D ActorFootprint(const AActor* Actor, const FBox2D& CollisionBounds,
+		bool bUseCommittedCollision)
+	{
+		if (!bUseCommittedCollision)
+		{
+			FVector FootprintCenter = FVector::ZeroVector;
+			FVector2D HalfExtent = FVector2D::ZeroVector;
+			if (const ABuildingBaseActor* Building = Cast<ABuildingBaseActor>(Actor))
+			{
+				FootprintCenter = Building->GetPlacementFootprintCenter();
+				HalfExtent = Building->GetPlacementFootprintHalfExtent();
+			}
+			else if (const ABrickFactory* Factory = Cast<ABrickFactory>(Actor))
+			{
+				FootprintCenter = Factory->GetPlacementFootprintCenter(true);
+				HalfExtent = Factory->GetPlacementFootprintHalfExtent(true, true);
+			}
+			if (HalfExtent.GetMin() > 0)
+			{
+				const FVector2D Center(FootprintCenter.X, FootprintCenter.Y);
+				return FBox2D(Center - HalfExtent, Center + HalfExtent);
+			}
+		}
+		return CollisionBounds;
+	}
+
 	FBox2D XYBounds(const FBox& Bounds)
 	{
 		return FBox2D(FVector2D(Bounds.Min.X, Bounds.Min.Y), FVector2D(Bounds.Max.X, Bounds.Max.Y));
@@ -385,12 +416,17 @@ void ACityPlotWalkwayManager::ScheduleRefresh()
 	const float RetryDelay = ++InitializationRetries <= 20 ? 0.3f : 2.f;
 	GetWorldTimerManager().SetTimer(RefreshTimer, FTimerDelegate::CreateWeakLambda(this, [this]()
 	{
+		// 실행 중인 타이머도 IsTimerActive 가 참이라, 핸들을 먼저 비워야 이번 갱신 안의 재시도 예약이 걸린다.
+		RefreshTimer.Invalidate();
 		RefreshAllPlots();
+		// 재시도가 걸리지 않았으면 지형이 준비된 것 — 이후 배치/철거 갱신은 다시 짧은 지연으로 시작한다.
+		if (!GetWorldTimerManager().IsTimerActive(RefreshTimer)) { InitializationRetries = 0; }
 		if (USpawnManager* Spawn = GetWorld()->GetSubsystem<USpawnManager>())
 		{
 			if (AVacantPlotDressingManager* Dressing = Spawn->GetVacantPlotDressingManager())
 			{
-				Dressing->RefreshAllPlots();
+				// 보도는 바로 위에서 갱신했다 — 장식 쪽이 보도를 한 번 더 갱신하지 않게 한다.
+				Dressing->RefreshAllPlots(/*bRefreshWalkways=*/false);
 			}
 		}
 	}), RetryDelay, false);
@@ -716,7 +752,9 @@ void ACityPlotWalkwayManager::GatherOccupants(ACityPlotActor* Plot, FCityWalkway
 		if (!bUseCommittedCollision && !GatherCollision(Candidate, NewOccupant)) { return; }
 		const FBox2D& Bounds = NewOccupant.Target.Bounds;
 		if (!Bounds.bIsValid || !Overlaps(Bounds, Region)) { return; }
-		NewOccupant.bRequiresAccess = Plot->IsDressingFootprintAllowed(Bounds.GetCenter(), FVector2D(1.0));
+		NewOccupant.bRequiresAccess = RequiresAccessInPlot(
+			ActorFootprint(Candidate, Bounds, bUseCommittedCollision),
+			FBox2D(Center - Half, Center + Half));
 		Occupants.Add(MoveTemp(NewOccupant));
 		AddedActors.Add(Candidate);
 	};
@@ -733,6 +771,16 @@ void ACityPlotWalkwayManager::GatherOccupants(ACityPlotActor* Plot, FCityWalkway
 }
 
 void ACityPlotWalkwayManager::RefreshPlot(FName PlotId, const AActor* CommittedActor)
+{
+	if (CommittedActor)
+	{
+		RefreshPlots(PlotId, NAME_None, CommittedActor);
+		return;
+	}
+	RefreshPlotInternal(PlotId, nullptr);
+}
+
+void ACityPlotWalkwayManager::RefreshPlotInternal(FName PlotId, const AActor* CommittedActor)
 {
 	if (PlotId.IsNone() || bRefreshing) { return; }
 	if (CommittedActor && PreviewBuilding.Get() == CommittedActor) { ClearBuildingPreview(); }
@@ -793,8 +841,32 @@ void ACityPlotWalkwayManager::RefreshPlot(FName PlotId, const AActor* CommittedA
 
 void ACityPlotWalkwayManager::RefreshPlots(FName FirstPlotId, FName SecondPlotId, const AActor* CommittedActor)
 {
-	RefreshPlot(FirstPlotId, CommittedActor);
-	if (SecondPlotId != FirstPlotId) { RefreshPlot(SecondPlotId, CommittedActor); }
+	TSet<FName> AffectedPlots;
+	if (!FirstPlotId.IsNone()) { AffectedPlots.Add(FirstPlotId); }
+	if (!SecondPlotId.IsNone()) { AffectedPlots.Add(SecondPlotId); }
+	if (CommittedActor)
+	{
+		using namespace CityPlotWalkwayPrivate;
+		FCityWalkwayOccupant CommittedOccupant;
+		const bool bHasBounds = GatherCollision(const_cast<AActor*>(CommittedActor), CommittedOccupant);
+		for (const TPair<FName, FCityWalkwayPlot>& Pair : Plots)
+		{
+			const FCityWalkwayPlot& State = Pair.Value;
+			const bool bWasOccupied = State.Occupants.ContainsByPredicate(
+				[CommittedActor](const FCityWalkwayOccupant& Occupant)
+				{ return Occupant.Actor.Get() == CommittedActor; });
+			const FBox2D NearbyBounds(State.Grid.Origin - FVector2D(4000), State.Grid.Origin
+				+ FVector2D(State.Grid.Size.X, State.Grid.Size.Y) * State.Grid.CellSize + FVector2D(4000));
+			if (bWasOccupied || (bHasBounds && State.bGroundReady
+				&& Overlaps(NearbyBounds, CommittedOccupant.Target.Bounds)))
+			{
+				AffectedPlots.Add(Pair.Key);
+			}
+		}
+	}
+	TGuardValue<bool> BatchGuard(bBatchRefreshing, true);
+	for (FName PlotId : AffectedPlots) { RefreshPlotInternal(PlotId, CommittedActor); }
+	if (bSurfacesDirty) { ApplyStreetSurfaces(); }
 }
 
 void ACityPlotWalkwayManager::RefreshAllPlots()
@@ -814,27 +886,51 @@ bool ACityPlotWalkwayManager::CanPlaceBuilding(FName PlotId, const FVector2D& Ce
 	const FVector2D& HalfExtent, const AActor* PreviewActor) const
 {
 	using namespace CityPlotWalkwayPrivate;
-	const FCityWalkwayPlot* State = Plots.Find(PlotId);
-	if (!State || !State->bGroundReady || !State->Result.bValid
-		|| HalfExtent.X <= 0 || HalfExtent.Y <= 0) { return false; }
-	TArray<FPlotWalkwayTarget> Targets;
-	TArray<FBox2D> Blockers;
-	FPlotWalkwayGrid Grid;
+	if (PlotId.IsNone() || HalfExtent.X <= 0 || HalfExtent.Y <= 0) { return false; }
 	FCityWalkwayOccupant Candidate;
 	if (!MakeCandidate(PreviewActor, Center, Candidate)) { return false; }
 	constexpr int32 ProposedId = MAX_int32;
 	Candidate.Target.Id = ProposedId;
-	MakeInputs(*State, PreviewActor, Targets, Blockers, Grid, &Candidate);
-	const FPlotWalkwayResult Proposed = FPlotWalkwayRules::Solve(Grid, Targets, Blockers, false,
-		[&](const FBox2D& Bounds) { return IsOccupied(*State, Bounds, PreviewActor, &Candidate); });
-	if (!Proposed.bValid || !Proposed.ReachableTargetIds.Contains(ProposedId)) { return false; }
-	for (const FCityWalkwayOccupant& Occupant : State->Occupants)
+	const FBox2D Footprint(Center - HalfExtent, Center + HalfExtent);
+	bool bCandidateHasAccess = false;
+	bool bTouchedPrimary = false;
+	for (const TPair<FName, FCityWalkwayPlot>& Pair : Plots)
 	{
-		if (Occupant.Actor.Get() != PreviewActor && Occupant.bRequiresAccess
-			&& State->Result.ReachableTargetIds.Contains(Occupant.Target.Id)
-			&& !Proposed.ReachableTargetIds.Contains(Occupant.Target.Id)) { return false; }
+		const FCityWalkwayPlot& State = Pair.Value;
+		const ACityPlotActor* Plot = State.Actor.Get();
+		if (!IsValid(Plot)) { continue; }
+		const FVector PlotLocation = Plot->GetCenter();
+		const FVector2D PlotCenter(PlotLocation.X, PlotLocation.Y);
+		const FVector2D PlotHalf = Plot->GetExtent();
+		const FBox2D PlotBounds(PlotCenter - PlotHalf, PlotCenter + PlotHalf);
+		const bool bTouchesFootprint = RequiresAccessInPlot(Footprint, PlotBounds);
+		const bool bAffectedByCollision = Overlaps(Candidate.Target.Bounds, PlotBounds);
+		const bool bWasOccupied = State.Occupants.ContainsByPredicate(
+			[PreviewActor](const FCityWalkwayOccupant& Occupant)
+			{ return Occupant.Actor.Get() == PreviewActor; });
+		if (!bTouchesFootprint && !bAffectedByCollision && !bWasOccupied) { continue; }
+		if (!State.bGroundReady || !State.Result.bValid) { return false; }
+		if (Pair.Key == PlotId) { bTouchedPrimary = bTouchesFootprint; }
+		TArray<FPlotWalkwayTarget> Targets;
+		TArray<FBox2D> Blockers;
+		FPlotWalkwayGrid Grid;
+		MakeInputs(State, PreviewActor, Targets, Blockers, Grid, bAffectedByCollision ? &Candidate : nullptr);
+		const FPlotWalkwayResult Proposed = FPlotWalkwayRules::Solve(Grid, Targets, Blockers, false,
+			[&](const FBox2D& Bounds)
+			{ return IsOccupied(State, Bounds, PreviewActor, bAffectedByCollision ? &Candidate : nullptr); });
+		if (!Proposed.bValid) { return false; }
+		if (bTouchesFootprint && Proposed.ReachableTargetIds.Contains(ProposedId))
+		{
+			bCandidateHasAccess = true;
+		}
+		for (const FCityWalkwayOccupant& Occupant : State.Occupants)
+		{
+			if (Occupant.Actor.Get() != PreviewActor && Occupant.bRequiresAccess
+				&& State.Result.ReachableTargetIds.Contains(Occupant.Target.Id)
+				&& !Proposed.ReachableTargetIds.Contains(Occupant.Target.Id)) { return false; }
+		}
 	}
-	return true;
+	return bTouchedPrimary && bCandidateHasAccess;
 }
 
 void ACityPlotWalkwayManager::UpdateBuildingPreview(FName PlotId, const FVector2D& Center,
@@ -935,9 +1031,15 @@ void ACityPlotWalkwayManager::RebuildBuildingPreview()
 			{
 				return Item.Actor.Get() == Building;
 			});
-			if (Pair.Key == PreviewPlotId || bNearCandidate)
+			if (bNearCandidate)
 			{
-				Candidate.bRequiresAccess = Pair.Key == PreviewPlotId;
+				const ACityPlotActor* Plot = Pair.Value.Actor.Get();
+				const FVector PlotLocation = Plot->GetCenter();
+				const FVector2D PlotCenter(PlotLocation.X, PlotLocation.Y);
+				const FVector2D PlotHalf = Plot->GetExtent();
+				Candidate.bRequiresAccess = RequiresAccessInPlot(
+					FBox2D(PreviewCenter - PreviewHalfExtent, PreviewCenter + PreviewHalfExtent),
+					FBox2D(PlotCenter - PlotHalf, PlotCenter + PlotHalf));
 				Preview.Occupants.Add(Candidate);
 			}
 			TArray<FPlotWalkwayTarget> Targets;
@@ -1383,6 +1485,26 @@ bool FCGRPlotRoadTileDirectionTest::RunTest(const FString& Parameters)
 	const FBox2D SpacedTile(FVector2D(1000.0, 3000.0), FVector2D(1500.0, 4000.0));
 	TestFalse(TEXT("An exact 2000 cm edge gap leaves room for another road"),
 		HasNearbyParallelRoad(Candidate, Along, SpacedTile, Along, 2000.0));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCGRPlotSpanningAccessFootprintTest,
+	"CGR.CityWalkways.Rules.SpanningAccessFootprint",
+	EAutomationTestFlags::ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FCGRPlotSpanningAccessFootprintTest::RunTest(const FString& Parameters)
+{
+	using namespace CityPlotWalkwayPrivate;
+	const FBox2D FirstPlot(FVector2D(0, 0), FVector2D(2000, 2000));
+	const FBox2D SecondPlot(FVector2D(2000, 0), FVector2D(4000, 2000));
+	const FBox2D SpanningFootprint(FVector2D(1500, 500), FVector2D(2500, 1500));
+	TestTrue(TEXT("The anchor plot requires access"),
+		RequiresAccessInPlot(SpanningFootprint, FirstPlot));
+	TestTrue(TEXT("The neighboring plot also requires access after commit"),
+		RequiresAccessInPlot(SpanningFootprint, SecondPlot));
+	const FBox2D DistantPlot(FVector2D(4000, 0), FVector2D(6000, 2000));
+	TestFalse(TEXT("An untouched plot cannot provide access"),
+		RequiresAccessInPlot(SpanningFootprint, DistantPlot));
 	return true;
 }
 #endif

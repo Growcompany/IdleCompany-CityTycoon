@@ -54,15 +54,42 @@ void UMissionTrackerWidget::NativeConstruct()
 	// 즉시 잡아 InitTracker→RefreshFromManager 로 이미 표시해 둔 타이밍) 여기서 무조건 Collapsed 하면
 	// 방금 그린 활성 트래커를 도로 숨겨버린다 → Manager 가 이미 묶였으면 현재 상태를 다시 반영한다.
 	// (Manager 없음 = 아직 init 전 → 디자인타임 플레이스홀더 노출 방지 위해 숨김 유지)
-	if (Manager.IsValid())
+	// 이미 init 된 인스턴스가 Destruct→Construct 로 다시 붙으면 NativeDestruct 가 끊은 매니저 구독을 되살리고,
+	// 떨어져 있는 동안 지나간 클레임 대기 상태도 InitTracker 와 같은 방식으로 맞춘다.
+	if (UMissionManagerSubsystem* Mgr = Manager.Get())
 	{
-		bPresentationSuppressed = Manager->IsRecruitmentPresentationActive();
+		BindManagerEvents(*Mgr);
+		bPresentationSuppressed = Mgr->IsRecruitmentPresentationActive();
 		RefreshFromManager();
+		if (Mgr->IsReadyToClaim())
+		{
+			HandleMissionReadyToClaim(FMissionTable());
+		}
 	}
 	else
 	{
 		SetMissionVisibility(ESlateVisibility::Collapsed);
 	}
+}
+
+void UMissionTrackerWidget::BindManagerEvents(UMissionManagerSubsystem& Mgr)
+{
+	// 같은 매니저에 두 번 묶여 한 이벤트가 두 번 처리되지 않게 먼저 끊는다
+	UnbindManagerEvents(Mgr);
+	Mgr.OnMissionActivated.AddUObject(this, &UMissionTrackerWidget::HandleMissionActivated);
+	Mgr.OnMissionCompleted.AddUObject(this, &UMissionTrackerWidget::HandleMissionCompleted);
+	Mgr.OnGuidePhaseChanged.AddUObject(this, &UMissionTrackerWidget::HandleGuidePhaseChanged);
+	Mgr.OnMissionProgressChanged.AddUObject(this, &UMissionTrackerWidget::HandleMissionProgressChanged);
+	Mgr.OnMissionReadyToClaim.AddUObject(this, &UMissionTrackerWidget::HandleMissionReadyToClaim);
+}
+
+void UMissionTrackerWidget::UnbindManagerEvents(UMissionManagerSubsystem& Mgr)
+{
+	Mgr.OnMissionActivated.RemoveAll(this);
+	Mgr.OnMissionCompleted.RemoveAll(this);
+	Mgr.OnGuidePhaseChanged.RemoveAll(this);
+	Mgr.OnMissionProgressChanged.RemoveAll(this);
+	Mgr.OnMissionReadyToClaim.RemoveAll(this);
 }
 
 void UMissionTrackerWidget::BuildFallbackTree()
@@ -370,11 +397,7 @@ void UMissionTrackerWidget::NativeDestruct()
 {
 	if (UMissionManagerSubsystem* Mgr = Manager.Get())
 	{
-		Mgr->OnMissionActivated.RemoveAll(this);
-		Mgr->OnMissionCompleted.RemoveAll(this);
-		Mgr->OnGuidePhaseChanged.RemoveAll(this);
-		Mgr->OnMissionProgressChanged.RemoveAll(this);
-		Mgr->OnMissionReadyToClaim.RemoveAll(this);
+		UnbindManagerEvents(*Mgr);
 	}
 
 	if (UWorld* World = GetWorld())
@@ -397,11 +420,7 @@ void UMissionTrackerWidget::InitTracker(UMissionManagerSubsystem* InManager)
 	// 재진입 방어 — 같은 인스턴스를 다시 init 하면 누적 구독 방지
 	if (UMissionManagerSubsystem* Prev = Manager.Get())
 	{
-		Prev->OnMissionActivated.RemoveAll(this);
-		Prev->OnMissionCompleted.RemoveAll(this);
-		Prev->OnGuidePhaseChanged.RemoveAll(this);
-		Prev->OnMissionProgressChanged.RemoveAll(this);
-		Prev->OnMissionReadyToClaim.RemoveAll(this);
+		UnbindManagerEvents(*Prev);
 	}
 
 	Manager = InManager;
@@ -436,11 +455,7 @@ void UMissionTrackerWidget::InitTracker(UMissionManagerSubsystem* InManager)
 	MissionIconWidget = GetWidgetFromName(TEXT("MissionIcon"));
 	CardBgImage = Cast<UImage>(GetWidgetFromName(TEXT("CardBg")));
 
-	InManager->OnMissionActivated.AddUObject(this, &UMissionTrackerWidget::HandleMissionActivated);
-	InManager->OnMissionCompleted.AddUObject(this, &UMissionTrackerWidget::HandleMissionCompleted);
-	InManager->OnGuidePhaseChanged.AddUObject(this, &UMissionTrackerWidget::HandleGuidePhaseChanged);
-	InManager->OnMissionProgressChanged.AddUObject(this, &UMissionTrackerWidget::HandleMissionProgressChanged);
-	InManager->OnMissionReadyToClaim.AddUObject(this, &UMissionTrackerWidget::HandleMissionReadyToClaim);
+	BindManagerEvents(*InManager);
 
 	RefreshFromManager();
 

@@ -16,6 +16,20 @@ bool UCGDevSettings::IsOfflineMode()
 	return GetEffectiveBackendMode() == ECGBackendMode::Local;
 }
 
+bool UCGDevSettings::IsServerEconomy()
+{
+	if (IsOfflineMode())
+	{
+		return false;
+	}
+#if UE_BUILD_SHIPPING
+	return true;
+#else
+	const UCGDevSettings* Settings = GetDefault<UCGDevSettings>();
+	return !(Settings && Settings->bLocalEconomyInServerMode);
+#endif
+}
+
 FString UCGDevSettings::GetPortraitFolderName()
 {
 	return IsOfflineMode() ? TEXT("Portraits") : TEXT("Portraits_Server");

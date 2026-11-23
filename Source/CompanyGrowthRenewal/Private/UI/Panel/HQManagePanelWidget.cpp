@@ -13,9 +13,6 @@
 #include "Blueprint/WidgetTree.h"
 #include "Components/WrapBox.h"
 #include "Engine/Texture2D.h"
-#include "Fonts/FontMeasure.h"
-#include "Framework/Application/SlateApplication.h"
-#include "Rendering/SlateRenderer.h"
 #include "Data/FactoryUpgradeData.h"
 #include "Data/HQLevelUpReward.h"
 #include "Data/WorldMapTypes.h"
@@ -35,6 +32,7 @@
 #include "Manager/EmployeeManager.h"
 #include "Manager/OfficeStageProgressManager.h"
 #include "Manager/ProjectOperationManager.h"
+#include "Manager/LaunchLootManagerSubsystem.h"
 #include "UI/UIBase.h"
 #include "UI/Element/Buttons/ButtonWidget.h"
 #include "UI/Element/Buttons/CostActionButtonWidget.h"
@@ -52,6 +50,7 @@
 #include "Components/HorizontalBoxSlot.h"
 #include "Components/UniformGridSlot.h"
 #include "Components/UniformGridPanel.h"
+#include "Components/VerticalBoxSlot.h"
 #include "Components/ProgressBar.h"
 #include "Components/Image.h"
 #include "Components/Button.h"
@@ -70,27 +69,15 @@
 
 namespace
 {
-	// 미달은 '경고'가 아니라 '진행 중'이라 액센트 블루, 달성만 그린
-	const FLinearColor ProgressPendingColor(0.047f, 0.328f, 0.745f);
+	// 남색 레벨 띠의 종합 바 — 진행 중은 하늘색 강조, 모두 달성하면 레벨업 버튼과 같은 초록
+	const FLinearColor ProgressPendingColor(FColor(0x5B, 0xB0, 0xF0));
 	const FLinearColor ProgressMetColor(0.263f, 0.788f, 0.369f);
 
-	// 남색 레벨 띠 위 상태 글자 (목업 대응표 §5)
-	const FLinearColor HeroStatusInk(FColor(0xDC, 0xE6, 0xF1));
-	const FLinearColor HeroReadyInk(FColor(0x9B, 0xE2, 0x7D));
-	const FLinearColor HeroPercentInk = FLinearColor::White;
-	const FLinearColor HeroMaxInk(FColor(0xFF, 0xD6, 0x6B));
-
-	// 한 줄에 안 들어가는 해금 문구는 괄호 설명 앞에서 줄을 나눈다 — 괄호 안에서 끊기지 않게
-	FText KeepHQUnlockDetailTogether(const FText& Text, const UCommonTextBlock& Block)
-	{
-		const FString Source = Text.ToString();
-		const int32 DetailStart = Source.Find(TEXT(" ("));
-		const float WrapWidth = Block.GetWrapTextAt();
-		if (DetailStart == INDEX_NONE || WrapWidth <= 0.f || !FSlateApplication::IsInitialized()) return Text;
-		const TSharedRef<FSlateFontMeasure> Measure = FSlateApplication::Get().GetRenderer()->GetFontMeasureService();
-		if (Measure->Measure(Source, Block.GetFont()).X <= WrapWidth) return Text;
-		return FText::FromString(Source.Left(DetailStart) + TEXT("\n") + Source.Mid(DetailStart + 1));
-	}
+	// 남색 레벨 띠 위 글자 (시안 docs/05_UI/mockups/hq_color_20261109 src5_accent 「하늘색 + 초록 버튼」)
+	const FLinearColor HeroStatusInk(FColor(0xF1, 0xF5, 0xFA));
+	const FLinearColor HeroReadyInk(FColor(0x9F, 0xE0, 0xB2));
+	const FLinearColor HeroPercentInk(FColor(0xDC, 0xEB, 0xFA));
+	const FLinearColor HeroMaxInk(FColor(0x8C, 0xCB, 0xFF));
 }
 
 UWidget* UHQManagePanelWidget::GetGrowthGuideTargetWidget(bool* bOutConditionsUnmet) const
@@ -106,6 +93,77 @@ UWidget* UHQManagePanelWidget::GetGrowthGuideTargetWidget(bool* bOutConditionsUn
 UWidget* UHQManagePanelWidget::GetCloseButtonWidget() const
 {
 	return ModalFrame ? ModalFrame->GetCloseButton() : nullptr;
+}
+
+void UHQManagePanelWidget::NativeConstruct()
+{
+	Super::NativeConstruct();
+
+	TabButtonGroup = NewObject<UCommonButtonGroupBase>(this);
+	TabButtonGroup->SetSelectionRequired(true);
+
+	// RailTab은 CommonButtonBase 파생 — 그룹 직접 등록. 등록 순서 = ContentSwitcher 인덱스
+	auto RegisterTab = [this](UIconWithButtonWidget* Tab)
+	{
+		if (!Tab) return;
+		TabButtonGroup->AddWidget(Tab);
+		Tab->SetIsSelectable(true);
+		// 전환음은 OnTabSelectionChanged 가 낸다 — 버튼 자체 클릭음을 끊어 두 발을 막는다
+		Tab->SetPlayClickSound(false);
+	};
+	RegisterTab(HQTab);
+	RegisterTab(OperationsTab);
+	RegisterTab(BuildingListTab);
+
+	TabButtonGroup->OnSelectedButtonBaseChanged.AddDynamic(this, &UHQManagePanelWidget::OnTabSelectionChanged);
+
+	// 기본 탭 리셋은 무전이로 — 재사용된 패널은 스위처가 지난 탭에 남아 있어 역방향 페이드로 방금 닫은 화면이 다시 보인다
+	UCommonAnimatedSwitcher* AnimatedSwitcher = Cast<UCommonAnimatedSwitcher>(ContentSwitcher);
+	if (AnimatedSwitcher)
+	{
+		AnimatedSwitcher->SetDisableTransitionAnimation(true);
+	}
+	TabButtonGroup->SelectButtonAtIndex(GrowthTabIndex, false);
+	CurrentTabIndex = GrowthTabIndex;
+	if (ContentSwitcher) ContentSwitcher->SetActiveWidgetIndex(GrowthTabIndex);
+	if (AnimatedSwitcher)
+	{
+		AnimatedSwitcher->SetDisableTransitionAnimation(false);
+	}
+	// 같은 탭이 이미 선택돼 있으면 선택 변경 델리게이트가 오지 않는다 — 글자색은 직접 맞춘다
+	ApplyRailInks(GrowthTabIndex);
+
+	SetupSortButtonGroup();
+}
+
+void UHQManagePanelWidget::ApplyRailInks(int32 SelectedIndex)
+{
+	UIconWithButtonWidget* Tabs[] = { HQTab, OperationsTab, BuildingListTab };
+	for (int32 Index = 0; Index < UE_ARRAY_COUNT(Tabs); ++Index)
+	{
+		if (Tabs[Index]) Tabs[Index]->SetTextColor(FSlateColor(Index == SelectedIndex ? RailInkSelected : RailInkNormal));
+	}
+}
+
+void UHQManagePanelWidget::NativeDestruct()
+{
+	// 선택 필수인 채로 비우면 엔진이 남은 버튼을 재선택하고, 재구성 때 새 그룹이 같은 버튼을 받으므로 옛 그룹과 끊는다
+	auto ReleaseGroup = [this](UCommonButtonGroupBase*& Group)
+	{
+		if (!Group) return;
+		Group->OnSelectedButtonBaseChanged.RemoveAll(this);
+		Group->SetSelectionRequired(false);
+		Group->RemoveAll();
+		Group = nullptr;
+	};
+	ReleaseGroup(TabButtonGroup);
+	ReleaseGroup(SortButtonGroup);
+
+	if (SortLevelBtn)    SortLevelBtn->OnPressed().RemoveAll(this);
+	if (SortIncomeBtn)   SortIncomeBtn->OnPressed().RemoveAll(this);
+	if (SortEmployeeBtn) SortEmployeeBtn->OnPressed().RemoveAll(this);
+
+	Super::NativeDestruct();
 }
 
 void UHQManagePanelWidget::NativeOnActivated()
@@ -128,24 +186,6 @@ void UHQManagePanelWidget::NativeOnActivated()
 		}
 	}
 
-	TabButtonGroup = NewObject<UCommonButtonGroupBase>(this);
-	TabButtonGroup->SetSelectionRequired(true);
-
-	// RailTab은 CommonButtonBase 파생 — 그룹 직접 등록. 등록 순서 = ContentSwitcher 인덱스
-	auto RegisterTab = [this](UIconWithButtonWidget* Tab)
-	{
-		if (!Tab) return;
-		TabButtonGroup->AddWidget(Tab);
-		Tab->SetIsSelectable(true);
-		// 전환음은 OnTabSelectionChanged 가 낸다 — 버튼 자체 클릭음을 끊어 두 발을 막는다
-		Tab->SetPlayClickSound(false);
-	};
-	RegisterTab(HQTab);
-	RegisterTab(OperationsTab);
-	RegisterTab(BuildingListTab);
-
-	TabButtonGroup->OnSelectedButtonBaseChanged.AddDynamic(this, &UHQManagePanelWidget::OnTabSelectionChanged);
-
 	if (LevelUpButton)
 	{
 		LevelUpButton->OnClicked().AddUObject(this, &UHQManagePanelWidget::OnLevelUpButtonClicked);
@@ -162,23 +202,6 @@ void UHQManagePanelWidget::NativeOnActivated()
 	{
 		PanelCloseButton->OnCloseClicked.AddDynamic(this, &UHQManagePanelWidget::OnCloseButtonClicked);
 	}
-
-	// 기본 탭 리셋은 무전이로 — 재사용된 패널은 스위처가 지난 탭에 남아 있어 역방향 페이드로 방금 닫은 화면이 다시 보인다
-	UCommonAnimatedSwitcher* AnimatedSwitcher = Cast<UCommonAnimatedSwitcher>(ContentSwitcher);
-	if (AnimatedSwitcher)
-	{
-		AnimatedSwitcher->SetDisableTransitionAnimation(true);
-	}
-	TabButtonGroup->SelectButtonAtIndex(GrowthTabIndex, false);
-	CurrentTabIndex = GrowthTabIndex;
-	if (ContentSwitcher) ContentSwitcher->SetActiveWidgetIndex(GrowthTabIndex);
-	if (AnimatedSwitcher)
-	{
-		AnimatedSwitcher->SetDisableTransitionAnimation(false);
-	}
-
-	// 이 패널은 매 push마다 CreateWidget — 그룹 초기화도 NativeOnActivated에서 (파일 고유 idiom)
-	SetupSortButtonGroup();
 
 	// ===== claim 라이브 갱신 — 조건 변동원 구독 (해제는 NativeOnDeactivated에서 짝) =====
 
@@ -240,7 +263,9 @@ void UHQManagePanelWidget::TryPlayPanelIntro()
 		return;
 	}
 	// 함수 지역 static 이라 유니티 빌드 셰도잉이 없다
-	static const FName IntroKey(TEXT("ManufacturingUnlock"));
+	static const FName ManufacturingKey(TEXT("ManufacturingUnlock"));
+	static const FName SkylineKey(TEXT("SkylineUnlock"));
+	const FName IntroKey = IntroMgr->ShouldPlay(ManufacturingKey) ? ManufacturingKey : SkylineKey;
 	if (!IsGrowthTabActive() || !IntroMgr->ShouldPlay(IntroKey)) { return; }
 	PanelIntroOverlay = IntroMgr->PlayIntro(this, IntroKey, /*bIgnoreSeen=*/false);
 	if (UPanelIntroOverlayWidget* Overlay = PanelIntroOverlay.Get())
@@ -257,6 +282,12 @@ void UHQManagePanelWidget::TryPlayPanelIntro()
 void UHQManagePanelWidget::HandlePanelIntroFinished()
 {
 	PanelIntroOverlay.Reset();
+	// 같은 승급에 해금 안내가 둘이면(제조업 → 스카이라인) 이어서 띄운다
+	if (IsActivated() && GetWorld())
+	{
+		GetWorld()->GetTimerManager().SetTimer(PanelIntroTimer, this,
+			&UHQManagePanelWidget::TryPlayPanelIntro, 0.5f, false);
+	}
 }
 
 bool UHQManagePanelWidget::PlayPanelIntro()
@@ -283,15 +314,6 @@ bool UHQManagePanelWidget::PlayPanelIntro()
 
 void UHQManagePanelWidget::NativeOnDeactivated()
 {
-	if (TabButtonGroup)
-	{
-		TabButtonGroup->OnSelectedButtonBaseChanged.RemoveAll(this);
-	}
-
-	if (SortLevelBtn)    SortLevelBtn->OnPressed().RemoveAll(this);
-	if (SortIncomeBtn)   SortIncomeBtn->OnPressed().RemoveAll(this);
-	if (SortEmployeeBtn) SortEmployeeBtn->OnPressed().RemoveAll(this);
-
 	if (LevelUpButton)
 	{
 		LevelUpButton->OnClicked().RemoveAll(this);
@@ -343,7 +365,7 @@ void UHQManagePanelWidget::NativeOnDeactivated()
 	// 인계 중이 아닐 때만 원복 — 인계 중이면 UI 모드도 가림 고스트도 방금 연 관리 패널 소유다
 	if (!bHandingOffToManagePanel)
 	{
-		AMainMapPlayerController* PC = Cast<AMainMapPlayerController>(GetWorld()->GetFirstPlayerController());
+		AMainMapPlayerController* PC = GetWorld() ? Cast<AMainMapPlayerController>(GetWorld()->GetFirstPlayerController()) : nullptr;
 		if (PC)
 		{
 			// [이동]에서 후임 관리 패널 몫으로 포커스를 등록하므로(OnBuildingMoveClicked), 인계가 아닌 닫힘이면 그 등록을 여기서 끈다
@@ -383,6 +405,7 @@ void UHQManagePanelWidget::OnTabSelectionChanged(UCommonButtonBase* SelectedButt
 	}
 
 	CurrentTabIndex = ButtonIndex;
+	ApplyRailInks(ButtonIndex);
 	if (ButtonIndex == GrowthTabIndex && IsActivated() && GetWorld())
 	{
 		GetWorld()->GetTimerManager().SetTimer(PanelIntroTimer, this,
@@ -483,6 +506,7 @@ void UHQManagePanelWidget::UpdateHQInfo()
 	{
 		PopulateLevelSteps();
 	}
+	UpdateNextBuilding(bNextSuccess ? NextLevel : CachedHQLevel, bNextSuccess);
 
 	// 운영 탭은 들어갈 때 OnTabSelectionChanged 가 다시 집계한다 — 안 보이는 동안 카드를 만들면 창 여는 프레임만 무거워진다
 	if (CurrentTabIndex == OperationsTabIndex)
@@ -526,21 +550,24 @@ void UHQManagePanelWidget::UpdateGrowthBody(int32 NextLevel)
 		GridSlot->SetColumn(bVisible ? ConditionIndex % ConditionColumns : 0);
 		if (bVisible) ++ConditionIndex;
 	}
+	// 균등 격자는 줄을 열 높이로 고르게 나눈다 — 카드가 한 줄뿐이면 열 전체 높이로 늘어나 가운데가 비므로
+	// 그때만 카드 본래 높이로 위에 붙인다. 두 줄 이상은 열을 채워야 두 줄이 열 안에 든다
+	if (UVerticalBoxSlot* GridColumnSlot = ConditionGrid ? Cast<UVerticalBoxSlot>(ConditionGrid->Slot) : nullptr)
+	{
+		const bool bSingleRow = ConditionIndex <= ConditionColumns;
+		GridColumnSlot->SetSize(FSlateChildSize(bSingleRow ? ESlateSizeRule::Automatic : ESlateSizeRule::Fill));
+		GridColumnSlot->SetVerticalAlignment(bSingleRow ? VAlign_Top : VAlign_Fill);
+	}
 
 	if (RewardTitleText)
 	{
 		RewardTitleText->SetText(FText::Format(NSLOCTEXT("HQ", "NextLevelRewardTitle", "Lv.{0} 레벨업 보상"), FText::AsNumber(NextLevel)));
 	}
 	PopulateRewardSlots(NextLevel);
-	if (UnlockText)
-	{
-		const FText Reward = BuildLevelRewardText(NextLevel);
-		UnlockText->SetText(KeepHQUnlockDetailTogether(Reward, *UnlockText));
-		UnlockText->SetVisibility(Reward.IsEmpty() ? ESlateVisibility::Collapsed : ESlateVisibility::SelfHitTestInvisible);
-	}
 	if (LevelUpButton)
 	{
 		LevelUpButton->SetCost(CachedNextData.MoneyCost, EResourceType::Money, true);
+		LevelUpButton->SetCostLabel(CachedNextData.MoneyCost > 0 ? FText::GetEmpty() : NSLOCTEXT("HQ", "FreeLevelUpCost", "무료"));
 	}
 }
 
@@ -586,7 +613,7 @@ void UHQManagePanelWidget::PopulateLevelSteps()
 void UHQManagePanelWidget::UpdateOperations(int64 CurrentMoney)
 {
 	const FText NoUnit = FText::GetEmpty();
-	if (Kpi_Money) Kpi_Money->SetValue(UGlobalUtilFunctions::AbbreviateNumber(CurrentMoney), NoUnit);
+	if (Kpi_Money) Kpi_Money->SetValue(UGlobalUtilFunctions::FormatFundsAmount(CurrentMoney), NoUnit);
 	if (Kpi_MarketCap) Kpi_MarketCap->SetValue(UGlobalUtilFunctions::AbbreviateNumber(CachedMarketCap), NoUnit);
 	if (Kpi_Buildings) Kpi_Buildings->SetValue(FText::AsNumber(CachedBuildingCount), NSLOCTEXT("HQ", "BuildingUnit", "개"));
 	if (Kpi_Employees) Kpi_Employees->SetValue(FText::AsNumber(CachedTotalEmployees), NSLOCTEXT("HQ", "EmployeeUnit", "명"));
@@ -671,7 +698,7 @@ void UHQManagePanelWidget::UpdateOperations(int64 CurrentMoney)
 		if (UHorizontalBoxSlot* CardSlot = IndustryCardBox->AddChildToHorizontalBox(Card))
 		{
 			CardSlot->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
-			CardSlot->SetPadding(FMargin(CardIndex == 0 ? 0.f : 12.f, 0.f, CardIndex == Industries.Num() - 1 ? 0.f : 12.f, 0.f));
+			CardSlot->SetPadding(FMargin(CardIndex == 0 ? 0.f : IndustryCardHalfGap, 0.f, CardIndex == Industries.Num() - 1 ? 0.f : IndustryCardHalfGap, 0.f));
 		}
 	}
 
@@ -685,7 +712,7 @@ void UHQManagePanelWidget::UpdateOperations(int64 CurrentMoney)
 void UHQManagePanelWidget::RefreshAffordability(int64 CurrentMoney)
 {
 	// 돈 의존 표시만 갱신 — OnResourceChanged는 고빈도라 전체 UpdateHQInfo 금지
-	if (Kpi_Money) Kpi_Money->SetValue(UGlobalUtilFunctions::AbbreviateNumber(CurrentMoney), FText::GetEmpty());
+	if (Kpi_Money) Kpi_Money->SetValue(UGlobalUtilFunctions::FormatFundsAmount(CurrentMoney), FText::GetEmpty());
 	if (!bNextLevelAvailable) return;
 	if (LevelUpButton)
 		LevelUpButton->RefreshAffordability(EResourceType::Money, CurrentMoney);
@@ -723,7 +750,7 @@ void UHQManagePanelWidget::UpdateCurrencyCondition(UHQConditionCardWidget* Card,
 	const double Ratio = static_cast<double>(Current) / static_cast<double>(Target);
 	const FText Missing = UGlobalUtilFunctions::AbbreviateNumber(Target - FMath::Max<int64>(Current, 0), ENumberAbbrevStyle::Auto, ENumberRoundMode::Ceil);
 	Card->SetCondition(Label,
-		UGlobalUtilFunctions::AbbreviateNumber(Current),
+		Card == Row_Cond_Money ? UGlobalUtilFunctions::FormatFundsAmount(Current) : UGlobalUtilFunctions::AbbreviateNumber(Current),
 		UGlobalUtilFunctions::AbbreviateNumber(Target, ENumberAbbrevStyle::Auto, ENumberRoundMode::Ceil),
 		static_cast<float>(FMath::Clamp(Ratio, 0.0, 1.0)), bMet,
 		FText::Format(NSLOCTEXT("HQ", "ConditionMissing", "{0} 더 필요"), Missing));
@@ -756,7 +783,8 @@ void UHQManagePanelWidget::UpdateOverallProgress(int64 CurrentMoney)
 		}
 		else if (bAllMet)
 		{
-			HeroStatusText->SetText(NSLOCTEXT("HQ", "HeroReady", "조건을 모두 달성했습니다. 지금 레벨업할 수 있습니다"));
+			// 띠 오른쪽에 다음 해금 빌딩이 서 있어 한 줄 폭이 좁다 — 행동 안내는 초록 레벨업 버튼이 맡는다
+			HeroStatusText->SetText(NSLOCTEXT("HQ", "HeroReady", "조건을 모두 달성했어요"));
 		}
 		else
 		{
@@ -770,14 +798,6 @@ void UHQManagePanelWidget::UpdateOverallProgress(int64 CurrentMoney)
 				FText::AsNumber(Total - Unmet), FText::AsNumber(Total)));
 		}
 		HeroStatusText->SetColorAndOpacity(FSlateColor(bAllMet ? HeroReadyInk : HeroStatusInk));
-	}
-	if (HeroMissingText)
-	{
-		HeroMissingText->SetVisibility(bAllMet ? ESlateVisibility::Collapsed : ESlateVisibility::SelfHitTestInvisible);
-		if (!bAllMet)
-		{
-			HeroMissingText->SetText(BuildMissingConditionNames(CurrentMoney));
-		}
 	}
 }
 
@@ -813,19 +833,32 @@ int32 UHQManagePanelWidget::ComputeUnmetCount(int64 CurrentMoney) const
 	return Unmet;
 }
 
-FText UHQManagePanelWidget::BuildMissingConditionNames(int64 CurrentMoney) const
+void UHQManagePanelWidget::UpdateNextBuilding(int32 Level, bool bUpcoming)
 {
-	// 카드 라벨과 같은 이름을 같은 순서로 나열한다
-	TArray<FText> Names;
-	auto Add = [&Names](double Cur, double Target, const FText& Name) { if (Target > 0.0 && Cur < Target) Names.Add(Name); };
-	Add(static_cast<double>(CurrentMoney), static_cast<double>(CachedNextData.MoneyCost), NSLOCTEXT("HQ", "MoneyConditionName", "보유 자금"));
-	Add(CachedBuildingCount, CachedNextData.RequiredBuildingCount, NSLOCTEXT("HQ", "BuildingConditionName", "보유 빌딩"));
-	Add(CachedTierBuildingCount, CachedNextData.RequiredTier > 0 ? CachedNextData.RequiredTierBuildingCount : 0,
-		FText::Format(NSLOCTEXT("HQ", "TierCondition", "{0}단계 이상 빌딩"), FText::AsNumber(CachedNextData.RequiredTier)));
-	Add(CachedTotalEmployees, CachedNextData.RequiredEmployeeCount, NSLOCTEXT("HQ", "EmployeeConditionName", "전체 직원"));
-	Add(static_cast<double>(CachedMarketCap), static_cast<double>(CachedNextData.RequiredMarketCap), NSLOCTEXT("HQ", "MarketCapConditionName", "시가총액"));
-	return FText::Format(NSLOCTEXT("HQ", "HeroMissing", "부족: {0}"),
-		FText::Join(NSLOCTEXT("HQ", "HeroMissingSeparator", " · "), Names));
+	if (!NextBuildingBox) return;
+
+	TArray<FHQRewardSlot> Rewards;
+	CollectRewardSlots(Level, Rewards);
+	const FHQRewardSlot* NextBuilding = Rewards.FindByPredicate([](const FHQRewardSlot& Reward)
+	{
+		return Reward.Style == EHQRewardSlotStyle::Building && Reward.Icon;
+	});
+	NextBuildingBox->SetVisibility(NextBuilding ? ESlateVisibility::SelfHitTestInvisible : ESlateVisibility::Collapsed);
+	if (!NextBuilding) return;
+
+	if (NextBuildingImage) NextBuildingImage->SetBrushResourceObject(NextBuilding->Icon);
+	if (NextBuildingTagText)
+	{
+		NextBuildingTagText->SetText(bUpcoming
+			? FText::Format(NSLOCTEXT("HQ", "NextBuildingTag", "Lv.{0} 해금"), FText::AsNumber(Level))
+			: NSLOCTEXT("HQ", "TopBuildingTag", "최고 레벨"));
+	}
+	if (NextBuildingNameText)
+	{
+		// 같은 칸 수 빌딩이 여럿이면 "N칸 빌딩 M종"
+		NextBuildingNameText->SetText(NextBuilding->Count.IsEmpty() ? NextBuilding->Caption
+			: FText::Format(NSLOCTEXT("HQ", "NextBuildingKinds", "{0} {1}"), NextBuilding->Caption, NextBuilding->Count));
+	}
 }
 
 void UHQManagePanelWidget::UpdateLevelUpButtonState()
@@ -1004,7 +1037,14 @@ void UHQManagePanelWidget::SetupSortButtonGroup()
 	Setup(SortLevelBtn,    &UHQManagePanelWidget::HandleSortLevelClicked);
 	Setup(SortIncomeBtn,   &UHQManagePanelWidget::HandleSortIncomeClicked);
 	Setup(SortEmployeeBtn, &UHQManagePanelWidget::HandleSortEmployeeClicked);
-	SortButtonGroup->SelectButtonAtIndex(0);  // 단계순 기본
+	// 재사용된 패널은 마지막 정렬 기준을 기억하므로 하이라이트도 그쪽으로 맞춘다(클릭이 아니라 무음)
+	UButtonWidget* RememberedSortBtn = BuildingSortMode == EHQBuildingSortMode::Income ? SortIncomeBtn
+		: BuildingSortMode == EHQBuildingSortMode::Employees ? SortEmployeeBtn : SortLevelBtn;
+	const int32 RememberedIndex = SortButtonGroup->FindButtonIndex(RememberedSortBtn);
+	if (RememberedIndex != INDEX_NONE)
+	{
+		SortButtonGroup->SelectButtonAtIndex(RememberedIndex, false);
+	}
 	UpdateSortButtonTexts();
 }
 
@@ -1082,8 +1122,10 @@ void UHQManagePanelWidget::OnBuildingMoveClicked(int32 BuildingIndex)
 		ManagePanel->SetTargetBuilding(Building);
 		if (PC) PC->GoToUIMode();
 
-		// 후임이 실제로 열렸을 때만 인계 표시 — push 실패 시엔 이 패널이 정상대로 모드/고스트를 원복해야 한다
-		bHandingOffToManagePanel = true;
+		// 후임이 실제로 열렸고 이 패널의 비활성화가 아직 남았을 때만 인계 표시 — push 실패 시엔 이 패널이 정상대로 모드/고스트를 원복해야 한다.
+		// 닫힘 애니메이션(Hide)이 없으면 CloseWithAnimation 이 그 자리에서 비활성화해 원복이 이미 끝났으므로, 여기서 켜면 소비되지 않고
+		// 다음에 이 인스턴스를 열었다 닫을 때 입력 모드 원복을 건너뛴다
+		bHandingOffToManagePanel = IsActivated();
 	}
 }
 
@@ -1101,6 +1143,11 @@ void UHQManagePanelWidget::HandleHQLevelUp(int32 NewLevel)
 			&UHQManagePanelWidget::TryPlayPanelIntro, 0.5f, false);
 	}
 
+	// 버튼 레벨업은 축하 창이 제목 착지 때 축하음을 낸다 — 여기서는 창 없이 오르는 경로(치트 등)만
+	if (bButtonLevelUpInProgress)
+	{
+		return;
+	}
 	if (UGameInstance* GI = GetGameInstance())
 	{
 		if (USoundManagerSubsystem* SM = GI->GetSubsystem<USoundManagerSubsystem>())
@@ -1184,14 +1231,15 @@ void UHQManagePanelWidget::PopulateRewardSlots(int32 Level)
 	{
 		UE_LOG(LogTemp, Warning, TEXT("[HQManage] No reward slots derived for HQ Lv.%d"), Level);
 	}
-	// 넓은 간격은 칸 두 개일 때만 — 큰 칸 세 개는 넓은 간격이면 한 줄에 못 들어가 둘째 줄로 넘친다
-	const FVector2D Gap = Rewards.Num() == 2 ? FewRewardSlotGap : RewardSlotGap;
+	// 넓은 간격은 칸 두 개일 때만 — 큰 칸 세 개는 넓은 간격이면 한 줄에 못 들어가 둘째 줄로 넘친다.
+	// 4개 이상은 칸마다 두른 터치 여백(141)이 곧 간격이라 따로 띄우지 않는다
+	const FVector2D Gap = Rewards.Num() == 2 ? FewRewardSlotGap : Rewards.Num() >= 4 ? FVector2D::ZeroVector : RewardSlotGap;
 	RewardSlotBox->SetInnerSlotPadding(Gap);
 	for (const FHQRewardSlot& Reward : Rewards)
 	{
 		UHQRewardSlotWidget* RewardWidget = CreateWidget<UHQRewardSlotWidget>(this, SlotClass);
 		if (!RewardWidget) continue;
-		RewardWidget->SetReward(Reward, Rewards.Num(), Gap.X);
+		RewardWidget->SetReward(Reward, Rewards.Num());
 		RewardSlotBox->AddChildToWrapBox(RewardWidget);
 	}
 }
@@ -1214,6 +1262,7 @@ void UHQManagePanelWidget::CollectRewardSlots(int32 Level, TArray<FHQRewardSlot>
 		Industry.Style = EHQRewardSlotStyle::Industry;
 		Industry.Icon = Info.PanelIcon.IsNull() ? nullptr : Info.PanelIcon.LoadSynchronous();
 		Industry.Caption = Info.DisplayName;
+		Industry.Description = Info.Description;
 		Industry.Accent = Info.AccentColor;
 	}
 
@@ -1225,6 +1274,7 @@ void UHQManagePanelWidget::CollectRewardSlots(int32 Level, TArray<FHQRewardSlot>
 		Factory.Style = EHQRewardSlotStyle::Feature;
 		Factory.Icon = Definition.Icon.IsNull() ? nullptr : Definition.Icon.LoadSynchronous();
 		Factory.Caption = Definition.DisplayName;
+		Factory.Description = Definition.SubDescription;
 	}
 
 	if (Level == WorldMapConstants::WorldMapRequiredHQLevel)
@@ -1232,7 +1282,8 @@ void UHQManagePanelWidget::CollectRewardSlots(int32 Level, TArray<FHQRewardSlot>
 		FHQRewardSlot& WorldMap = OutSlots.AddDefaulted_GetRef();
 		WorldMap.Style = EHQRewardSlotStyle::Feature;
 		WorldMap.Icon = WorldMapRewardIcon;
-		WorldMap.Caption = NSLOCTEXT("HQ", "WorldMapRewardSlot", "세계지도");
+		WorldMap.Caption = NSLOCTEXT("HQ", "WorldMapRewardSlot", "월드맵");
+		WorldMap.Description = NSLOCTEXT("HQ", "WorldMapRewardDesc", "월드맵이 열려 다른 나라로 진출할 수 있어요");
 	}
 
 	// 빌딩 — 새로 지을 수 있는 종류를 칸 수별로 묶는다. 한 종이면 그 빌딩 이름, 여럿이면 "N칸 빌딩 M종"(그림 = 표 순서상 첫 빌딩)
@@ -1266,6 +1317,7 @@ void UHQManagePanelWidget::CollectRewardSlots(int32 Level, TArray<FHQRewardSlot>
 		FHQRewardSlot& Building = OutSlots.AddDefaulted_GetRef();
 		Building.Style = EHQRewardSlotStyle::Building;
 		Building.Icon = Group.Icon.IsNull() ? nullptr : Group.Icon.LoadSynchronous();
+		Building.Description = NSLOCTEXT("HQ", "BuildingRewardDesc", "건설 메뉴에서 새로 지을 수 있어요");
 		if (Group.Kinds == 1)
 		{
 			Building.Caption = FText::FromName(Group.FirstName);
@@ -1290,6 +1342,7 @@ void UHQManagePanelWidget::CollectRewardSlots(int32 Level, TArray<FHQRewardSlot>
 			Menu.Style = EHQRewardSlotStyle::Menu;
 			Menu.Icon = Tile->GetTileIcon();
 			Menu.Caption = Tile->GetTileLabel();
+			Menu.Description = NSLOCTEXT("HQ", "MenuRewardDesc", "메뉴에 새 기능이 열려요");
 		});
 	}
 	else
@@ -1315,7 +1368,25 @@ void UHQManagePanelWidget::CollectRewardSlots(int32 Level, TArray<FHQRewardSlot>
 		FHQRewardSlot& LootSlot = OutSlots.AddDefaulted_GetRef();
 		LootSlot.Icon = RandomRewardIcon;
 		LootSlot.Caption = NSLOCTEXT("HQ", "RandomRewardSlot", "랜덤 보상");
-		LootSlot.Count = FText::Format(NSLOCTEXT("Reward", "Qty", "x{0}"), FText::AsNumber(Industries.Num() * HQLevelUpReward::IndustryLootRolls));
+		// 상자 한 번에 여러 개가 나온다 ― 지급(TryLevelUpHQ)과 같은 표·티어로 지급 개수 범위를 DT_LaunchLoot 에서 읽는다
+		const ULaunchLootManagerSubsystem* Loot = GI->GetSubsystem<ULaunchLootManagerSubsystem>();
+		const int64 LootBundles = static_cast<int64>(Industries.Num()) * HQLevelUpReward::IndustryLootRolls;
+		int64 PerBundleMin = 0;
+		int64 PerBundleMax = 0;
+		if (Loot && Loot->GetItemQuantityRange(FName(HQLevelUpReward::IndustryLootTable), Loot->GetProgressionTierContext(),
+			PerBundleMin, PerBundleMax))
+		{
+			const int64 TotalMin = PerBundleMin * LootBundles;
+			const int64 TotalMax = PerBundleMax * LootBundles;
+			LootSlot.Count = TotalMin == TotalMax
+				? FText::Format(NSLOCTEXT("Reward", "Qty", "x{0}"), FText::AsNumber(TotalMin))
+				: FText::Format(NSLOCTEXT("Reward", "QtyRange", "x{0}~{1}"), FText::AsNumber(TotalMin), FText::AsNumber(TotalMax));
+		}
+		else
+		{
+			UE_LOG(LogTemp, Warning, TEXT("[HQManage] DT_LaunchLoot %s 테이블에서 랜덤 보상 개수 범위를 못 읽어 수량을 비운다"),
+				HQLevelUpReward::IndustryLootTable);
+		}
 	}
 	AddItemSlot(HQLevelUpReward::LevelTraitTicketType, HQLevelUpReward::LevelTraitTicketAmount);
 	if (HQLevelUpReward::IsMilestoneLevel(Level))
@@ -1324,34 +1395,52 @@ void UHQManagePanelWidget::CollectRewardSlots(int32 Level, TArray<FHQRewardSlot>
 	}
 }
 
+void UHQManagePanelWidget::ShowLevelUpCelebration(int32 OldLevel, int32 NewLevel)
+{
+	UGameInstance* GI = GetGameInstance();
+	UTableManagerSubsystem* TableMgr = GI ? GI->GetSubsystem<UTableManagerSubsystem>() : nullptr;
+	UUIManagerSubsystem* UIMgr = GI ? GI->GetSubsystem<UUIManagerSubsystem>() : nullptr;
+	UUIBase* UIBase = UIMgr ? UIMgr->GetUIBase() : nullptr;
+	const TSubclassOf<UUserWidget> CelebClass = TableMgr ? TableMgr->GetWidgetClass(EWidgetType::HQLevelUpCelebration) : nullptr;
+	if (!UIBase || !CelebClass)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[HQManage] Lv.%d celebration skipped: UIBase or DT_WidgetClass row HQLevelUpCelebration missing"), NewLevel);
+		// 축하음은 축하 창 몫이라 버튼 경로에서 뺐다 — 창을 못 열면 여기서라도 낸다
+		if (USoundManagerSubsystem* SoundMgr = GI ? GI->GetSubsystem<USoundManagerSubsystem>() : nullptr)
+		{
+			SoundMgr->PlayUISound(CGUISoundTags::RewardCompanyLevelUp);
+		}
+		return;
+	}
+
+	TArray<FHQRewardSlot> Rewards;
+	CollectRewardSlots(NewLevel, Rewards);
+	// 활성화 전에 넣어야 첫 프레임부터 이번 레벨로 그린다 (재사용 인스턴스의 지난 내용이 한 번도 안 보이게)
+	UIBase->PushPromptClass(CelebClass.Get(), [OldLevel, NewLevel, &Rewards](UCommonActivatableWidget& Instance)
+	{
+		if (UHQLevelUpCelebrationWidget* Celebration = Cast<UHQLevelUpCelebrationWidget>(&Instance))
+		{
+			Celebration->SetLevelUpInfo(OldLevel, NewLevel, Rewards);
+		}
+	});
+}
+
 void UHQManagePanelWidget::OnLevelUpButtonClicked()
 {
 	USaveLoadManager* SaveMgr = GetGameInstance()->GetSubsystem<USaveLoadManager>();
-	UTableManagerSubsystem* TableMgr = GetGameInstance()->GetSubsystem<UTableManagerSubsystem>();
-	if (!SaveMgr || !TableMgr) return;
+	if (!SaveMgr) return;
 
-	int32 OldLevel = SaveMgr->GetHQLevel();
+	const int32 OldLevel = SaveMgr->GetHQLevel();
 
-	if (SaveMgr->TryLevelUpHQ())
+	// TryLevelUpHQ 안의 OnHQLevelUp 방송이 HandleHQLevelUp 을 같은 호출 안에서 부른다
+	bButtonLevelUpInProgress = true;
+	const bool bLeveledUp = SaveMgr->TryLevelUpHQ();
+	bButtonLevelUpInProgress = false;
+
+	if (bLeveledUp)
 	{
-		int32 NewLevel = SaveMgr->GetHQLevel();
-
-		const FText RewardText = BuildLevelRewardText(NewLevel);
-
-		TSubclassOf<UUserWidget> CelebClass = TableMgr->GetWidgetClass(EWidgetType::HQLevelUpCelebration);
-		if (CelebClass)
-		{
-			UUIManagerSubsystem* UIMgr = GetGameInstance()->GetSubsystem<UUIManagerSubsystem>();
-			if (UIMgr && UIMgr->GetUIBase())
-			{
-				UCommonActivatableWidget* Widget = UIMgr->GetUIBase()->PushPromptClass(CelebClass.Get());
-				if (UHQLevelUpCelebrationWidget* Celeb = Cast<UHQLevelUpCelebrationWidget>(Widget))
-				{
-					Celeb->SetLevelUpInfo(OldLevel, NewLevel, RewardText);
-				}
-			}
-		}
 		// 패널 갱신은 OnHQLevelUp → HandleHQLevelUp이 처리
+		ShowLevelUpCelebration(OldLevel, SaveMgr->GetHQLevel());
 	}
 	else
 	{

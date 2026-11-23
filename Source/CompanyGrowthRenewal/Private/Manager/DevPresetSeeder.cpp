@@ -52,8 +52,8 @@ void UDevPresetSeeder::SeedStageA(FName PresetRow)
 
 	bStageASeeded = true;
 
-	// 다음 틱으로 미룬다 ― OnGameDataLoaded 핸들러 호출 순서가 비보장이라, 즉시 시드하면
-	// SaveLoadManager 가 나중에 세이브를 메모리에 올리며 프리셋을 덮어쓴다 (ApplyDevSandbox 와 같은 규율).
+	// 다음 틱으로 미룬다 ― OnGameDataLoaded 핸들러 호출 순서가 비보장이고, SaveLoadManager 는 방송 뒤에도
+	// 운영·생산주문·월드맵 매니저를 세이브로 복원하므로 즉시 시드하면 프리셋이 덮인다 (ApplyDevSandbox 와 같은 규율).
 	World->GetTimerManager().SetTimerForNextTick(
 		[WeakThis = TWeakObjectPtr<UDevPresetSeeder>(this), PresetRow]()
 	{
@@ -89,16 +89,46 @@ void UDevPresetSeeder::RunStageA(FName PresetRow)
 	UE_LOG(LogTemp, Warning, TEXT("[PresetSeeder] ===== StageA 시작 ― %s (Tier=%d) ====="),
 		*PresetRow.ToString(), Preset->TargetTier);
 
-	// 수십억 시드가 실제 PlayFab 랭킹을 오염시키는 것을 막는다
+	TArray<FName> OwnedPlots;
+	TSet<int32> CompaniesToClear;
+	if (!ResolvePlots(*Preset, OwnedPlots, CompaniesToClear))
+	{
+		UE_LOG(LogTemp, Error, TEXT("[PresetSeeder] StageA 중단 ― 이 맵에서 쓸 부지가 없다. 기존 상태 그대로 둔다"));
+		return;
+	}
+
+	// 부지·회사 인수를 먼저 반영해야 배치 계획이 맞다 ― 정리 전 입주 회사 건물이 접지 트레이스를 가려 칸이 줄어든다.
+	FGameSaveData& G = SD->GameData;
+	G.OwnedPlotIds.Empty();
+	G.CityAcq.Empty();
+	ApplyPlotsAndCompanies(OwnedPlots, CompaniesToClear);
+
+	TArray<FBuildingEntitySaveData> PlannedBuildings;
+	int32 EligibleRows = 0;
+	PlanBuildings(PresetRow, OwnedPlots, PlannedBuildings, EligibleRows);
+	if (PlannedBuildings.Num() == 0)
+	{
+		// 부지 소유는 부지 액터·SpawnManager 원장·숨긴 입주 건물까지 퍼져 되돌릴 수 없다 ― 이 세션의 저장을 막아 디스크에 안 남긴다.
+		SaveMgr->SuppressSaving();
+		UE_LOG(LogTemp, Error,
+			TEXT("[PresetSeeder] StageA 중단 ― 배치 가능한 빌딩 0채 (대상 행 %d, 소유 부지 %d곳). 빌딩·직원·이력은 그대로지만 "
+				"부지·인수가 이미 바뀌어 이 세션의 저장을 막았다 ― 게임을 다시 시작해 세이브를 다시 불러올 것"),
+			EligibleRows, OwnedPlots.Num());
+		return;
+	}
+	if (PlannedBuildings.Num() < EligibleRows)
+	{
+		UE_LOG(LogTemp, Error, TEXT("[PresetSeeder]   빌딩 %d/%d채만 배치 — 소유 부지 수(OwnedPlotCount) 또는 DT_DevPresetBuilding 행 수를 맞출 것"),
+			PlannedBuildings.Num(), EligibleRows);
+	}
+
+	// 수십억 시드가 실서버 랭킹을 오염시키는 것을 막는다
 	SaveMgr->SetLeaderboardUploadSuppressed(true);
 
 	// R2 (매번 같은 지점) ― 이전 세션 잔재를 비우고 프리셋만 남긴다.
 	// 이 덕분에 아래 모든 시드가 "기존 상태 없음"을 가정할 수 있어 멱등성 처리가 불필요해진다.
-	FGameSaveData& G = SD->GameData;
 	G.Buildings.Empty();
 	G.OfficeDataMap.Empty();
-	G.OwnedPlotIds.Empty();
-	G.CityAcq.Empty();
 	G.ShippedProjects.Empty();
 	G.DiscoveredCombos.Empty();
 	G.TotalProjectsCompleted = 0;
@@ -107,8 +137,7 @@ void UDevPresetSeeder::RunStageA(FName PresetRow)
 	G.TotalRevenueEarned = 0;
 	G.CompanyTitle = ECompanyTitle::Small;
 
-	SeedPlotsAndCompanies(*Preset);
-	SeedBuildings(PresetRow, *Preset);
+	CommitBuildings(PlannedBuildings);
 	SeedEmployees(*Preset);
 	SeedProjectHistory(*Preset);
 	SeedOperations(*Preset);
@@ -137,7 +166,7 @@ void UDevPresetSeeder::ReapplyPreset(FName PresetRow)
 {
 #if !UE_BUILD_SHIPPING
 	// 래치를 풀고 StageA 를 다시 태운다. 재진입이 안전한 이유:
-	// SeedBuildings 가 기존 빌딩 액터를 먼저 파괴하고, SetEmployeesForBuilding 은 해당 건물 직원을
+	// CommitBuildings 가 기존 빌딩 액터를 먼저 파괴하고, SetEmployeesForBuilding 은 해당 건물 직원을
 	// 먼저 제거하는 replace 시맨틱이며, SetActiveOperations 는 배열을 통째 교체한다.
 	bStageASeeded = false;
 	SeedStageA(PresetRow);
@@ -300,92 +329,98 @@ int32 UDevPresetSeeder::VerifyPreset(FName PresetRow)
 
 // ===== 시드 단계 =====
 
-void UDevPresetSeeder::SeedPlotsAndCompanies(const FDevProgressPresetRow& Preset)
+bool UDevPresetSeeder::ResolvePlots(const FDevProgressPresetRow& Preset, TArray<FName>& OutOwned,
+	TSet<int32>& OutCompaniesToClear) const
+{
+	OutOwned.Reset();
+	OutCompaniesToClear.Reset();
+#if !UE_BUILD_SHIPPING
+	UGameInstance* GI = GetGameInstance();
+	UWorld* World = GetWorld();
+	UTableManagerSubsystem* TableMgr = GI ? GI->GetSubsystem<UTableManagerSubsystem>() : nullptr;
+	if (!TableMgr || !World)
+	{
+		return false;
+	}
+
+	// USpawnManager 는 도시 맵에서만 생성된다 — 다른 맵에서 시작하면 부지/빌딩 축이 통째로 빠진다.
+	USpawnManager* SpawnMgr = World->GetSubsystem<USpawnManager>();
+	if (!SpawnMgr)
+	{
+		UE_LOG(LogTemp, Error, TEXT("[PresetSeeder] SpawnManager 없음 — 도시 맵이 아니면 부지/빌딩 시드 불가"));
+		return false;
+	}
+
+	TArray<FName> AllPlots;
+	TableMgr->GetAllCityPlotRows(AllPlots);
+	// 리버워크는 DT 좌표 스폰(Plot_*), City_Pack 맵은 레벨 배치(WPO_*)라 행마다 실재 여부가 맵에 달렸다.
+	// 이 월드에 없는 부지를 소유로 시드하면 세이브에 유령 PlotId 가 박히고 그 위엔 빌딩도 못 선다.
+	AllPlots.RemoveAll([SpawnMgr](const FName& Id) { return SpawnMgr->GetSpawnedPlotById(Id) == nullptr; });
+	if (AllPlots.Num() == 0)
+	{
+		UE_LOG(LogTemp, Error, TEXT("[PresetSeeder] 이 맵에 등록된 부지가 0곳 — 부지 스트리밍/DT_CityPlot 확인"));
+		return false;
+	}
+
+	// 안쪽(싼) 부지부터 소유 — 실제 플레이의 확장 순서와 같아야 '말이 되는' 배치가 된다. 동가는 이름순(R2 재현성).
+	TMap<FName, int64> PriceById;
+	for (const FName& Id : AllPlots)
+	{
+		bool bOk = false;
+		PriceById.Add(Id, TableMgr->GetCityPlotData(Id, bOk).MoneyPrice);
+	}
+	AllPlots.Sort([&PriceById](const FName& A, const FName& B)
+	{
+		const int64 PA = PriceById.FindRef(A);
+		const int64 PB = PriceById.FindRef(B);
+		return PA != PB ? PA < PB : A.LexicalLess(B);
+	});
+
+	const int32 PlotTarget = FMath::Clamp(Preset.OwnedPlotCount, 0, AllPlots.Num());
+	for (int32 i = 0; i < AllPlots.Num(); ++i)
+	{
+		const bool bOwn = i < PlotTarget;
+		if (!bOwn && OutCompaniesToClear.Num() >= Preset.ClearedCompanyCount)
+		{
+			break;
+		}
+		bool bOk = false;
+		const FCityPlotData Data = TableMgr->GetCityPlotData(AllPlots[i], bOk);
+		if (!bOk)
+		{
+			continue;
+		}
+		// 부지와 회사는 반드시 짝 — 인수 안 된 부지 위엔 남의 건물이 그대로 서 있다.
+		// 소유 부지 밖에서도 프리셋 목표치까지 회사를 더 인수해 둔다(인수는 부지와 별개 축).
+		if (bOwn)
+		{
+			OutOwned.Add(AllPlots[i]);
+		}
+		for (const int32 OccKey : Data.OccupantCompanyKeys)
+		{
+			if (OccKey != 0)
+			{
+				OutCompaniesToClear.Add(OccKey);
+			}
+		}
+	}
+	return OutOwned.Num() > 0;
+#else
+	return false;
+#endif
+}
+
+void UDevPresetSeeder::ApplyPlotsAndCompanies(const TArray<FName>& Owned, const TSet<int32>& CompaniesToClear)
 {
 #if !UE_BUILD_SHIPPING
 	UGameInstance* GI = GetGameInstance();
 	UWorld* World = GetWorld();
 	USaveLoadManager* SaveMgr = GI ? GI->GetSubsystem<USaveLoadManager>() : nullptr;
 	USaveGame_GameData* SD = SaveMgr ? SaveMgr->GetCurrentSaveData() : nullptr;
-	UTableManagerSubsystem* TableMgr = GI ? GI->GetSubsystem<UTableManagerSubsystem>() : nullptr;
-	if (!SD || !TableMgr || !World)
+	USpawnManager* SpawnMgr = World ? World->GetSubsystem<USpawnManager>() : nullptr;
+	if (!SD || !SpawnMgr)
 	{
 		return;
-	}
-
-	// USpawnManager 는 MainMap 에서만 생성된다 — 다른 맵에서 시작하면 부지/빌딩 축이 통째로 빠진다.
-	USpawnManager* SpawnMgr = World->GetSubsystem<USpawnManager>();
-	if (!SpawnMgr)
-	{
-		UE_LOG(LogTemp, Error, TEXT("[PresetSeeder] SpawnManager 없음 — MainMap 이 아니면 부지/빌딩 시드 불가"));
-		return;
-	}
-
-	TArray<FName> AllPlots;
-	TableMgr->GetAllCityPlotRows(AllPlots);
-	// 레벨 배치용 행은 이 맵(MainMap)에 액터가 없다 — 소유로 시드하면 세이브에 유령 PlotId 가 박힌다.
-	AllPlots.RemoveAll([TableMgr](const FName& Id)
-	{
-		bool bRowOk = false;
-		const FCityPlotData Row = TableMgr->GetCityPlotData(Id, bRowOk);
-		return bRowOk && Row.bPlacedInLevel;
-	});
-
-	if (AllPlots.Num() == 0)
-	{
-		UE_LOG(LogTemp, Error, TEXT("[PresetSeeder] DT_CityPlot 행이 0개 — 리임포트 상태 확인"));
-		return;
-	}
-
-	// 안쪽(싼) 부지부터 소유 — 실제 플레이의 확장 순서와 같아야 '말이 되는' 배치가 된다.
-	AllPlots.Sort([TableMgr](const FName& A, const FName& B)
-	{
-		bool bOkA = false, bOkB = false;
-		const FCityPlotData DA = TableMgr->GetCityPlotData(A, bOkA);
-		const FCityPlotData DB = TableMgr->GetCityPlotData(B, bOkB);
-		return DA.MoneyPrice < DB.MoneyPrice;
-	});
-
-	TArray<FName> Owned;
-	TSet<int32> CompaniesToClear;
-
-	const int32 PlotTarget = FMath::Clamp(Preset.OwnedPlotCount, 0, AllPlots.Num());
-	for (int32 i = 0; i < PlotTarget; ++i)
-	{
-		bool bOk = false;
-		const FCityPlotData Data = TableMgr->GetCityPlotData(AllPlots[i], bOk);
-		if (!bOk)
-		{
-			continue;
-		}
-		Owned.Add(AllPlots[i]);
-		// 부지와 회사는 반드시 짝 — 인수 안 된 부지 위엔 남의 건물이 그대로 서 있다.
-		// 병합 부지는 여러 블록에 걸쳐 회사도 여럿이라 전원을 정리 대상에 넣는다.
-		for (const int32 OccKey : Data.OccupantCompanyKeys)
-		{
-			if (OccKey != 0)
-			{
-				CompaniesToClear.Add(OccKey);
-			}
-		}
-	}
-
-	// 소유 부지 밖에서도 프리셋 목표치까지 회사를 더 인수해 둔다(인수는 부지와 별개 축).
-	for (int32 i = PlotTarget; i < AllPlots.Num() && CompaniesToClear.Num() < Preset.ClearedCompanyCount; ++i)
-	{
-		bool bOk = false;
-		const FCityPlotData Data = TableMgr->GetCityPlotData(AllPlots[i], bOk);
-		if (!bOk)
-		{
-			continue;
-		}
-		for (const int32 OccKey : Data.OccupantCompanyKeys)
-		{
-			if (OccKey != 0)
-			{
-				CompaniesToClear.Add(OccKey);
-			}
-		}
 	}
 
 	SpawnMgr->RestorePlotOwnership(Owned);
@@ -411,58 +446,37 @@ void UDevPresetSeeder::SeedPlotsAndCompanies(const FDevProgressPresetRow& Preset
 		UE_LOG(LogTemp, Warning, TEXT("[PresetSeeder] CityAcquisitionManager 없음 — 인수 상태는 세이브에만 기록"));
 	}
 
-	UE_LOG(LogTemp, Warning, TEXT("[PresetSeeder]   부지 %d개 소유 / 회사 %d개 Cleared"),
-		Owned.Num(), CompaniesToClear.Num());
+	UE_LOG(LogTemp, Warning, TEXT("[PresetSeeder]   부지 %d개 소유 [%s] / 회사 %d개 Cleared"),
+		Owned.Num(), *FString::JoinBy(Owned, TEXT(","), [](const FName& Id) { return Id.ToString(); }),
+		CompaniesToClear.Num());
 #endif
 }
 
-void UDevPresetSeeder::SeedBuildings(FName PresetRow, const FDevProgressPresetRow& Preset)
+void UDevPresetSeeder::PlanBuildings(FName PresetRow, const TArray<FName>& OwnedPlots,
+	TArray<FBuildingEntitySaveData>& OutPlanned, int32& OutEligibleRows) const
 {
+	OutPlanned.Reset();
+	OutEligibleRows = 0;
 #if !UE_BUILD_SHIPPING
 	UGameInstance* GI = GetGameInstance();
 	UWorld* World = GetWorld();
 	USaveLoadManager* SaveMgr = GI ? GI->GetSubsystem<USaveLoadManager>() : nullptr;
-	USaveGame_GameData* SD = SaveMgr ? SaveMgr->GetCurrentSaveData() : nullptr;
 	UTableManagerSubsystem* TableMgr = GI ? GI->GetSubsystem<UTableManagerSubsystem>() : nullptr;
 	UDataTable* BuildingDT = TableMgr ? TableMgr->GetDevPresetBuildingTable() : nullptr;
-	if (!SD || !World || !BuildingDT)
+	USpawnManager* SpawnMgr = World ? World->GetSubsystem<USpawnManager>() : nullptr;
+	if (!BuildingDT || !SpawnMgr)
 	{
-		UE_LOG(LogTemp, Error, TEXT("[PresetSeeder] 빌딩 시드 불가 — DT_DevPresetBuilding 미로드"));
+		UE_LOG(LogTemp, Error, TEXT("[PresetSeeder] 빌딩 계획 불가 — DT_DevPresetBuilding 미로드 또는 SpawnManager 없음"));
 		return;
 	}
 
-	USpawnManager* SpawnMgr = World->GetSubsystem<USpawnManager>();
-	UEntityManager* EntityMgr = World->GetSubsystem<UEntityManager>();
-	if (!SpawnMgr || !EntityMgr)
-	{
-		UE_LOG(LogTemp, Error, TEXT("[PresetSeeder] 빌딩 시드 불가 — SpawnManager/EntityManager 없음 (MainMap 아님?)"));
-		return;
-	}
-
-	// 세이브 배열을 비우는 것만으론 부족하다 — SaveGameData 가 라이브 EntityManager 를 진실로 삼아
-	// 재수집하므로, 이미 스폰된 액터를 먼저 치워야 프리셋 빌딩만 남는다 (R2: 매번 같은 지점).
-	{
-		TArray<ABuildingBaseActor*> Existing = EntityMgr->GetBuildings();
-		for (ABuildingBaseActor* Old : Existing)
-		{
-			if (Old)
-			{
-				EntityMgr->RemoveBuilding(Old);
-				Old->Destroy();
-			}
-		}
-		if (Existing.Num() > 0)
-		{
-			UE_LOG(LogTemp, Warning, TEXT("[PresetSeeder]   기존 빌딩 액터 %d채 제거"), Existing.Num());
-		}
-	}
-
-	TArray<FBuildingEntitySaveData> Seeded;
 	int32 NextIndex = 1;
 
 	// 좌표를 전부 계산한 뒤 일괄 스폰하므로, 루프 중에는 GetBuildingsOnPlot 이 비어 있다.
 	// 같은 부지에 두 채 이상이면 예정 위치를 넘겨야 서로 안 겹친다.
 	TMap<FName, TArray<FVector>> PlannedByPlot;
+	// 이 크기 이상은 더 안 들어간다고 확인된 부지 — 대체 탐색이 같은 실패를 반복하지 않게 한다.
+	TMap<FName, FVector2D> FullForFootprint;
 
 	for (const FName& RowName : BuildingDT->GetRowNames())
 	{
@@ -472,7 +486,14 @@ void UDevPresetSeeder::SeedBuildings(FName PresetRow, const FDevProgressPresetRo
 			continue;
 		}
 
-		TArray<FVector>& PlannedOnThisPlot = PlannedByPlot.FindOrAdd(Row->PlotId);
+		// 출시 범위 밖 업종 빌딩은 실제 플레이로 세울 수 없는 상태다(SeedProjectHistory 와 같은 필터).
+		if (SaveMgr && !SaveMgr->IsIndustryAvailable(Row->CompanyType))
+		{
+			UE_LOG(LogTemp, Warning, TEXT("[PresetSeeder] 미가용 업종이라 건너뜀 row=%s type=%s"),
+				*RowName.ToString(), *UEnum::GetValueAsString(Row->CompanyType));
+			continue;
+		}
+		++OutEligibleRows;
 
 		// 실제 배치와 같은 공통 칸 간격을 탐색 스텝과 점유 크기에 사용한다.
 		bool bBuildingDataOk = false;
@@ -486,11 +507,45 @@ void UDevPresetSeeder::SeedBuildings(FName PresetRow, const FDevProgressPresetRo
 			FMath::Max(1, bBuildingDataOk ? BD.FootprintWidthCells : 1) * BuildingFootprintCellSize,
 			FMath::Max(1, bBuildingDataOk ? BD.FootprintDepthCells : 1) * BuildingFootprintCellSize);
 
-		FTransform Placement;
-		if (!SpawnMgr->FindFreeFootprintOnPlot(Row->PlotId, Footprint, Placement, PlannedOnThisPlot))
+		// 행의 PlotId 는 선호 부지다. 이 맵에 없거나(리버워크 전용 Plot_*) 꽉 찼으면 소유 부지 중 빈 자리로 간다.
+		TArray<FName> Candidates;
+		if (OwnedPlots.Contains(Row->PlotId))
 		{
-			UE_LOG(LogTemp, Warning, TEXT("[PresetSeeder] 빌딩 배치 실패 row=%s plot=%s"),
-				*RowName.ToString(), *Row->PlotId.ToString());
+			Candidates.Add(Row->PlotId);
+		}
+		for (const FName& PlotId : OwnedPlots)
+		{
+			Candidates.AddUnique(PlotId);
+		}
+
+		FName ChosenPlot;
+		FTransform Placement;
+		for (const FName& PlotId : Candidates)
+		{
+			FVector2D* Full = FullForFootprint.Find(PlotId);
+			if (Full && Footprint.X >= Full->X && Footprint.Y >= Full->Y)
+			{
+				continue;
+			}
+			if (SpawnMgr->FindFreeFootprintOnPlot(PlotId, Footprint, Placement, PlannedByPlot.FindOrAdd(PlotId),
+				/*bIgnoreExistingBuildings*/ true))
+			{
+				ChosenPlot = PlotId;
+				break;
+			}
+			if (Full)
+			{
+				*Full = FVector2D(FMath::Min(Full->X, Footprint.X), FMath::Min(Full->Y, Footprint.Y));
+			}
+			else
+			{
+				FullForFootprint.Add(PlotId, Footprint);
+			}
+		}
+		if (ChosenPlot.IsNone())
+		{
+			UE_LOG(LogTemp, Warning, TEXT("[PresetSeeder] 빌딩 배치 실패 row=%s plot=%s — 소유 부지 %d곳 모두 빈 자리 없음"),
+				*RowName.ToString(), *Row->PlotId.ToString(), OwnedPlots.Num());
 			continue;
 		}
 
@@ -513,9 +568,9 @@ void UDevPresetSeeder::SeedBuildings(FName PresetRow, const FDevProgressPresetRo
 			: FVector::ZeroVector;
 		CenterOffset.Z = 0.0;
 		Entry.Location = Placement.GetLocation() - Placement.GetRotation().RotateVector(CenterOffset);
-		PlannedOnThisPlot.Add(Placement.GetLocation());
+		PlannedByPlot.FindOrAdd(ChosenPlot).Add(Placement.GetLocation());
 		Entry.Scale = FVector::OneVector;   // 오토핏은 '땅에 박힘' 회귀로 제거됨 — Scale 손대지 말 것
-		Entry.PlotId = Row->PlotId;
+		Entry.PlotId = ChosenPlot;
 		Entry.BuildingData.Body_Module_Copies = Row->Floors;
 		Entry.BuildingData.CompanyType = Row->CompanyType;
 		Entry.BuildingData.AppliedSkinID = Row->SkinID;
@@ -545,8 +600,50 @@ void UDevPresetSeeder::SeedBuildings(FName PresetRow, const FDevProgressPresetRo
 			}
 		}
 
-		Seeded.Add(Entry);
+		OutPlanned.Add(Entry);
 	}
+#endif
+}
+
+void UDevPresetSeeder::CommitBuildings(const TArray<FBuildingEntitySaveData>& Seeded)
+{
+#if !UE_BUILD_SHIPPING
+	UGameInstance* GI = GetGameInstance();
+	UWorld* World = GetWorld();
+	USaveLoadManager* SaveMgr = GI ? GI->GetSubsystem<USaveLoadManager>() : nullptr;
+	USaveGame_GameData* SD = SaveMgr ? SaveMgr->GetCurrentSaveData() : nullptr;
+	UEntityManager* EntityMgr = World ? World->GetSubsystem<UEntityManager>() : nullptr;
+	UEmployeeManager* EmpMgr = GI ? GI->GetSubsystem<UEmployeeManager>() : nullptr;
+	if (!SD || !EntityMgr)
+	{
+		UE_LOG(LogTemp, Error, TEXT("[PresetSeeder] 빌딩 시드 불가 — 세이브/EntityManager 없음"));
+		return;
+	}
+
+	// 세이브 배열을 비우는 것만으론 부족하다 — SaveGameData 가 라이브 EntityManager 를 진실로 삼아
+	// 재수집하므로, 이미 스폰된 액터를 먼저 치워야 프리셋 빌딩만 남는다 (R2: 매번 같은 지점).
+	{
+		TArray<ABuildingBaseActor*> Existing = EntityMgr->GetBuildings();
+		for (ABuildingBaseActor* Old : Existing)
+		{
+			if (Old)
+			{
+				// 런타임 로스터도 같이 비운다 — 새 빌딩 수가 적으면 옛 인덱스 직원이 주인 없이 남는다.
+				if (EmpMgr)
+				{
+					EmpMgr->ClearEmployeesForBuilding(Old->GetBuildingIndex());
+				}
+				EntityMgr->RemoveBuilding(Old);
+				Old->Destroy();
+			}
+		}
+		if (Existing.Num() > 0)
+		{
+			UE_LOG(LogTemp, Warning, TEXT("[PresetSeeder]   기존 빌딩 액터 %d채 제거"), Existing.Num());
+		}
+	}
+
+	const int32 NextIndex = Seeded.Num() + 1;
 
 	SD->GameData.Buildings = Seeded;
 	EntityMgr->SetBuildingsData(Seeded);
@@ -574,7 +671,16 @@ void UDevPresetSeeder::SeedBuildings(FName PresetRow, const FDevProgressPresetRo
 	}
 	SD->GameData.NextBuildingIndex = NextIndex;
 
-	UE_LOG(LogTemp, Warning, TEXT("[PresetSeeder]   빌딩 %d채 스폰"), Seeded.Num());
+	TMap<ECompanyType, int32> PerIndustry;
+	for (const FBuildingEntitySaveData& B : Seeded)
+	{
+		++PerIndustry.FindOrAdd(B.BuildingData.CompanyType);
+	}
+	UE_LOG(LogTemp, Warning, TEXT("[PresetSeeder]   빌딩 %d채 스폰 (%s)"), Seeded.Num(),
+		*FString::JoinBy(PerIndustry, TEXT(" "), [](const TPair<ECompanyType, int32>& Pair)
+		{
+			return FString::Printf(TEXT("%s=%d"), *UEnum::GetValueAsString(Pair.Key), Pair.Value);
+		}));
 #endif
 }
 

@@ -46,10 +46,7 @@ void UCountrySellRowWidget::NativeConstruct()
 	{
 		RowButton->OnClicked().AddUObject(this, &UCountrySellRowWidget::HandleButtonClicked);
 	}
-	if (SelectedBorder)
-	{
-		SelectedBorder->SetVisibility(ESlateVisibility::Collapsed);
-	}
+	SetSelected(bRowSelected);
 
 	if (UGameInstance* GI = GetGameInstance())
 	{
@@ -109,37 +106,43 @@ void UCountrySellRowWidget::SetData(ECountryType InCountry, ECompanyType InIndus
 	// 11국 상대 비교 (어디가 만수요/포화) 한눈에. EfficiencyText 는 산업 의존이라 "-" 유지.
 	if (Industry == ECompanyType::None)
 	{
-		float TotalRatio = 0.0f;
-		int32 Count = 0;
-		if (MarketMgr)
-		{
-			// 미가용 업종(이번 출시 범위 밖) 셀은 평균에서 뺀다 ― 열리지 않는 업종의 수요까지 섞으면
-			// 11국 비교가 틀어진다. 매니저를 못 찾으면 전부 더한다(평균이 사라지는 쪽이 더 나쁘다).
-			UGameInstance* GI = GetGameInstance();
-			USaveLoadManager* SaveMgr = GI ? GI->GetSubsystem<USaveLoadManager>() : nullptr;
-
-			const TArray<FCountryMarketState> AllStates = MarketMgr->GetAllStates();
-			for (const FCountryMarketState& S : AllStates)
-			{
-				if (S.Country == Country)
-				{
-					if (SaveMgr && !SaveMgr->IsIndustryAvailable(S.Industry)) continue;
-					TotalRatio += S.GetRatio();
-					++Count;
-				}
-			}
-		}
-		const float AvgRatio = Count > 0 ? TotalRatio / Count : 1.0f;
-		ApplyRatioVisuals(AvgRatio);
-		// EfficiencyText 는 ApplyStaticTexts 에서 "-" 처리됨
+		ApplyAverageRatio();
 		return;
 	}
 
 	RefreshFromManager();
 }
 
+void UCountrySellRowWidget::ApplyAverageRatio()
+{
+	float TotalRatio = 0.0f;
+	int32 Count = 0;
+	if (MarketMgr)
+	{
+		// 미가용 업종(이번 출시 범위 밖) 셀은 평균에서 뺀다 ― 열리지 않는 업종의 수요까지 섞으면
+		// 11국 비교가 틀어진다. 매니저를 못 찾으면 전부 더한다(평균이 사라지는 쪽이 더 나쁘다).
+		UGameInstance* GI = GetGameInstance();
+		USaveLoadManager* SaveMgr = GI ? GI->GetSubsystem<USaveLoadManager>() : nullptr;
+
+		const TArray<FCountryMarketState> AllStates = MarketMgr->GetAllStates();
+		for (const FCountryMarketState& S : AllStates)
+		{
+			if (S.Country == Country)
+			{
+				if (SaveMgr && !SaveMgr->IsIndustryAvailable(S.Industry)) continue;
+				TotalRatio += S.GetRatio();
+				++Count;
+			}
+		}
+	}
+	const float AvgRatio = Count > 0 ? TotalRatio / Count : 1.0f;
+	ApplyRatioVisuals(AvgRatio);
+	// EfficiencyText 는 ApplyStaticTexts 에서 "-" 처리됨
+}
+
 void UCountrySellRowWidget::SetSelected(bool bInSelected)
 {
+	bRowSelected = bInSelected;
 	if (SelectedBorder)
 	{
 		SelectedBorder->SetVisibility(bInSelected ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
@@ -153,7 +156,8 @@ void UCountrySellRowWidget::SetEfficiencyDelta(float DeltaPercent)
 		UE_LOG(LogTemp, Warning, TEXT("[Row] SetEfficiencyDelta NULLPTR — Country=%d (WBP EfficiencyText BindWidget 매칭 실패)"), (int32)Country);
 		return;
 	}
-	UE_LOG(LogTemp, Warning, TEXT("[Row] SetEfficiencyDelta OK — Country=%d Delta=%.2f"), (int32)Country, DeltaPercent);
+	// 수요가 바뀔 때마다 11행 전부 호출되는 경로라 Verbose — 정상 갱신을 경고로 쌓지 않는다
+	UE_LOG(LogTemp, Verbose, TEXT("[Row] SetEfficiencyDelta OK — Country=%d Delta=%.2f"), (int32)Country, DeltaPercent);
 
 	const FString Sign = DeltaPercent >= 0.0f ? TEXT("+") : TEXT("");
 	EfficiencyText->SetText(FText::FromString(FString::Printf(TEXT("%s%.0f%%"), *Sign, DeltaPercent)));
@@ -196,8 +200,18 @@ void UCountrySellRowWidget::HandleButtonClicked()
 
 void UCountrySellRowWidget::HandleDemandChanged(ECountryType InCountry, ECompanyType InIndustry, float NewRatio)
 {
-	// 다른 셀의 변경은 무시 — 33셀 fan-out에서 자기 셀만 필터
-	if (InCountry != Country || InIndustry != Industry)
+	// 다른 국가의 변경은 무시 — 33셀 fan-out에서 자기 국가만 필터
+	if (InCountry != Country)
+	{
+		return;
+	}
+	// 산업 미지정 행은 국가 평균을 보이므로 이 국가의 어느 업종 셀이 바뀌어도 다시 계산한다
+	if (Industry == ECompanyType::None)
+	{
+		ApplyAverageRatio();
+		return;
+	}
+	if (InIndustry != Industry)
 	{
 		return;
 	}

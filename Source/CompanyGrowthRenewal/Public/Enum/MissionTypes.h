@@ -25,8 +25,6 @@ enum class EMissionConditionType : uint8
 	AllocateEmployeeStatPoint UMETA(DisplayName = "AllocateEmployeeStatPoint"),
 	// 첫 자체개발 출시 — M6. [새 프로젝트] 기획 보드→기획안 선택→[출시] 즉시 완료(운영은 백그라운드)
 	LaunchFirstInHouseProject UMETA(DisplayName = "LaunchFirstInHouseProject"),
-	// 첫 수익 수집 — M7. 사무실 나가기→MainMap 빌딩 돈 버블 클릭으로 수익 수령 완료 (cross-map)
-	CollectFirstRevenue UMETA(DisplayName = "CollectFirstRevenue"),
 	// 첫 특성 장착 — 미션판 G10. 신호원은 NotifyTraitEquipped. 구 M11 은 2026-08-08 체인에서 이관됨
 	EquipFirstTrait UMETA(DisplayName = "EquipFirstTrait"),
 	// 첫 스킨 적용 — 미션판 G8. 관리패널 스킨탭→적용으로 완료
@@ -44,6 +42,7 @@ enum class EMissionConditionType : uint8
 	// 미션판 G6 — 비워진 부지를 사서 건설 (보유 빌딩 3채 도달형)
 	BuildOnClearedPlot UMETA(DisplayName = "비운 땅에 건설"),
 	// 미션판 G11 — 도시 인접 빈 부지 1곳 Money 인수. 완료 = ACityPlotActor 결제 성공
+	// 튜토리얼 M30 — 인수·철거로 비운 부지를 산다. 완료 = 그 부지 소유(상태형)
 	AcquireFirstPlot UMETA(DisplayName = "부지 인수"),
 	// 직원 별 강화 시도(결과와 무관)
 	EnhanceFirstEmployee UMETA(DisplayName = "EnhanceFirstEmployee"),
@@ -55,7 +54,7 @@ enum class EMissionConditionType : uint8
 	LaunchGoalProject UMETA(DisplayName = "LaunchGoalProject"),
 	// 선택한 산업의 회사를 건설
 	BuildIndustry UMETA(DisplayName = "BuildIndustry"),
-	// 튜토리얼 M8 — 공장 작업속도·생산능력이 모두 ConditionAmount 레벨 도달
+	// 튜토리얼 M2 — 공장 작업속도·생산능력이 모두 ConditionAmount 레벨 도달
 	UpgradeFactoryStats UMETA(DisplayName = "UpgradeFactoryStats"),
 	// 튜토리얼 M10 — 첫 회사의 빌드업 외 강화 하나가 ConditionAmount 레벨 도달
 	EnhanceBuildingStat UMETA(DisplayName = "EnhanceBuildingStat"),
@@ -65,8 +64,6 @@ enum class EMissionConditionType : uint8
 	EquipFirstEquipment UMETA(DisplayName = "EquipFirstEquipment"),
 	// 튜토리얼 M26 — 인수 회사의 회수 종료(보석 즉시 완료 또는 자연 고갈)
 	SkipCompanyRecovery UMETA(DisplayName = "SkipCompanyRecovery"),
-	// 튜토리얼 M28·M31 — 설명 열람 완료
-	ExplainPlot UMETA(DisplayName = "ExplainPlot"),
 	MenuTour UMETA(DisplayName = "MenuTour"),
 	CollectMineResource UMETA(DisplayName = "CollectMineResource"),
 	CollectFactoryProduct UMETA(DisplayName = "CollectFactoryProduct"),
@@ -74,4 +71,10 @@ enum class EMissionConditionType : uint8
 	ReserveManufacturingProduct UMETA(DisplayName = "ReserveManufacturingProduct"),
 	// 성장 목표: 보유 공장의 생산능력 강화 레벨 최댓값 도달
 	ReachFactoryProductionLevel UMETA(DisplayName = "공장 생산능력 레벨 도달"),
+	// 튜토리얼 M34 — 첫 회사 운영이 끝나고 그 결산 창까지 닫힘(가속권 사용이 안내 경로, 자연 종료도 인정)
+	AccelerateOperation UMETA(DisplayName = "AccelerateOperation"),
+	// 튜토리얼 M35 — 공장 인부를 정원까지 채우고 생산능력 ConditionAmount 레벨 도달, 패널까지 닫힘
+	ReinvestFactory UMETA(DisplayName = "ReinvestFactory"),
+	// 선택 성장 목표 ― 메뉴 클릭이 아니라 스카이라인 로비가 실제 열린 뒤 완료한다
+	OpenSkylineLobby UMETA(DisplayName = "OpenSkylineLobby"),
 };

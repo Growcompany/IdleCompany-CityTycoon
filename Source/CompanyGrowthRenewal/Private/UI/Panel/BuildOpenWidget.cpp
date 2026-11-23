@@ -2,6 +2,7 @@
 
 
 #include "UI/Panel/BuildOpenWidget.h"
+#include "UI/Element/CityMap/CityMinimapWidget.h"
 
 #include "Core/CGGameInstance.h"
 #include "Manager/TableManagerSubsystem.h"
@@ -30,6 +31,7 @@
 #include "Kismet/GameplayStatics.h"
 #include "Manager/SoundManagerSubsystem.h"
 #include "Manager/MissionManagerSubsystem.h"
+#include "Manager/PanelIntroSubsystem.h"
 #include "UI/UISoundTags.h"
 #include "TimerManager.h"
 #include "Engine/World.h"
@@ -42,6 +44,10 @@ void UBuildOpenWidget::NativeConstruct()
 void UBuildOpenWidget::NativeOnActivated()
 {
 	Super::NativeOnActivated();
+	if (!CityMinimap && GetWorld() && GetWorld()->GetMapName().Contains(TEXT("MainMap_City")))
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[BuildOpenWidget] CityMinimap binding missing on MainMap_City"));
+	}
 	BuildOpenButton->OnClicked().AddUObject(this, &UBuildOpenWidget::OnBuildOpenButtonClicked);
 	FactoryOpenButton->OnClicked().AddUObject(this, &UBuildOpenWidget::OnFactoryOpenButtonClicked);
 	HeadquartersBtn->OnClicked().AddUObject(this, &UBuildOpenWidget::OnHeadquartersButtonClicked);
@@ -221,17 +227,19 @@ void UBuildOpenWidget::RefreshAlertMarks()
 	const bool bTutorialActive = MenuMissions && MenuMissions->HasActiveMission();
 	RefreshQuestBadge(bTutorialActive || !Quest ? 0 : Quest->GetClaimableCount());
 
-	// 메뉴 허브 도트 — 메뉴 시트 안 5 매니저 중 하나라도 받을 것이 있으면 켠다 (타일별 판정은 시트가 한다)
+	// 메뉴 허브 도트 — 메뉴 시트 안 5 매니저 중 하나라도 받을 것이 있거나 새로 열린 스카이라인에 아직 안 들어갔으면 켠다 (타일별 판정은 시트가 한다)
 	if (MenuAlertMark)
 	{
 		const UAttendanceSubsystem* Attendance = MenuGI ? MenuGI->GetSubsystem<UAttendanceSubsystem>() : nullptr;
 		const UMailboxSubsystem* Mailbox = MenuGI ? MenuGI->GetSubsystem<UMailboxSubsystem>() : nullptr;
 		const ULiveOpsSubsystem* LiveOps = MenuGI ? MenuGI->GetSubsystem<ULiveOpsSubsystem>() : nullptr;
+		const UPanelIntroSubsystem* IntroMgr = MenuGI ? MenuGI->GetSubsystem<UPanelIntroSubsystem>() : nullptr;
 		const bool bAnyClaimable = !bTutorialActive && (
 			(Attendance && Attendance->CanClaimToday())
 			|| (Quest && Quest->HasAnyClaimable())
 			|| (Mailbox && Mailbox->GetUnclaimedCount() > 0)
-			|| (LiveOps && (LiveOps->HasClaimableEvent() || LiveOps->HasUnreadNotice())));
+			|| (LiveOps && (LiveOps->HasClaimableEvent() || LiveOps->HasUnreadNotice()))
+			|| (IntroMgr && IntroMgr->ShouldPlay(TEXT("SkylineLobby"))));
 
 		if (bAnyClaimable)
 		{
@@ -341,6 +349,15 @@ void UBuildOpenWidget::OnBuildOpenButtonClicked()
 
 	// 중복 push 방지 (다른 프롬프트 모달과 일관)
 	if (UIBase->GetPromptStackCount() > 0) return;
+
+	// 첫 회사는 건설 미션에서 짓는다 ― 앞 미션의 자유 조작 걸음에서 먼저 지으면 이후 안내가 서로 다른 회사를 짚는다
+	const UMissionManagerSubsystem* TutorialMissions = GetWorld()->GetGameInstance()->GetSubsystem<UMissionManagerSubsystem>();
+	if (TutorialMissions && TutorialMissions->IsLockedUntilTutorialMission(EMissionConditionType::BuildFirstBuilding))
+	{
+		UIManager->ShowNotification(NSLOCTEXT("BuildOpen", "BuildLockedTutorial", "공장 안내를 마치면 건설이 열립니다"),
+			3.0f, ENotificationType::Failed);
+		return;
+	}
 
 	// B안: 빌드 모달은 중앙 프롬프트(자체 딤). enum 슬롯은 BuildPanel 재사용 (DT 행이 새 WBP 가리킴)
 	TSubclassOf<UUserWidget> buildPanel = tableManager->GetWidgetClass(EWidgetType::BuildPanel);
@@ -551,14 +568,14 @@ void UBuildOpenWidget::OnHeadquartersButtonClicked()
 {
 	UUIManagerSubsystem* UIManager = GetWorld()->GetGameInstance()->GetSubsystem<UUIManagerSubsystem>();
 	UUIBase* UIBase = UIManager->GetUIBase();
-	if (!UIBase) return;
+	if (!UIBase) { return; }
 
 	// PromptStack에 이미 위젯이 있으면 중복 push 방지
-	if (UIBase->GetPromptStackCount() > 0) return;
+	if (UIBase->GetPromptStackCount() > 0) { return; }
 
 	UTableManagerSubsystem* tableManager = GetWorld()->GetGameInstance()->GetSubsystem<UTableManagerSubsystem>();
 	TSubclassOf<UUserWidget> HQPanel = tableManager->GetWidgetClass(EWidgetType::HQManagePanel);
-	if (!UIBase->PushPromptClass(HQPanel.Get())) return;
+	if (!UIBase->PushPromptClass(HQPanel.Get())) { return; }
 
 	// UI 모드 전환
 	AMainMapPlayerController* PC = Cast<AMainMapPlayerController>(GetWorld()->GetFirstPlayerController());

@@ -96,6 +96,7 @@ protected:
 
 	void CreateStatRows();
 	void ClearStatRows();
+	// 초상화 표시 ― UEmployeeRosterCardWidget::GetCachedPortrait 경유
 	void LoadPortraitImage(int32 EmployeeID);
 	void LoadDepartmentImage(EEmployeeDepartment Department);
 

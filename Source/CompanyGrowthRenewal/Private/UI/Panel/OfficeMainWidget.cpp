@@ -27,9 +27,6 @@
 #include "Kismet/GameplayStatics.h"
 #include "UI/Element/Buttons/IconWithButtonWidget.h"
 #include "UI/Element/Buttons/OfficeFeatureButtonWidget.h"
-#include "UI/Element/Cards/IconCardWidget.h"
-#include "UI/Element/Trade/ProjectInfoBarWidget.h"
-#include "UI/Element/Office/OfficeProjectCardWidget.h"
 #include "UI/Panel/OfficeRecruitmentModalWidget.h"
 #include "UI/Panel/OfficeEmployeePanelWidget.h"
 #include "UI/Panel/EquipmentGachaPanelWidget.h"
@@ -42,10 +39,8 @@
 #include "Enum/NotificationType.h"
 #include "Enum/WidgetType.h"
 #include "UI/Element/Common/StatRowWidget.h"
-#include "UI/Element/Common/RadialProgressWidget.h"
 #include "Data/ProjectEventData.h"
 #include "UI/Panel/EventChoicePanelWidget.h"
-#include "UI/Panel/BoostGambleWidget.h"
 #include "UI/Element/Office/OfficeEventRailWidget.h"
 #include "UI/Element/Office/SalesCurveWidget.h"
 #include "UI/Element/Cards/EventChoiceCardWidget.h"
@@ -58,8 +53,8 @@
 #include "Components/Border.h"
 #include "Components/SizeBox.h"
 #include "Components/VerticalBox.h"
+#include "Components/VerticalBoxSlot.h"
 #include "Components/ProgressBar.h"
-#include "Manager/PlayFabManagerSubsystem.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "UI/Element/Effects/NiagaraTextEffectWidget.h"
 #include "UI/Element/Effects/DevelopmentBannerWidget.h"
@@ -67,6 +62,12 @@
 #include "UI/Panel/PitchBoardWidget.h"
 #include "Manager/LaunchLootManagerSubsystem.h"
 #include "UI/Panel/ProjectReportWidget.h"
+#include "UI/Panel/OperationAccelerationWidget.h"
+#include "UI/Panel/RerunPanelWidget.h"
+#include "UI/Panel/RerunUIUtils.h"
+#include "Manager/ItemInventoryManager.h"
+#include "Enum/ItemType.h"
+#include "Table/MenuUnlockData.h"
 #include "Data/ProjectReportData.h"
 #include "UI/Element/Effects/ScoreOrbContainerWidget.h"
 #include "Blueprint/WidgetLayoutLibrary.h"
@@ -78,6 +79,7 @@
 #include "TimerManager.h"
 #include "EngineUtils.h"
 #include "Entity/Officeworker/Officeworker.h"
+#include "GameMode/OfficeGameMode.h"
 #include "Entity/Officeworker/EmployeeReactionComponent.h"
 #include "Office/WorkstationDevFxComponent.h"
 #include "Player/OfficeCameraPawn.h"
@@ -93,13 +95,9 @@
 
 namespace
 {
-	// 개발 완료 강조색 (linear).
-	// 스트립 점수 바가 그린을 "목표 달성" 으로 쓰므로 시간에는 재사용하지 않는다(의미 충돌).
-	const FLinearColor TimerRingGold(0.887923f, 0.533276f, 0.076185f, 1.0f);
-
 	FText CompanyFeatureLockReason(int32 RequiredLevel)
 	{
-		return FText::Format(NSLOCTEXT("Office", "CompanyFeatureLevelRequired", "회사 레벨 {0}부터 이용할 수 있어요."), FText::AsNumber(RequiredLevel));
+		return FText::Format(NSLOCTEXT("Office", "CompanyFeatureLevelRequired", "기획 보드 {0}단계부터 이용할 수 있어요."), FText::AsNumber(RequiredLevel));
 	}
 
 	FString FormatStripScore(int64 Score)
@@ -138,7 +136,7 @@ namespace
 	}
 
 	// 운영 카드 제목 칸은 표지 옆 좁은 칸이라 자동 줄바꿈에 맡기면 한글이 음절 사이에서 끊긴다.
-	// 띄어쓰기에서만 줄을 나누고, 칸에 안 들어가면 한 단계씩 작게 다시 맞춘다(기준 27pt = 27 · 22.5 · 19.5).
+	// 띄어쓰기에서만 줄을 나누고, 칸에 안 들어가면 한 단계씩 작게 다시 맞춘다(WBP 크기의 1 · 5/6 · 13/18 배).
 	FText FitOpCardTitle(const FText& Name, FSlateFontInfo& InOutFont, float BaseSize, float WrapWidth)
 	{
 		InOutFont.Size = BaseSize;
@@ -223,10 +221,11 @@ void UOfficeMainWidget::OnLifecycleChangedHandler(EProjectLifecycle OldState, EP
 
 void UOfficeMainWidget::RefreshOfficeUI(EProjectLifecycle State)
 {
-	const UCGGameInstance* OfficeGI = Cast<UCGGameInstance>(GetGameInstance());
+	UCGGameInstance* OfficeGI = Cast<UCGGameInstance>(GetGameInstance());
 	const bool bManufacturing = OfficeGI && IsManufacturingType(OfficeGI->GetCurrentBuildingCompanyType());
 	const UManufacturingDevelopmentManager* ResearchMgr = bManufacturing ? OfficeGI->GetSubsystem<UManufacturingDevelopmentManager>() : nullptr;
 	const bool bManufacturingResearch = ResearchMgr && ResearchMgr->GetActiveResearchStatus(OfficeGI->GetCurrentManagedBuildingIndex()).bInProgress;
+	if (OfficeGI) OfficeGI->RefreshMusicForCurrentMap();
 	if (OpenBoardButton)
 	{
 		const UCGGameInstance* GI = Cast<UCGGameInstance>(GetGameInstance());
@@ -235,9 +234,10 @@ void UOfficeMainWidget::RefreshOfficeUI(EProjectLifecycle State)
 			: NSLOCTEXT("Office", "OpenPitchBoard", "기획안 보기"));
 		if (IdleHintText)
 		{
+			// 재출시 중에는 운영 카드가 재출시 상태를 보여 주므로 대기 문구는 늘 같은 안내다
 			IdleHintText->SetText(GI && IsManufacturingType(GI->GetCurrentBuildingCompanyType())
 				? NSLOCTEXT("Office", "ManufacturingIdleHint", "제품을 선택해 생산 수량을 확보하세요")
-				: NSLOCTEXT("Office", "ProjectIdleHint", "기획안으로 새 프로젝트를 시작해주세요"));
+				: NSLOCTEXT("Office", "ProjectIdleHint", "기획안으로 새 프로젝트를 시작해 주세요"));
 		}
 	}
 	UpdateExpansionHotspots();
@@ -250,7 +250,7 @@ void UOfficeMainWidget::RefreshOfficeUI(EProjectLifecycle State)
 		ProjectWidgetSwitcher->SetActiveWidgetIndex(bManufacturing ? 1 : PageIdx);
 	}
 
-	// 1-b. 스트립 식별(이름/배지) + 스테이지 셀 갱신 (신규 — 은퇴한 카드/네임바 대체)
+	// 1-b. 스트립 식별(이름/배지) + 스테이지 셀 갱신
 	PopulateStripIdentity();
 	UpdateStripStageCells();
 	if (State == EProjectLifecycle::Developing || State == EProjectLifecycle::LaunchPending)
@@ -260,37 +260,6 @@ void UOfficeMainWidget::RefreshOfficeUI(EProjectLifecycle State)
 			OnTimerUpdated(TimerMgr->GetProgressData().RemainingTime);
 		}
 	}
-
-	// 2. 카드 모드 (Stage / Operation)
-	if (UI_OfficeProjectCardCurrent)
-	{
-		const bool bOperationMode = (State == EProjectLifecycle::Operating || State == EProjectLifecycle::ReportPending);
-		if (bOperationMode)
-		{
-			if (FOperationData* CurrentOp = GetCurrentBuildingOperation())
-			{
-				UI_OfficeProjectCardCurrent->SwitchToOperationMode(
-					CurrentOp->ActualRevenuePerSecond,
-					static_cast<int64>(CurrentOp->TotalRevenueEarned),
-					QualityGradeToAlphabetString(CurrentOp->QualityGrade));
-			}
-			else
-			{
-				UI_OfficeProjectCardCurrent->SwitchToOperationMode(0.0f, 0, TEXT("-"));
-			}
-		}
-		else
-		{
-			UI_OfficeProjectCardCurrent->SwitchToStageMode();
-		}
-	}
-
-	// 3. NameBar
-	RefreshProjectNameBar();
-
-	// 4. 카드 진행률 / 타이틀 갱신
-	UpdateProjectCardProgress();
-	UpdateIdleTierText();
 
 	// 5. 개발 집중 구간에는 하단 도크를 숨긴다. 오른쪽 레일은 배치 상태와 함께 갱신한다.
 	const bool bFocusMode = IsFocusLockedPhase(State) || bManufacturingResearch;
@@ -311,35 +280,25 @@ void UOfficeMainWidget::RefreshOfficeUI(EProjectLifecycle State)
 		ApplyDevSpeed(1.0f);
 	}
 
-	// 5-b. 미션 트래커 — 집중 모드면 좌측 슬라이드아웃, 아니면 복귀. 트래커는 어느 레이어에 임베드됐든 해석.
+	// 5-b. 튜토리얼 미션과 성장 목표판에 같은 개발 집중 상태를 적용한다.
+	if (UMissionManagerSubsystem* MissionMgr = GetGameInstance()->GetSubsystem<UMissionManagerSubsystem>())
 	{
-		UMissionTrackerWidget* Tracker = GetMissionTracker();
-		if (!Tracker)
-		{
-			if (UMissionManagerSubsystem* MM = GetGameInstance()->GetSubsystem<UMissionManagerSubsystem>())
-			{
-				Tracker = MM->GetActiveTracker();
-			}
-		}
-		if (Tracker)
-		{
-			Tracker->SetFocusHidden(bFocusMode);
-		}
+		MissionMgr->SetOfficeDevelopmentFocusActive(bFocusMode);
 	}
 
 	// 6. bIsInOperationMode 동기화
 	bIsInOperationMode = (State == EProjectLifecycle::Operating || State == EProjectLifecycle::ReportPending);
 
 	// 7. 상단 밴드(회사배너/트렌드칩/티어칩) = OfficeLayer 소유 — 라이프사이클 전환마다 트리거.
-	// 개발 구간에는 진행 줄을 회사 블록 자리로 올리고 블록을 숨긴다. 판정은 나가기를 숨기는 OfficeLayer 잠금과 같아야 한다 ―
-	// 제조 연구 중에는 나가기가 남아 있어 맨 위 전폭 진행 줄이 나가기와 겹치므로 블록 아래에 둔다
-	const bool bStripOnTop = IsFocusLockedPhase(State);
+	// 회사 블록은 개발 집중 구간에 숨기고 진행 줄을 그 빈자리(맨 위)로 올린다.
+	// 제조 연구 중엔 나가기가 남지만 가운데 정렬 줄은 2304 폭에서도 나가기 판에 닿지 않는다.
+	const bool bStripOnTop = IsFocusLockedPhase(State) || bManufacturingResearch;
 	if (UUIManagerSubsystem* UIMgr = GetGameInstance()->GetSubsystem<UUIManagerSubsystem>())
 	{
 		if (UOfficeLayerWidget* Layer = UIMgr->GetOfficeLayer())
 		{
 			Layer->RefreshTopBar();
-			Layer->SetTopBlockHidden(bStripOnTop);
+			Layer->SetTopBlockHidden(bFocusMode);
 		}
 	}
 	ApplyStripRailPlacement(bStripOnTop);
@@ -385,23 +344,16 @@ void UOfficeMainWidget::RefreshOfficeUI(EProjectLifecycle State)
 		// 존 미배치 WBP 폴백 — 버튼 단독 토글
 		OpenBoardButton->SetVisibility(bIdle ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
 	}
-	if (IdleTierProgress)
-	{
-		IdleTierProgress->SetVisibility(bIdle ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
-	}
 
 	// 10. 타이머 — 대기 중엔 숨김 (개발/운영/출시대기만 표시)
 	const ESlateVisibility TimerVis = bIdle ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible;
-	if (TimerRing)
-	{
-		TimerRing->SetVisibility(ESlateVisibility::Collapsed);
-	}
 	if (ProcessTimeText)
 	{
 		ProcessTimeText->SetVisibility(TimerVis);
 	}
 	RefreshManufacturingPointsStatus();
 	RefreshPlacementEditControls();
+	RefreshRerunCard();
 }
 
 void UOfficeMainWidget::RefreshManufacturingPointsStatus()
@@ -439,15 +391,15 @@ void UOfficeMainWidget::RefreshManufacturingPointsStatus()
 		const FProjectData Product = TableMgr->GetProjectData(GI->GetCurrentBuildingCompanyType(), Research.ActiveProjectIndex, bFoundProduct);
 		if (DevProjectName) DevProjectName->SetText(bFoundProduct ? Product.ProjectName : FText::GetEmpty());
 		if (!bFoundProduct) UE_LOG(LogTemp, Warning, TEXT("[Office] 제조 연구 제품 %d DT 행 없음"), Research.ActiveProjectIndex);
-		const float Remaining = FMath::Max(0.f, Research.RequiredWorkSeconds - Research.CompletedWorkSeconds);
-		if (ProcessTimeLabel) ProcessTimeLabel->SetText(NSLOCTEXT("Office", "ManufacturingResearchWorkRemaining", "남은 근무"));
+		const float Remaining = FMath::Max(0.f, Research.DurationSeconds - Research.ElapsedSeconds);
+		if (ProcessTimeLabel) ProcessTimeLabel->SetText(NSLOCTEXT("Office", "TimeUntilComplete", "완료까지"));
 		if (ProcessTimeText) ProcessTimeText->SetText(FText::Format(NSLOCTEXT("Office", "ManufacturingResearchSeconds", "{0}초"), FText::AsNumber(FMath::CeilToInt(Remaining))));
 	}
 	if (DevGenreBadgeBox) DevGenreBadgeBox->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
 	if (DevGenreBadge)
 	{
-		const int32 ProgressPercent = Research.RequiredWorkSeconds > 0.f
-			? FMath::Clamp(FMath::RoundToInt(100.f * Research.CompletedWorkSeconds / Research.RequiredWorkSeconds), 0, 100) : 0;
+		const int32 ProgressPercent = Research.DurationSeconds > 0.f
+			? FMath::Clamp(FMath::RoundToInt(100.f * Research.ElapsedSeconds / Research.DurationSeconds), 0, 100) : 0;
 		DevGenreBadge->SetText(bResearchActive
 			? FText::Format(NSLOCTEXT("Office", "ManufacturingResearchProgressBadge", "개발 {0}% / 휴식 {1}명"),
 				FText::AsNumber(ProgressPercent), FText::AsNumber(RestingCount))
@@ -469,9 +421,18 @@ void UOfficeMainWidget::RefreshManufacturingPointsStatus()
 			NSLOCTEXT("Office", "ManufacturingExperienceSummary", "근무 중 경험치 누적\n레벨업 가능 {0}명"),
 			FText::AsNumber(ReadyCount)));
 	}
+	// 새 개발은 0에서 시작하고, 진행 중 갱신은 프로젝트처럼 구슬이 도착할 때 막대가 오른다.
+	const bool bSnapResearchStrip = bResearchActive && ManufacturingStripResearchIndex != Research.ActiveProjectIndex;
+	if (bSnapResearchStrip)
+	{
+		for (bool& bReached : bCategoryMilestoneReached) { bReached = false; }
+	}
+	ManufacturingStripResearchIndex = bResearchActive ? Research.ActiveProjectIndex : INDEX_NONE;
+	if (!bResearchActive) PendingResearchOrbs.Reset();
 	for (int32 FieldIndex = 0; FieldIndex < 6; ++FieldIndex)
 	{
-		const FText Name = FieldIndex < 3 && TableMgr
+		const float ResearchTarget = bResearchActive && Research.TargetScores.IsValidIndex(FieldIndex) ? Research.TargetScores[FieldIndex] : 0.f;
+		const FText Name = FieldIndex < 3 && TableMgr && (!bResearchActive || ResearchTarget > 0.f)
 			? TableMgr->GetDisciplineDisplayName(GI->GetCurrentBuildingCompanyType(), FieldIndex) : FText::GetEmpty();
 		if (UWidget* Cell = StripStageCells.IsValidIndex(FieldIndex) ? StripStageCells[FieldIndex] : nullptr)
 		{
@@ -479,7 +440,7 @@ void UOfficeMainWidget::RefreshManufacturingPointsStatus()
 		}
 		if (Name.IsEmpty())
 		{
-			if (FieldIndex < 3)
+			if (FieldIndex < 3 && (!bResearchActive || ResearchTarget > 0.f))
 			{
 				UE_LOG(LogTemp, Warning, TEXT("[Office] 제조업 분야 %d 표시명 없음 — DT_DisciplineDisplay 확인"), FieldIndex);
 			}
@@ -491,31 +452,86 @@ void UOfficeMainWidget::RefreshManufacturingPointsStatus()
 		}
 		if (UImage* Icon = StripStageDisciplineIcons.IsValidIndex(FieldIndex) ? StripStageDisciplineIcons[FieldIndex] : nullptr)
 		{
-			const int32 IconIndex = FieldIndex == 0 ? 1 : FieldIndex == 1 ? 4 : 5;
-			UTexture2D* Texture = UGlobalUtilFunctions::GetDisciplineIcon(IconIndex);
+			// 직무 능력 판·직원 창과 같은 공용 매핑을 쓴다
+			UTexture2D* Texture = UGlobalUtilFunctions::GetDisciplineIcon(FieldIndex, GetDisciplineCountForCompany(GI->GetCurrentBuildingCompanyType()));
 			Icon->SetBrushFromTexture(Texture, false);
-			Icon->SetColorAndOpacity(UGlobalUtilFunctions::GetStepColor(FieldIndex + 1));
 			Icon->SetVisibility(Texture ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
 		}
-		const int32 CurrentCapability = Research.TeamCapability.IsValidIndex(FieldIndex) ? Research.TeamCapability[FieldIndex] : 0;
-		const int32 RequiredCapability = Research.RequiredCapability.IsValidIndex(FieldIndex) ? Research.RequiredCapability[FieldIndex] : 0;
-		const float ResearchPct = bResearchActive && RequiredCapability > 0
-			? static_cast<float>(CurrentCapability) / RequiredCapability : 0.f;
-		StripStageTargetScore[FieldIndex] = bResearchActive ? RequiredCapability : 0.f;
-		StripStageShownPct[FieldIndex] = ResearchPct;
-		StripStageTargetPct[FieldIndex] = ResearchPct;
+		UCommonTextBlock* ValueText = StripStageVals.IsValidIndex(FieldIndex) ? StripStageVals[FieldIndex] : nullptr;
+		if (bResearchActive)
+		{
+			const float Acquired = Research.AcquiredScores.IsValidIndex(FieldIndex) ? Research.AcquiredScores[FieldIndex] : 0.f;
+			if (!bSnapResearchStrip)
+			{
+				UpdateStripStageLive(FieldIndex, Acquired, ResearchTarget);
+				continue;
+			}
+			const float ScorePct = Acquired / ResearchTarget;
+			StripStageTargetScore[FieldIndex] = ResearchTarget;
+			StripStageShownPct[FieldIndex] = ScorePct;
+			StripStageTargetPct[FieldIndex] = ScorePct;
+			bStripStagePendingDirty[FieldIndex] = false;
+			StripStageVisualState[FieldIndex] = 0;
+			if (ValueText) ValueText->SetMinDesiredWidth(MeasureStripScoreWidth(ValueText, FMath::RoundToInt64(ResearchTarget)));
+			ApplyStripStageVisual(FieldIndex, ScorePct);
+			continue;
+		}
+		StripStageTargetScore[FieldIndex] = 0.f;
+		StripStageShownPct[FieldIndex] = 0.f;
+		StripStageTargetPct[FieldIndex] = 0.f;
 		bStripStagePendingDirty[FieldIndex] = false;
-		ApplyStripStageVisual(FieldIndex, ResearchPct);
-		if (UCommonTextBlock* ValueText = StripStageVals.IsValidIndex(FieldIndex) ? StripStageVals[FieldIndex] : nullptr)
+		ApplyStripStageVisual(FieldIndex, 0.f);
+		if (ValueText)
 		{
 			const double Balance = Balances.IsValidIndex(FieldIndex) && FMath::IsFinite(Balances[FieldIndex])
 				? FMath::Max(0.0, Balances[FieldIndex]) : 0.0;
 			ValueText->SetMinDesiredWidth(0.0f);
-			ValueText->SetText(bResearchActive
-				? FText::Format(NSLOCTEXT("Office", "ManufacturingResearchCapability", "{0} / {1}"), FText::AsNumber(CurrentCapability), FText::AsNumber(RequiredCapability))
-				: FText::Format(NSLOCTEXT("Office", "ManufacturingFieldBalance", "{0} P"),
-					UGlobalUtilFunctions::AbbreviateNumberFloat(Balance, ENumberAbbrevStyle::WesternSuffix, ENumberRoundMode::Floor)));
+			ValueText->SetText(FText::Format(NSLOCTEXT("Office", "ManufacturingFieldBalance", "{0} P"),
+				UGlobalUtilFunctions::AbbreviateNumberFloat(Balance, ENumberAbbrevStyle::WesternSuffix, ENumberRoundMode::Floor)));
 		}
+	}
+}
+
+void UOfficeMainWidget::OnManufacturingResearchContributions(int32 BuildingID, const TArray<FManufacturingResearchContribution>& Contributions)
+{
+	const UCGGameInstance* GI = Cast<UCGGameInstance>(GetGameInstance());
+	if (!GI || GI->GetCurrentManagedBuildingIndex() != BuildingID || !GetWorld()) return;
+	// 정산은 1초 묶음으로 오므로 각 기여의 시각만큼 늦춰 프로젝트와 같은 간격으로 띄운다.
+	const double Now = GetWorld()->GetRealTimeSeconds();
+	// 하단 패널이 이 위젯을 덮으면 틱이 멈춰 구슬이 쌓이기만 한다 — 폴백 플러시보다 오래된 것은 띄울 의미가 없어 버린다
+	PendingResearchOrbs.RemoveAll([Now](const FPendingResearchOrb& Orb)
+	{
+		return Now - Orb.ReleaseAt > PendingFlushTimeout;
+	});
+	for (const FManufacturingResearchContribution& Contribution : Contributions)
+	{
+		PendingResearchOrbs.Add({Contribution.EmployeeId, Contribution.Field, Contribution.Score, Contribution.bCritical,
+			Now + Contribution.TimeOffset});
+	}
+}
+
+void UOfficeMainWidget::ReleaseManufacturingResearchOrbs()
+{
+	UWorld* World = GetWorld();
+	if (!World) return;
+	const double Now = World->GetRealTimeSeconds();
+	const AOfficeGameMode* OfficeGM = World->GetAuthGameMode<AOfficeGameMode>();
+	for (int32 Index = 0; Index < PendingResearchOrbs.Num();)
+	{
+		if (PendingResearchOrbs[Index].ReleaseAt > Now)
+		{
+			++Index;
+			continue;
+		}
+		const FPendingResearchOrb Orb = PendingResearchOrbs[Index];
+		PendingResearchOrbs.RemoveAt(Index);
+		// 덮여 있던 동안 밀린 구슬은 한 프레임에 몰려 터진다 — 막대는 폴백 플러시가 이미 채우므로 띄우지 않는다
+		if (Now - Orb.ReleaseAt > PendingFlushTimeout) continue;
+		const AOfficeworker* Worker = OfficeGM ? OfficeGM->FindEmployeeActorByID(Orb.EmployeeId) : nullptr;
+		if (!Worker) continue;
+		FVector WorldPos = Worker->GetActorLocation();
+		WorldPos.Z += 80.f;
+		OnScoreOrbRequestedReceived(WorldPos, Orb.Field + 1, Orb.Score, Orb.bCritical, 1, true);
 	}
 }
 
@@ -528,15 +544,18 @@ void UOfficeMainWidget::OnManufacturingPointsChanged(int32 BuildingID)
 	if (!ResearchMgr) return;
 	const bool bResearchActive = ResearchMgr->GetActiveResearchStatus(BuildingID).bInProgress;
 	const int32 PendingProduct = ResearchMgr->GetPendingResearchResult(BuildingID);
+	TArray<float> FailedScores, FailedTargets;
+	const bool bPendingResult = PendingProduct != INDEX_NONE
+		|| ResearchMgr->GetPendingResearchFailure(BuildingID, FailedScores, FailedTargets) != INDEX_NONE;
 	if (bManufacturingResearchObserved && bResearchActive != bManufacturingResearchWasActive)
 	{
 		if (bResearchActive)
 		{
 			OnStepStartEffectReceived();
 		}
-		else if (PendingProduct != INDEX_NONE && IsActivated())
+		else if (bPendingResult && IsActivated())
 		{
-			PlayLaunchClimax(true);
+			if (PendingProduct != INDEX_NONE) PlayLaunchClimax(true);
 			if (GetWorld()) GetWorld()->GetTimerManager().SetTimer(ManufacturingResultTimer, this,
 				&UOfficeMainWidget::TryShowManufacturingResearchResult, 0.9f, false);
 		}
@@ -549,7 +568,7 @@ void UOfficeMainWidget::OnManufacturingPointsChanged(int32 BuildingID)
 	else
 	{
 		RefreshManufacturingPointsStatus();
-		if (PendingProduct != INDEX_NONE && IsActivated() && !GetWorld()->GetTimerManager().IsTimerActive(ManufacturingResultTimer))
+		if (bPendingResult && IsActivated() && !GetWorld()->GetTimerManager().IsTimerActive(ManufacturingResultTimer))
 		{
 			TryShowManufacturingResearchResult();
 		}
@@ -568,11 +587,16 @@ void UOfficeMainWidget::TryShowManufacturingResearchResult()
 	UUIManagerSubsystem* UIMgr = GI->GetSubsystem<UUIManagerSubsystem>();
 	UUIBase* UIBase = UIMgr ? UIMgr->GetUIBase() : nullptr;
 	const int32 BuildingID = GI->GetCurrentManagedBuildingIndex();
-	const int32 ProjectIndex = ResearchMgr ? ResearchMgr->GetPendingResearchResult(BuildingID) : INDEX_NONE;
+	const int32 SuccessIndex = ResearchMgr ? ResearchMgr->GetPendingResearchResult(BuildingID) : INDEX_NONE;
+	TArray<float> FailedScores, FailedTargets;
+	const int32 FailedIndex = SuccessIndex == INDEX_NONE && ResearchMgr
+		? ResearchMgr->GetPendingResearchFailure(BuildingID, FailedScores, FailedTargets) : INDEX_NONE;
+	const bool bFailure = FailedIndex != INDEX_NONE;
+	const int32 ProjectIndex = bFailure ? FailedIndex : SuccessIndex;
 	if (ManufacturingResultProjectIndex != INDEX_NONE
 		&& (!ActiveManufacturingResult.IsValid() || !ActiveManufacturingResult->IsActivated()
 			|| ManufacturingResultBuildingID != BuildingID
-			|| ManufacturingResultProjectIndex != ProjectIndex))
+			|| ManufacturingResultProjectIndex != ProjectIndex || bManufacturingResultFailure != bFailure))
 	{
 		ManufacturingResultProjectIndex = INDEX_NONE;
 		ManufacturingResultBuildingID = INDEX_NONE;
@@ -591,7 +615,9 @@ void UOfficeMainWidget::TryShowManufacturingResearchResult()
 	if (!ResultClass) return;
 	ManufacturingResultBuildingID = BuildingID;
 	ManufacturingResultProjectIndex = ProjectIndex;
-	UCommonActivatableWidget* Result = UIBase->PushPromptClass(ResultClass.Get(), [this, GI, ProjectIndex](UCommonActivatableWidget& Widget)
+	bManufacturingResultFailure = bFailure;
+	UCommonActivatableWidget* Result = UIBase->PushPromptClass(ResultClass.Get(),
+		[this, GI, ProjectIndex, bFailure, FailedScores, FailedTargets](UCommonActivatableWidget& Widget)
 	{
 		if (ULaunchConfirmWidget* LaunchWidget = Cast<ULaunchConfirmWidget>(&Widget))
 		{
@@ -599,7 +625,14 @@ void UOfficeMainWidget::TryShowManufacturingResearchResult()
 			LaunchWidget->OnLaunchCancelled.RemoveAll(this);
 			LaunchWidget->OnLaunchRetryRequested.RemoveAll(this);
 			LaunchWidget->OnManufacturingResearchResultClosed.RemoveAll(this);
-			LaunchWidget->SetManufacturingResearchResult(GI->GetCurrentBuildingCompanyType(), ProjectIndex);
+			if (bFailure)
+			{
+				LaunchWidget->SetManufacturingResearchFailure(GI->GetCurrentBuildingCompanyType(), ProjectIndex, FailedScores, FailedTargets);
+			}
+			else
+			{
+				LaunchWidget->SetManufacturingResearchResult(GI->GetCurrentBuildingCompanyType(), ProjectIndex);
+			}
 			LaunchWidget->OnManufacturingResearchResultClosed.AddUniqueDynamic(this, &UOfficeMainWidget::OnManufacturingResearchResultClosed);
 		}
 	});
@@ -623,8 +656,12 @@ void UOfficeMainWidget::OnManufacturingResearchResultClosed(bool bOpenQuantity)
 	UManufacturingDevelopmentManager* ResearchMgr = GI ? GI->GetSubsystem<UManufacturingDevelopmentManager>() : nullptr;
 	const int32 ProductIndex = ManufacturingResultProjectIndex;
 	const int32 BuildingID = ManufacturingResultBuildingID;
-	const bool bSaved = ResearchMgr && ProductIndex != INDEX_NONE
-		&& ResearchMgr->AcknowledgeResearchResult(BuildingID, ProductIndex);
+	const bool bFailure = bManufacturingResultFailure;
+	const bool bRetry = bFailure && bOpenQuantity && GI && GI->GetCurrentManagedBuildingIndex() == BuildingID;
+	// 다시 개발은 시작이 실패 결과를 지우므로, 확인 저장은 닫기에서만 한다.
+	const bool bSaved = ResearchMgr && ProductIndex != INDEX_NONE && (bRetry
+		|| (bFailure ? ResearchMgr->AcknowledgeResearchFailure(BuildingID) : ResearchMgr->AcknowledgeResearchResult(BuildingID, ProductIndex)));
+	bManufacturingResultFailure = false;
 	ManufacturingResultProjectIndex = INDEX_NONE;
 	ManufacturingResultBuildingID = INDEX_NONE;
 	ActiveManufacturingResult.Reset();
@@ -638,13 +675,27 @@ void UOfficeMainWidget::OnManufacturingResearchResultClosed(bool bOpenQuantity)
 	{
 		if (UUIManagerSubsystem* UIMgr = GI ? GI->GetSubsystem<UUIManagerSubsystem>() : nullptr)
 		{
-			UIMgr->ShowNotification(NSLOCTEXT("Office", "ResearchResultSaveFailed", "연구 결과 저장에 실패했습니다. 다시 확인해주세요."), 3.f, ENotificationType::Failed);
+			UIMgr->ShowNotification(NSLOCTEXT("Office", "ResearchResultSaveFailed", "연구 결과를 저장하지 못했습니다. 잠시 후 다시 확인해 주세요."), 3.f, ENotificationType::Failed);
 		}
 		if (GetWorld()) GetWorld()->GetTimerManager().SetTimer(ManufacturingResultTimer, this,
 			&UOfficeMainWidget::TryShowManufacturingResearchResult, 0.5f, false);
 		return;
 	}
-	if (bOpenQuantity && GI && GI->GetCurrentManagedBuildingIndex() == BuildingID)
+	if (bRetry)
+	{
+		FText Failure;
+		if (!ResearchMgr->StartResearch(BuildingID, ProductIndex, Failure))
+		{
+			// 시작할 수 없으면 실패 결과를 비워 같은 창이 다시 뜨지 않게 하고 이유를 알린다.
+			ResearchMgr->AcknowledgeResearchFailure(BuildingID);
+			if (UUIManagerSubsystem* UIMgr = GI->GetSubsystem<UUIManagerSubsystem>())
+			{
+				UIMgr->ShowNotification(Failure, 3.f, ENotificationType::Failed);
+			}
+		}
+		return;
+	}
+	if (bOpenQuantity && !bFailure && GI && GI->GetCurrentManagedBuildingIndex() == BuildingID)
 	{
 		ManufacturingQuantityProjectIndex = ProductIndex;
 		ManufacturingQuantityBuildingID = BuildingID;
@@ -678,10 +729,15 @@ void UOfficeMainWidget::TryOpenManufacturingQuantity()
 		return;
 	}
 	const TSubclassOf<UUserWidget> BoardClass = TableMgr->GetWidgetClass(EWidgetType::PitchBoard);
-	if (!BoardClass) return;
 	const int32 ProductIndex = ManufacturingQuantityProjectIndex;
+	// 대기 표시는 보드를 못 열어도 비운다 — 남으면 결과 창 표시(TryShowManufacturingResearchResult)가 영영 기다린다
 	ManufacturingQuantityProjectIndex = INDEX_NONE;
 	ManufacturingQuantityBuildingID = INDEX_NONE;
+	if (!BoardClass)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[Office] PitchBoard 위젯 미등록(DT_WidgetClass) — 생산 수량 보드 열기 실패"));
+		return;
+	}
 	if (UPitchBoardWidget* Board = Cast<UPitchBoardWidget>(UIBase->PushPromptClass(BoardClass.Get()))) Board->OpenProject(ProductIndex);
 }
 
@@ -774,11 +830,13 @@ void UOfficeMainWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTim
 	// 스테이지 바 — 폴백 플러시 / 부드러운 채움(≈3.3/s) / 착지 연출(펀치+플래시)
 	const double NowSec = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
 	const UOfficeStageProgressManager* PresentationMgr = GetWorld() ? GetWorld()->GetSubsystem<UOfficeStageProgressManager>() : nullptr;
-	const bool bPresentationPaused = PresentationMgr && (PresentationMgr->IsEventPaused() || PresentationMgr->IsBoostGamblePending());
+	const bool bPresentationPaused = PresentationMgr && PresentationMgr->IsEventPaused();
 	const float PendingDelta = GetWorld() ? GetWorld()->GetDeltaSeconds() : InDeltaTime;
 	const UCGGameInstance* OfficeGI = Cast<UCGGameInstance>(GetGameInstance());
 	const bool bManufacturing = OfficeGI && IsManufacturingType(OfficeGI->GetCurrentBuildingCompanyType());
-	for (int32 i = 0; !bManufacturing && i < 6; ++i)
+	if (!PendingResearchOrbs.IsEmpty()) ReleaseManufacturingResearchOrbs();
+	const bool bStripLive = !bManufacturing || ManufacturingStripResearchIndex != INDEX_NONE;
+	for (int32 i = 0; bStripLive && i < 6; ++i)
 	{
 		// 오브와 같은 월드 시간만 제외해야 배속/이벤트 대기 중 폴백이 착지를 앞지르지 않는다.
 		if (bPresentationPaused && bStripStagePendingDirty[i]) StripStagePendingSince[i] += PendingDelta;
@@ -856,6 +914,7 @@ void UOfficeMainWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTim
 	// 스트립 셸 SDF — Wpx/Hpx가 실제 위젯 크기와 일치해야 코너 정합 (크기 변화 시에만 재주입)
 	UpdateStripShellMaterialSize();
 	UpdateMissionAnchorBelowStrip(InDeltaTime);
+	UpdateRosterBelowStrip();
 
 	// 마지막 3초도 숫자와 단위는 고정하고 색만 부드럽게 강조한다.
 	if (bPresentationPaused || FMotionGate::IsReduced()) ResetLastSpurtVisual();
@@ -894,6 +953,7 @@ void UOfficeMainWidget::NativeConstruct()
 	if (UManufacturingDevelopmentManager* PointsMgr = GetGameInstance()->GetSubsystem<UManufacturingDevelopmentManager>())
 	{
 		PointsMgr->OnPointsChanged.AddUObject(this, &UOfficeMainWidget::OnManufacturingPointsChanged);
+		PointsMgr->OnResearchContributions.AddUObject(this, &UOfficeMainWidget::OnManufacturingResearchContributions);
 	}
 	if (USaveLoadManager* SaveMgr = GetGameInstance()->GetSubsystem<USaveLoadManager>())
 	{
@@ -936,7 +996,17 @@ void UOfficeMainWidget::HandleEconomyReady(bool bReady)
 
 void UOfficeMainWidget::NativeDestruct()
 {
-	if (GetWorld()) { GetWorld()->GetTimerManager().ClearTimer(ManufacturingIntroTimer); }
+	bTearingDown = true;
+	CloseOperationAcceleration();
+	// 월드 타이머는 게임 인스턴스 소유라 레벨을 떠나도 남는다 — 사무실 밖에서 기획 보드/결과 창을 띄우지 않게 함께 걷는다
+	if (GetWorld())
+	{
+		GetWorld()->GetTimerManager().ClearTimer(ManufacturingIntroTimer);
+		GetWorld()->GetTimerManager().ClearTimer(ManufacturingResultTimer);
+		GetWorld()->GetTimerManager().ClearTimer(ManufacturingQuantityTimer);
+	}
+	ManufacturingQuantityProjectIndex = INDEX_NONE;
+	ManufacturingQuantityBuildingID = INDEX_NONE;
 	if (UPanelIntroOverlayWidget* Intro = ManufacturingIntroOverlay.Get()) { Intro->RemoveFromParent(); }
 	ManufacturingIntroOverlay.Reset();
 	UnbindExpansionHotspots();
@@ -948,6 +1018,10 @@ void UOfficeMainWidget::NativeDestruct()
 	// 배속을 켠 채 사무실을 떠나면 세계가 2배속으로 남는다 — 복원의 유일한 지점.
 	// 활성/비활성 쌍이 아니라 파괴 시점인 이유: 모달이 뜰 때마다 Deactivate 되므로 거기서 리셋하면 배속이 조용히 풀린다.
 	ApplyDevSpeed(1.0f);
+	if (UMissionManagerSubsystem* MissionMgr = GetGameInstance() ? GetGameInstance()->GetSubsystem<UMissionManagerSubsystem>() : nullptr)
+	{
+		MissionMgr->SetOfficeDevelopmentFocusActive(false);
+	}
 
 	UnbindStageProgressDelegates();
 	UnbindBoardEventDelegates();
@@ -955,7 +1029,9 @@ void UOfficeMainWidget::NativeDestruct()
 	if (UManufacturingDevelopmentManager* PointsMgr = GetGameInstance() ? GetGameInstance()->GetSubsystem<UManufacturingDevelopmentManager>() : nullptr)
 	{
 		PointsMgr->OnPointsChanged.RemoveAll(this);
+		PointsMgr->OnResearchContributions.RemoveAll(this);
 	}
+	PendingResearchOrbs.Reset();
 	if (USaveLoadManager* SaveMgr = GetGameInstance()->GetSubsystem<USaveLoadManager>())
 	{
 		SaveMgr->OnGameDataLoaded.RemoveAll(this);
@@ -979,10 +1055,6 @@ void UOfficeMainWidget::NativeDestruct()
 
 	// 진행 중인 이펙트 위젯 정리
 	RemoveStepStartEffect();
-	if (UWorld* World = GetWorld())
-	{
-		World->GetTimerManager().ClearTimer(FeverOverlayTimerHandle);  // 페이드 중 파괴 시 반복 타이머 잔류 방지 (Construct↔Destruct 쌍)
-	}
 
 	if (ScoreOrbContainer)
 	{
@@ -992,6 +1064,7 @@ void UOfficeMainWidget::NativeDestruct()
 	}
 
 	Super::NativeDestruct();
+	bTearingDown = false;
 	UE_LOG(LogTemp, Log, TEXT("[OfficeMainWidget] NativeDestruct"));
 }
 
@@ -1028,6 +1101,7 @@ UWidget* UOfficeMainWidget::GetEquipmentGachaButtonWidget() const
 void UOfficeMainWidget::NativeOnActivated()
 {
 	Super::NativeOnActivated();
+	if (OpAccelerationButton) OpAccelerationButton->OnClicked().AddUObject(this, &UOfficeMainWidget::OpenOperationAcceleration);
 	if (GetWorld())
 	{
 		GetWorld()->GetTimerManager().SetTimer(ManufacturingIntroTimer, this,
@@ -1054,21 +1128,33 @@ void UOfficeMainWidget::NativeOnActivated()
 		MissionMgr->RegisterOfficeMainWidget(this);
 	}
 
-	// ProjectCard 델리게이트 바인딩
-	if (UI_OfficeProjectCardCurrent)
-	{
-		UI_OfficeProjectCardCurrent->OnStartButtonClicked.AddDynamic(this, &UOfficeMainWidget::OnStartButtonClickedHandler);
-		UI_OfficeProjectCardCurrent->OnStopOperationClicked.AddDynamic(this, &UOfficeMainWidget::OnStopOperationClickedHandler);
-	}
-
-
 	// 보드 열기 버튼 바인딩
 	if (OpenBoardButton)
 	{
 		OpenBoardButton->OnClicked().AddUObject(this, &UOfficeMainWidget::OnOpenBoardButtonClicked);
 	}
 
-	// 운영종료 버튼(스트립) — 은퇴한 카드의 OnStopOperationClicked 대체
+	// 재출시 ― 대기 [재출시] · 재출시 카드 두 버튼 · 상태/장수 변경 · 남은 시간 1초 갱신
+	if (RerunEntryButton) RerunEntryButton->OnClicked().AddUObject(this, &UOfficeMainWidget::OpenRerunPanel);
+	if (OpRerunAddButton) OpRerunAddButton->OnClicked().AddUObject(this, &UOfficeMainWidget::OpenRerunPanel);
+	if (OpRerunBoardButton) OpRerunBoardButton->OnClicked().AddUObject(this, &UOfficeMainWidget::OnOpenBoardButtonClicked);
+	if (UGameInstance* RerunGI = GetGameInstance())
+	{
+		if (UProjectOperationManager* RerunOpMgr = RerunGI->GetSubsystem<UProjectOperationManager>())
+		{
+			RerunOpMgr->OnRerunChanged.AddUObject(this, &UOfficeMainWidget::HandleRerunChanged);
+		}
+		if (UItemInventoryManager* RerunItems = RerunGI->GetSubsystem<UItemInventoryManager>())
+		{
+			RerunItems->OnItemChanged.AddUObject(this, &UOfficeMainWidget::HandleRerunItemChanged);
+		}
+	}
+	if (GetWorld())
+	{
+		GetWorld()->GetTimerManager().SetTimer(RerunCardTimer, this, &UOfficeMainWidget::RefreshRerunCard, 1.0f, true);
+	}
+
+	// 운영종료 버튼(스트립)
 	if (StripStopButton)
 	{
 		StripStopButton->OnClicked().AddUObject(this, &UOfficeMainWidget::OnStopOperationClickedHandler);
@@ -1167,20 +1253,9 @@ void UOfficeMainWidget::NativeOnActivated()
 		if (CurrentOp->State == EOperationState::Operating || CurrentOp->State == EOperationState::Paused)
 		{
 			bIsInOperationMode = true;
-			UpdateUIForOperationMode(true);
 			UpdateOperationUI(*CurrentOp);
 
-			if (UI_OfficeProjectCardCurrent)
-			{
-				UI_OfficeProjectCardCurrent->SwitchToOperationMode(
-					CurrentOp->ActualRevenuePerSecond,
-					static_cast<int64>(CurrentOp->TotalRevenueEarned),
-					QualityGradeToAlphabetString(CurrentOp->QualityGrade));
-			}
-
-			RefreshProjectNameBar();
-
-					UE_LOG(LogTemp, Log, TEXT("[OfficeMainWidget] NativeOnActivated - Operation mode restored"));
+			UE_LOG(LogTemp, Log, TEXT("[OfficeMainWidget] NativeOnActivated - Operation mode restored"));
 			return;
 		}
 	}
@@ -1203,8 +1278,6 @@ void UOfficeMainWidget::NativeOnActivated()
 
 	// 기본 상태 (idle 또는 스테이지 진행 준비)
 	bIsInOperationMode = false;
-	UpdateUIForOperationMode(false);
-	UpdateProjectCardProgress();
 
 	UE_LOG(LogTemp, Log, TEXT("[OfficeMainWidget] NativeOnActivated - Buttons bound"));
 }
@@ -1227,6 +1300,8 @@ void UOfficeMainWidget::TryPlayManufacturingIntro()
 
 void UOfficeMainWidget::NativeOnDeactivated()
 {
+	CloseOperationAcceleration();
+	if (OpAccelerationButton) OpAccelerationButton->OnClicked().RemoveAll(this);
 	if (GetWorld())
 	{
 		GetWorld()->GetTimerManager().ClearTimer(ManufacturingIntroTimer);
@@ -1239,7 +1314,10 @@ void UOfficeMainWidget::NativeOnDeactivated()
 	UnbindPlacementEditControls();
 	CloseEquipmentManualDialog();
 	Super::NativeOnDeactivated();
-	UpdateExpansionHotspots();
+	if (!bTearingDown)
+	{
+		UpdateExpansionHotspots();
+	}
 
 	// 스택이 이 위젯을 Collapsed 시키면 Slate 가 틱을 안 돌려 보간이 중간값에서 얼어붙는다 → 떠나기 전에 목표로 스냅
 	DockSlideAlpha = bDockHidden ? 1.f : 0.f;
@@ -1259,17 +1337,20 @@ void UOfficeMainWidget::NativeOnDeactivated()
 		MissionMgr->UnregisterOfficeMainWidget(this);
 	}
 
-	// ProjectCard 델리게이트 언바인딩
-	if (UI_OfficeProjectCardCurrent)
-	{
-		UI_OfficeProjectCardCurrent->OnStartButtonClicked.RemoveAll(this);
-		UI_OfficeProjectCardCurrent->OnStopOperationClicked.RemoveAll(this);
-	}
-
 	if (OpenBoardButton)
 	{
 		OpenBoardButton->OnClicked().RemoveAll(this);
 	}
+
+	if (RerunEntryButton) RerunEntryButton->OnClicked().RemoveAll(this);
+	if (OpRerunAddButton) OpRerunAddButton->OnClicked().RemoveAll(this);
+	if (OpRerunBoardButton) OpRerunBoardButton->OnClicked().RemoveAll(this);
+	if (UGameInstance* RerunGI = GetGameInstance())
+	{
+		if (UProjectOperationManager* RerunOpMgr = RerunGI->GetSubsystem<UProjectOperationManager>()) RerunOpMgr->OnRerunChanged.RemoveAll(this);
+		if (UItemInventoryManager* RerunItems = RerunGI->GetSubsystem<UItemInventoryManager>()) RerunItems->OnItemChanged.RemoveAll(this);
+	}
+	if (GetWorld()) GetWorld()->GetTimerManager().ClearTimer(RerunCardTimer);
 
 	if (StripStopButton)
 	{
@@ -1528,54 +1609,6 @@ void UOfficeMainWidget::OnCollectionBtnClicked()
 	}
 }
 
-void UOfficeMainWidget::OnStartButtonClickedHandler(int32 ProjectIndex)
-{
-	UCGGameInstance* GI = Cast<UCGGameInstance>(GetWorld()->GetGameInstance());
-	if (!GI) return;
-
-	UOfficeStageProgressManager* StageMgr = GetWorld()->GetSubsystem<UOfficeStageProgressManager>();
-	UTableManagerSubsystem* TableMgr = GI->GetSubsystem<UTableManagerSubsystem>();
-	if (!StageMgr || !TableMgr) return;
-
-	// 운영 모드 중에는 무시
-	if (bIsInOperationMode)
-	{
-		UE_LOG(LogTemp, Log, TEXT("[OfficeMainWidget] StartButton ignored - operation mode active"));
-		return;
-	}
-
-	// 타이머 진행 중이면 무시 (동시 진행은 중단 불가)
-	if (StageMgr->IsTimerRunning())
-	{
-		UE_LOG(LogTemp, Log, TEXT("[OfficeMainWidget] StartButton ignored - timer is running"));
-		return;
-	}
-
-	// 스테이지 미진행 → 선택된 프로젝트로 시작 (풀 시작)
-	if (!StageMgr->IsStageInProgress())
-	{
-		if (ProjectIndex <= 0) ProjectIndex = 1;
-
-		bool bSuccess = false;
-		FProjectData ProjectData = TableMgr->ResolveProjectData(ProjectIndex, bSuccess);
-
-		if (bSuccess)
-		{
-			StageMgr->StartNewStage(ProjectData, ProjectIndex, 1);
-					UE_LOG(LogTemp, Log, TEXT("[OfficeMainWidget] StartButton - Starting project %d"), ProjectIndex);
-		}
-		return;
-	}
-
-	// idle 상태(CurrentStep==0)에서 도전하기 → 동시 타이머 시작
-	// (SelectProject로 선택 후 / 세이브 복원 후 재개 / 포기 후 재도전 모두 여기서 처리)
-	if (StageMgr->GetCurrentStep() == 0)
-	{
-		StageMgr->StartSimultaneousTimer(true);
-			UE_LOG(LogTemp, Log, TEXT("[OfficeMainWidget] StartButton - Starting simultaneous timer for project %d"), ProjectIndex);
-	}
-}
-
 // ========== Stage Progress UI (동시 진행) ==========
 
 void UOfficeMainWidget::BindStageProgressDelegates()
@@ -1622,7 +1655,15 @@ void UOfficeMainWidget::OnTimerUpdated(float RemainingTime)
 {
 	const UOfficeStageProgressManager* StageMgr = GetWorld() ? GetWorld()->GetSubsystem<UOfficeStageProgressManager>() : nullptr;
 	const bool bComplete = RemainingTime <= 0.f;
-	if (TimerRing) TimerRing->SetVisibility(ESlateVisibility::Collapsed);
+	// 배속은 개발이 끝날 때마다 x1 로 돌아간다. 직전에 2배속을 골랐으면 다음 개발이 돌기 시작할 때 다시 켠다.
+	if (!bComplete && DevSpeedMultiplier <= 1.5f && StageMgr && StageMgr->IsTimerRunning())
+	{
+		const UCGGameInstance* GI = Cast<UCGGameInstance>(GetGameInstance());
+		if (GI && GI->PrefersFastDevelopment())
+		{
+			ApplyDevSpeed(2.0f);
+		}
+	}
 	if (ProcessTimeLabel)
 	{
 		ProcessTimeLabel->SetText(NSLOCTEXT("Office", "TimeUntilComplete", "완료까지"));
@@ -1633,7 +1674,7 @@ void UOfficeMainWidget::OnTimerUpdated(float RemainingTime)
 		ProcessTimeText->SetText(bComplete ? NSLOCTEXT("Office", "DevelopmentComplete", "개발 완료")
 			: FText::Format(NSLOCTEXT("Office", "DevelopmentSeconds", "{0}초"), FText::AsNumber(FMath::CeilToInt(RemainingTime))));
 	}
-	const bool bPaused = StageMgr && (StageMgr->IsEventPaused() || StageMgr->IsBoostGamblePending());
+	const bool bPaused = StageMgr && StageMgr->IsEventPaused();
 	const bool bEmphasize = !bComplete && RemainingTime <= 3.f && !bPaused && !FMotionGate::IsReduced();
 	if (!bEmphasize) ResetLastSpurtVisual();
 	else bLastSpurtVisual = true;
@@ -1655,9 +1696,6 @@ void UOfficeMainWidget::OnDisciplineScoresUpdatedReceived(
 {
 	// 마일스톤 판정은 착지 플러시(FlushStripStagePending)로 이관 — 바가 시각적으로 100%에 닿는 순간과 일치
 
-	// 프로젝트 카드(은퇴) 갱신
-	UpdateProjectCardProgress();
-
 	// 스트립 스테이지 바 — 활성 직능 스텝별 라이브 채움 (착지 정산은 orb 도착이 flush)
 	const int32 Count = FMath::Min(Scores.Num(), Targets.Num());
 	for (int32 i = 0; i < Count; ++i)
@@ -1669,6 +1707,10 @@ void UOfficeMainWidget::OnDisciplineScoresUpdatedReceived(
 void UOfficeMainWidget::OnStageResultEffectReceived()
 {
 	UE_LOG(LogTemp, Log, TEXT("[OfficeMainWidget] Stage result effect received"));
+	if (UCGGameInstance* GI = Cast<UCGGameInstance>(GetGameInstance()))
+	{
+		GI->RefreshMusicForCurrentMap();
+	}
 
 	// 팝업 지연 타이머가 설치되기 전에 월드 배속을 복원해야 0.9초가 실시간과 일치한다.
 	ApplyDevSpeed(1.0f);
@@ -1701,7 +1743,6 @@ void UOfficeMainWidget::OnSimultaneousTimerEndReceived()
 void UOfficeMainWidget::OnProgressDataRestoredReceived()
 {
 	UE_LOG(LogTemp, Log, TEXT("[OfficeMainWidget] Progress data restored from save, updating UI"));
-	UpdateProjectCardProgress();
 	RefreshLeftSlotState();
 	const UOfficeStageProgressManager* StageMgr = GetWorld()->GetSubsystem<UOfficeStageProgressManager>();
 	if (StageMgr && StageMgr->GetLifecycle() == EProjectLifecycle::LaunchPending)
@@ -1720,7 +1761,6 @@ void UOfficeMainWidget::OnProjectSelectedReceived()
 	bLateStageEscalated = false;
 	ResetLastSpurtVisual();
 
-	UpdateProjectCardProgress();
 	RefreshLeftSlotState();
 }
 
@@ -1757,16 +1797,8 @@ void UOfficeMainWidget::OnScoreOrbRequestedReceived(
 	FVector2D StartAbsolute = ViewportGeo.LocalToAbsolute(ViewportPos);
 	FVector2D StartLocal = CanvasGeo.AbsoluteToLocal(StartAbsolute);
 
-	// 2. 타겟: ProgressBar 위젯 Absolute 중앙 → Canvas 로컬. 은퇴 카드 대신 새 스트립 Stage{n}Bar 로 폴백.
-	UWidget* TargetWidget = nullptr;
-	if (UI_OfficeProjectCardCurrent)
-	{
-		TargetWidget = UI_OfficeProjectCardCurrent->GetStepWidget(StepNumber);
-	}
-	if (!TargetWidget)
-	{
-		TargetWidget = GetStripStepBar(StepNumber);
-	}
+	// 2. 타겟: 스트립 Stage{n}Bar 위젯 Absolute 중앙 → Canvas 로컬
+	UWidget* TargetWidget = GetStripStepBar(StepNumber);
 
 	if (!TargetWidget)
 	{
@@ -1791,12 +1823,42 @@ void UOfficeMainWidget::OnScoreOrbRequestedReceived(
 	// 점수 숫자 "+N"도 같은 시작점에서 orb와 함께 (스크린스페이스, C++ 애니)
 	ScoreOrbContainer->SpawnScoreNumber(StartLocal, static_cast<int64>(Score), StepNumber, bIsCritical);
 
-	// 분할 목적지는 같은 크리 색을 유지하고 원본 기여에서만 크리 음을 재생한다.
+	// 분할 목적지는 같은 크리 색을 유지하고 원본 기여에서만 크리 음과 오라를 재생한다.
 	if (bIsCritical && bPlaySpectacle)
 	{
 		if (USoundManagerSubsystem* SoundMgr = GetGameInstance() ? GetGameInstance()->GetSubsystem<USoundManagerSubsystem>() : nullptr)
 		{
-			SoundMgr->PlaySound(FName("Dev_Crit"));
+			SoundMgr->PlaySoundWithVolume(FName("Dev_Crit"), 0.7f);
+		}
+		if (UTableManagerSubsystem* TableMgr = GetGameInstance() ? GetGameInstance()->GetSubsystem<UTableManagerSubsystem>() : nullptr)
+		{
+			bool bHasVFXRow = false;
+			const FVFXTableRow VFXRow = TableMgr->GetVFXData(EVFXType::DevCrit, bHasVFXRow);
+			if (bHasVFXRow)
+			{
+				if (UNiagaraSystem* CritSystem = TableMgr->GetVFXAsset(EVFXType::DevCrit))
+				{
+					UNiagaraComponent* CritComp = UNiagaraFunctionLibrary::SpawnSystemAtLocation(
+						GetWorld(), CritSystem, WorldPos + VFXRow.LocationOffset, FRotator::ZeroRotator,
+						FVector(VFXRow.DefaultScale), true);
+					if (CritComp)
+					{
+						// KiAura는 무한 루프이므로 방출 중단 뒤 컴포넌트도 회수한다.
+						TWeakObjectPtr<UNiagaraComponent> WeakCritComp(CritComp);
+						FTimerManager& TimerMgr = GetWorld()->GetTimerManager();
+						FTimerHandle StopHandle;
+						TimerMgr.SetTimer(StopHandle, [WeakCritComp]()
+						{
+							if (WeakCritComp.IsValid()) { WeakCritComp->Deactivate(); }
+						}, 1.2f, false);
+						FTimerHandle DestroyHandle;
+						TimerMgr.SetTimer(DestroyHandle, [WeakCritComp]()
+						{
+							if (WeakCritComp.IsValid()) { WeakCritComp->DestroyComponent(); }
+						}, 1.8f, false);
+					}
+				}
+			}
 		}
 	}
 }
@@ -1805,22 +1867,6 @@ void UOfficeMainWidget::OnScoreOrbRequestedReceived(
 
 void UOfficeMainWidget::OnFeverChangedReceived(bool bActive)
 {
-	// 화염 틴트 색은 트리거 시 1회만 지정(따뜻한 주황) — 알파 페이드는 TickFeverOverlay 가 RenderOpacity 로 처리.
-	if (FeverScreenTint && bActive)
-	{
-		FeverScreenTint->SetColorAndOpacity(FLinearColor(1.0f, 0.32f, 0.08f, 1.0f));
-	}
-	FeverOverlayTargetAlpha = bActive ? 0.28f : 0.0f;
-
-	if (UWorld* World = GetWorld())
-	{
-		if (!World->GetTimerManager().IsTimerActive(FeverOverlayTimerHandle))
-		{
-			World->GetTimerManager().SetTimer(FeverOverlayTimerHandle, this,
-				&UOfficeMainWidget::TickFeverOverlay, 0.03f, true);
-		}
-	}
-
 	if (bActive)
 	{
 		SpawnFeverBurst();
@@ -1830,28 +1876,6 @@ void UOfficeMainWidget::OnFeverChangedReceived(bool bActive)
 			{
 				SoundMgr->PlaySound(FName("Dev_Fever"));
 			}
-		}
-	}
-}
-
-void UOfficeMainWidget::TickFeverOverlay()
-{
-	FeverOverlayAlpha = FMath::FInterpConstantTo(FeverOverlayAlpha, FeverOverlayTargetAlpha, 0.03f, 1.0f);
-
-	if (FeverScreenTint)
-	{
-		FeverScreenTint->SetRenderOpacity(FeverOverlayAlpha);
-		FeverScreenTint->SetVisibility(FeverOverlayAlpha > 0.01f
-			? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
-	}
-
-	// 목표 도달 → 보간 타이머 정지
-	if (FMath::IsNearlyEqual(FeverOverlayAlpha, FeverOverlayTargetAlpha, 0.005f))
-	{
-		FeverOverlayAlpha = FeverOverlayTargetAlpha;
-		if (UWorld* World = GetWorld())
-		{
-			World->GetTimerManager().ClearTimer(FeverOverlayTimerHandle);
 		}
 	}
 }
@@ -1971,10 +1995,6 @@ void UOfficeMainWidget::PlayLaunchClimax(bool bManufacturingSuccess)
 	// 「개발 종료!」 판은 두지 않는다 — 0.9초 뒤 결과 창 제목이 같은 말을 하므로 축하는 막과 불꽃만 맡는다
 	UpdateDevelopmentEffectArea();
 	if (ScoreOrbContainer) ScoreOrbContainer->PlayDevelopmentFireworks(Intensity);
-	// 불꽃의 가는 밝은 꼬리가 보이도록 기존 전체 화면 흰빛을 끈다.
-	FeverOverlayAlpha = FeverOverlayTargetAlpha = 0.f;
-	World->GetTimerManager().ClearTimer(FeverOverlayTimerHandle);
-	if (FeverScreenTint) FeverScreenTint->SetVisibility(ESlateVisibility::Collapsed);
 
 	// 4) 출시 사운드
 	if (USoundManagerSubsystem* SoundMgr = GI->GetSubsystem<USoundManagerSubsystem>())
@@ -2002,96 +2022,8 @@ void UOfficeMainWidget::OnStepStartEffectReceived()
 	UWorkstationDevFxComponent::NotifyDevelopmentStart(GetWorld());
 
 	ShowStepStartEffect();
-
-	// NameBar를 모드별 "개발 중" 상태로 전환 + 버튼 숨김
-	RefreshProjectNameBar();
 }
 
-
-void UOfficeMainWidget::UpdateProjectCardProgress()
-{
-	UCGGameInstance* GI = Cast<UCGGameInstance>(GetWorld()->GetGameInstance());
-	if (!GI) return;
-
-	UOfficeStageProgressManager* StageMgr = GetWorld()->GetSubsystem<UOfficeStageProgressManager>();
-	UTableManagerSubsystem* TableMgr = GI->GetSubsystem<UTableManagerSubsystem>();
-
-	if (!StageMgr || !TableMgr) return;
-
-	const FStageProgressData& Progress = StageMgr->GetProgressData();
-	if (Progress.ProjectID > 0)
-	{
-		// NameBar는 상태 기반 단일 갱신 경로 사용
-		if (!StageMgr->IsTimerRunning() && !bIsInOperationMode)
-		{
-			RefreshProjectNameBar();
-		}
-
-		if (UI_OfficeProjectCardCurrent)
-		{
-			// 현재 빌딩 CompanyType(GI) 우선. Progress.CompanyType은 SaveGame 직렬화 값이라 stale일 수 있음.
-			bool bSuccess = false;
-			FProjectData ProjectData = TableMgr->ResolveProjectData(Progress.ProjectID, bSuccess);
-
-			if (bSuccess)
-			{
-				UI_OfficeProjectCardCurrent->SetProjectData(Progress.ProjectID);
-				UI_OfficeProjectCardCurrent->SetTitle(FText::FromString(TEXT("현재 프로젝트")));
-
-				// 보드 선택 시 트레이트/숙련도 배율이 적용된 Progress.Steps 값을 단일 진실로 사용
-				int32 Step1Current = 0, Step1Max = ProjectData.RequiredScore_Step1;
-				int32 Step2Current = 0, Step2Max = ProjectData.RequiredScore_Step2;
-				int32 Step3Current = 0, Step3Max = ProjectData.RequiredScore_Step3;
-				int32 Step4Current = 0, Step4Max = ProjectData.RequiredScore_Step4;
-
-				if (Progress.Steps.Num() >= 3)
-				{
-					Step1Current = static_cast<int32>(Progress.Steps[0].AcquiredScore);
-					Step1Max     = static_cast<int32>(Progress.Steps[0].TargetScore);
-					Step2Current = static_cast<int32>(Progress.Steps[1].AcquiredScore);
-					Step2Max     = static_cast<int32>(Progress.Steps[1].TargetScore);
-					Step3Current = static_cast<int32>(Progress.Steps[2].AcquiredScore);
-					Step3Max     = static_cast<int32>(Progress.Steps[2].TargetScore);
-				}
-				if (Progress.Steps.Num() >= 4)
-				{
-					Step4Current = static_cast<int32>(Progress.Steps[3].AcquiredScore);
-					Step4Max     = static_cast<int32>(Progress.Steps[3].TargetScore);
-				}
-
-				UI_OfficeProjectCardCurrent->UpdateStepProgress(
-					Step1Current, Step1Max,
-					Step2Current, Step2Max,
-					Step3Current, Step3Max,
-					Step4Current, Step4Max
-				);
-			}
-		}
-	}
-	else
-	{
-		RefreshProjectNameBar();
-
-		if (UI_OfficeProjectCardCurrent)
-		{
-			bool bSuccess = false;
-			FProjectData ProjectData = TableMgr->ResolveProjectData(1, bSuccess);
-
-			if (bSuccess)
-			{
-				UI_OfficeProjectCardCurrent->SetProjectData(1);
-				// 대기 상태: 타이틀 리셋 (이전 클라이언트명 잔존 방지)
-				UI_OfficeProjectCardCurrent->SetTitle(FText::FromString(TEXT("현재 프로젝트")));
-				UI_OfficeProjectCardCurrent->UpdateStepProgress(
-					0, ProjectData.RequiredScore_Step1,
-					0, ProjectData.RequiredScore_Step2,
-					0, ProjectData.RequiredScore_Step3,
-					0, ProjectData.RequiredScore_Step4
-				);
-			}
-		}
-	}
-}
 
 // ========== Operation UI ==========
 
@@ -2135,23 +2067,14 @@ void UOfficeMainWidget::OnOperationStartedReceived(int32 BuildingID)
 
 	bIsInOperationMode = true;
 
-	// CardSwitcher를 Operation 모드로 전환하며 실제 값으로 초기화 (placeholder "0, 0, -" 방지)
 	if (FOperationData* CurrentOp = GetCurrentBuildingOperation())
 	{
-		if (UI_OfficeProjectCardCurrent)
-		{
-			UI_OfficeProjectCardCurrent->SwitchToOperationMode(
-				CurrentOp->ActualRevenuePerSecond,
-				static_cast<int64>(CurrentOp->TotalRevenueEarned),
-				QualityGradeToAlphabetString(CurrentOp->QualityGrade));
-		}
 		UpdateOperationUI(*CurrentOp);
 	}
 	else
 	{
-		// fallback: placeholder (이후 OnOperationUpdated에서 실제값으로 보정됨)
-		UpdateUIForOperationMode(true);
-		UE_LOG(LogTemp, Warning, TEXT("[OfficeMainWidget] OnOperationStarted: CurrentOp null, using placeholder"));
+		// 운영 데이터가 아직 없으면 다음 OnOperationUpdated 가 채운다
+		UE_LOG(LogTemp, Warning, TEXT("[OfficeMainWidget] OnOperationStarted: CurrentOp null, waiting for update"));
 	}
 
 	RefreshLeftSlotState();
@@ -2168,14 +2091,6 @@ void UOfficeMainWidget::OnOperationUpdatedReceived(int32 BuildingID, const FOper
 	if (!bIsInOperationMode && bIsOperatingState)
 	{
 		bIsInOperationMode = true;
-		if (UI_OfficeProjectCardCurrent)
-		{
-			UI_OfficeProjectCardCurrent->SwitchToOperationMode(
-				Data.ActualRevenuePerSecond,
-				static_cast<int64>(Data.TotalRevenueEarned),
-				QualityGradeToAlphabetString(Data.QualityGrade));
-		}
-			RefreshProjectNameBar();
 		RefreshLeftSlotState();
 	}
 
@@ -2193,6 +2108,7 @@ void UOfficeMainWidget::OnOperationUpdatedReceived(int32 BuildingID, const FOper
 void UOfficeMainWidget::OnOperationCompletedReceived(int32 BuildingID, const FOperationData& Data)
 {
 	if (BuildingID != GetCurrentBuildingIDAsInt()) return;
+	CloseOperationAcceleration();
 
 	// 운영 종료 = 남은 반응은 버린다 (스펙 §4.1) — 레벨 전환은 서브시스템 Deinitialize 가 맡는다
 	if (ULaunchReactionSubsystem* Reactions = GetWorld() ? GetWorld()->GetSubsystem<ULaunchReactionSubsystem>() : nullptr)
@@ -2202,11 +2118,6 @@ void UOfficeMainWidget::OnOperationCompletedReceived(int32 BuildingID, const FOp
 
 	UE_LOG(LogTemp, Log, TEXT("[OfficeMainWidget] Operation completed for building %d, Project: %s"),
 		BuildingID, *Data.ProjectName);
-
-	if (UI_OfficeProjectCardCurrent)
-	{
-		UI_OfficeProjectCardCurrent->SwitchToStageMode();
-	}
 
 	ShowProjectReportModal(Data);
 
@@ -2226,7 +2137,12 @@ void UOfficeMainWidget::OnSpeedToggleClickedHandler()
 {
 	const UOfficeStageProgressManager* StageMgr = GetWorld() ? GetWorld()->GetSubsystem<UOfficeStageProgressManager>() : nullptr;
 	if (!StageMgr || !StageMgr->IsTimerRunning()) return;
-	ApplyDevSpeed(DevSpeedMultiplier > 1.5f ? 1.0f : 2.0f);
+	const bool bFast = DevSpeedMultiplier <= 1.5f;
+	if (UCGGameInstance* GI = Cast<UCGGameInstance>(GetGameInstance()))
+	{
+		GI->SetPrefersFastDevelopment(bFast);
+	}
+	ApplyDevSpeed(bFast ? 2.0f : 1.0f);
 }
 
 void UOfficeMainWidget::ApplyDevSpeed(float NewSpeed)
@@ -2306,24 +2222,6 @@ void UOfficeMainWidget::OnStopOperationClickedHandler()
 	});
 }
 
-void UOfficeMainWidget::UpdateUIForOperationMode(bool bOperating)
-{
-	if (UI_OfficeProjectCardCurrent)
-	{
-		if (bOperating)
-		{
-			UI_OfficeProjectCardCurrent->SwitchToOperationMode(0.0f, 0, TEXT("-"));
-		}
-		else
-		{
-			UI_OfficeProjectCardCurrent->SwitchToStageMode();
-		}
-	}
-
-	UE_LOG(LogTemp, Log, TEXT("[OfficeMainWidget] UpdateUIForOperationMode: %s"),
-		bOperating ? TEXT("Operation") : TEXT("Stage"));
-}
-
 void UOfficeMainWidget::UpdateOperationUI(const FOperationData& Data)
 {
 	if (ProcessTimeText)
@@ -2334,15 +2232,6 @@ void UOfficeMainWidget::UpdateOperationUI(const FOperationData& Data)
 
 	UOfficeManager* OfficeMgr = GetWorld()->GetSubsystem<UOfficeManager>();
 	float StoredRevenue = OfficeMgr ? OfficeMgr->GetStoredRevenue() : 0.0f;
-
-	// 프로젝트 카드 운영 정보 갱신
-	if (UI_OfficeProjectCardCurrent)
-	{
-		UI_OfficeProjectCardCurrent->UpdateOperationInfo(
-			Data.ActualRevenuePerSecond,
-			static_cast<int64>(Data.TotalRevenueEarned),
-			QualityGradeToAlphabetString(Data.QualityGrade));
-	}
 
 	// 신규 스트립 수익 메트릭(+등급 배지) — 운영 중 실시간
 	UpdateStripOperationMetrics(Data);
@@ -2413,14 +2302,6 @@ void UOfficeMainWidget::RemoveStepStartEffect()
 		StepStartBannerWidget = nullptr;
 	}
 
-	if (TimerRing)
-	{
-		// 색까지 되돌린다 — percent 만 리셋하면 직전 라운드가 레드로 끝난 경우
-		// 첫 타이머 틱이 올 때까지 "빨간 꽉 찬 링" 이 남는다.
-		TimerRing->SetPercent(1.0f);
-		TimerRing->SetFillColor(TimerRingGold);
-	}
-
 	const UOfficeStageProgressManager* TimerMgr = GetWorld() ? GetWorld()->GetSubsystem<UOfficeStageProgressManager>() : nullptr;
 	if (TimerMgr) OnTimerUpdated(TimerMgr->GetProgressData().RemainingTime);
 }
@@ -2472,6 +2353,9 @@ void UOfficeMainWidget::OnLaunchConfirmedHandler()
 	if (!StageMgr) { return; }
 
 	const EProjectLifecycle LifecycleBefore = StageMgr->GetLifecycle();
+	UProjectOperationManager* OperationMgr = GetGameInstance() ? GetGameInstance()->GetSubsystem<UProjectOperationManager>() : nullptr;
+	const int32 BuildingID = GetCurrentBuildingIDAsInt();
+	const int32 OperationCountBefore = OperationMgr ? OperationMgr->GetActiveOperationCount() : 0;
 	UMissionManagerSubsystem* MissionMgr = GetGameInstance() ? GetGameInstance()->GetSubsystem<UMissionManagerSubsystem>() : nullptr;
 	if (MissionMgr)
 	{
@@ -2480,7 +2364,6 @@ void UOfficeMainWidget::OnLaunchConfirmedHandler()
 
 	StageMgr->StartLaunch();
 	if (MissionMgr) { MissionMgr->ResumeGuideAfterLaunchRewardConfirmed(); }
-	UpdateProjectCardProgress();
 	UE_LOG(LogTemp, Log, TEXT("[OfficeMainWidget] Launch confirmed"));
 
 	// 확정 2회 탭은 FSM에서 무시한다. 반응도 실제 출시 후 한 번만 시작한다.
@@ -2488,11 +2371,22 @@ void UOfficeMainWidget::OnLaunchConfirmedHandler()
 	{
 		return;
 	}
-	if (StageMgr->GetLifecycle() == EProjectLifecycle::Operating)
+	if (LifecycleBefore == EProjectLifecycle::LaunchPending && StageMgr->GetLifecycle() == EProjectLifecycle::Operating)
 	{
+		const FOperationData* LaunchedOperation = OperationMgr && BuildingID >= 0
+			&& OperationMgr->GetActiveOperationCount() > OperationCountBefore
+			? OperationMgr->GetOperationByIndex(OperationCountBefore) : nullptr;
+		if (LaunchedOperation && LaunchedOperation->BuildingID == BuildingID
+			&& LaunchedOperation->State == EOperationState::Operating)
+		{
+			if (USoundManagerSubsystem* SoundMgr = GetGameInstance() ? GetGameInstance()->GetSubsystem<USoundManagerSubsystem>() : nullptr)
+			{
+				SoundMgr->PlayActionSound(FName(TEXT("Event_LaunchConfirmed")));
+			}
+		}
 		if (ULaunchReactionSubsystem* Reactions = GetWorld()->GetSubsystem<ULaunchReactionSubsystem>())
 		{
-			Reactions->BeginDrip(GetCurrentBuildingIDAsInt());
+			Reactions->BeginDrip(BuildingID);
 		}
 	}
 }
@@ -2506,8 +2400,6 @@ void UOfficeMainWidget::OnLaunchCancelledHandler()
 	{
 		StageMgr->HandleLaunchDismissed();
 	}
-
-	UpdateProjectCardProgress();
 }
 
 void UOfficeMainWidget::OnLaunchRetryRequestedHandler()
@@ -2545,7 +2437,6 @@ void UOfficeMainWidget::OnLaunchRetryRequestedHandler()
 		}
 
 		RefreshLeftSlotState();
-		UpdateProjectCardProgress();
 		UE_LOG(LogTemp, Log, TEXT("[OfficeMainWidget] 컨티뉴 - 개발 재개"));
 	}));
 }
@@ -2684,14 +2575,7 @@ void UOfficeMainWidget::OnReportClosedHandler()
 	}
 
 	bIsInOperationMode = false;
-	UpdateUIForOperationMode(false);
 	RefreshLeftSlotState();
-	UpdateProjectCardProgress();
-
-	if (TimerRing)
-	{
-		TimerRing->SetPercent(0.0f);
-	}
 }
 
 // ========== 프로젝트 보드 이벤트 시스템 ==========
@@ -2703,7 +2587,6 @@ void UOfficeMainWidget::BindBoardEventDelegates()
 
 	StageMgr->OnProjectEventTriggered.AddDynamic(this, &UOfficeMainWidget::OnProjectEventTriggeredReceived);
 	StageMgr->OnProjectModeChanged.AddDynamic(this, &UOfficeMainWidget::OnProjectModeChangedReceived);
-	StageMgr->OnBoostGambleRequested.AddDynamic(this, &UOfficeMainWidget::OnBoostGambleRequestedReceived);
 
 	// 직원 상태 토스트(지침/졸음) → 이벤트 레일. EmployeeManager 는 GameInstance 서브시스템이라 GI 경유.
 	if (UGameInstance* GI = GetWorld()->GetGameInstance())
@@ -2737,7 +2620,6 @@ void UOfficeMainWidget::UnbindBoardEventDelegates()
 
 	StageMgr->OnProjectEventTriggered.RemoveAll(this);
 	StageMgr->OnProjectModeChanged.RemoveAll(this);
-	StageMgr->OnBoostGambleRequested.RemoveAll(this);
 
 	UE_LOG(LogTemp, Log, TEXT("[OfficeMainWidget] Board/Event delegates unbound"));
 }
@@ -2770,46 +2652,10 @@ void UOfficeMainWidget::OnProjectEventTriggeredReceived(const FProjectEventData&
 	}
 
 	Panel->SetEventData(EventData);
-	Panel->OnChoiceMade.AddDynamic(this, &UOfficeMainWidget::OnEventChoiceMadeHandler);
+	// 프롬프트 스택은 같은 패널 인스턴스를 재사용하므로 두 번째 이벤트부터 선택 효과가 중복 적용되지 않게 한 번만 묶는다
+	Panel->OnChoiceMade.AddUniqueDynamic(this, &UOfficeMainWidget::OnEventChoiceMadeHandler);
 
 	UE_LOG(LogTemp, Log, TEXT("[OfficeMainWidget] EventChoicePanel shown: %s"), *EventData.EventTitle.ToString());
-}
-
-void UOfficeMainWidget::OnBoostGambleRequestedReceived()
-{
-	UCGGameInstance* GI = UCGGameInstance::GetInstance();
-	if (!GI) return;
-
-	UTableManagerSubsystem* TableMgr = GI->GetSubsystem<UTableManagerSubsystem>();
-	if (!TableMgr) return;
-
-	// 레일은 OfficeMain 자기 소유(개발 스트립 바로 아래 StripRailColumn) — OfficeLayer 경유/좌표추적 폐기.
-	UOfficeEventRailWidget* Rail = EventRail;
-
-	TSubclassOf<UUserWidget> BoostClassRaw = TableMgr->GetWidgetClass(EWidgetType::BoostGamble);
-
-	UBoostGambleWidget* Card = (Rail && BoostClassRaw)
-		? CreateWidget<UBoostGambleWidget>(Rail, BoostClassRaw.Get())
-		: nullptr;
-
-	if (!Card)
-	{
-		// 카드를 못 띄우면 매니저의 pending 이 남아 개발 타이머가 멈춘 채 방치된다 — 즉시 안전으로 정산해 진행 재개
-		UE_LOG(LogTemp, Warning, TEXT("[OfficeMainWidget] DevEvent 카드 생성 실패(레일=%d, 클래스=%d) — 안전 처리로 정산"),
-			Rail != nullptr, BoostClassRaw != nullptr);
-		if (UOfficeStageProgressManager* StageMgr = GetWorld() ? GetWorld()->GetSubsystem<UOfficeStageProgressManager>() : nullptr)
-		{
-			StageMgr->ResolveBoostGamble(false);
-		}
-		return;
-	}
-
-	// 카드가 자체 카운트다운을 돌고 버튼/타임아웃 시 StageMgr->ResolveBoostGamble 를 직접 호출(자체 구동).
-	// 스택 모달이 아니므로 해결 후 스스로 사라지려면 소유 레일의 제거 함수를 물려줘야 한다.
-	Card->OnRailRemoveRequested.BindUObject(Rail, &UOfficeEventRailWidget::RemoveEventCard, static_cast<UUserWidget*>(Card));
-	Rail->AddEventCard(Card);
-
-	UE_LOG(LogTemp, Log, TEXT("[OfficeMainWidget] DevEvent 카드 레일 추가"));
 }
 
 void UOfficeMainWidget::OnEmployeeStatusToastReceived(int32 EmployeeID, const FText& Message, float Duration)
@@ -2863,7 +2709,7 @@ void UOfficeMainWidget::OnEventChoiceMadeHandler(int32 ChoiceIndex)
 
 	// 양수 점수 보너스 → 화면 중앙에서 해당 Step ProgressBar로 Orb burst 비행 (실제 적용 델타 기준)
 	const FStageProgressData& ProgAfter = StageMgr->GetProgressData();
-	if (ProgAfter.Steps.Num() >= 3 && UI_OfficeProjectCardCurrent)
+	if (ProgAfter.Steps.Num() >= 3)
 	{
 		const int32 PlanDelta = FMath::RoundToInt(ProgAfter.Steps[0].AcquiredScore - BeforePlan);
 		const int32 DevDelta  = FMath::RoundToInt(ProgAfter.Steps[1].AcquiredScore - BeforeDev);
@@ -2884,8 +2730,7 @@ void UOfficeMainWidget::SpawnEventScoreOrbs(int32 StepNumber, int32 BonusAmount)
 {
 	if (!ScoreOrbContainer || BonusAmount <= 0) return;
 
-	UWidget* TargetWidget = UI_OfficeProjectCardCurrent ? UI_OfficeProjectCardCurrent->GetStepWidget(StepNumber) : nullptr;
-	if (!TargetWidget) TargetWidget = GetStripStepBar(StepNumber);
+	UWidget* TargetWidget = GetStripStepBar(StepNumber);
 	if (!TargetWidget) return;
 
 	FGeometry CanvasGeo = ScoreOrbContainer->GetCanvasGeometry();
@@ -2945,11 +2790,6 @@ void UOfficeMainWidget::OnProjectModeChangedReceived(EProjectMode NewMode)
 {
 	// 상태 기반 재동기화 (델리게이트 순서 무관, 일관성 보장)
 	RefreshLeftSlotState();
-	UpdateIdleTierText();
-
-	// 착수 경로가 SelectProject(OnProjectSelected 발행) 이후 TargetScore를 조정할 수 있으므로 카드를 다시 갱신
-	UpdateProjectCardProgress();
-
 
 	UE_LOG(LogTemp, Log, TEXT("[OfficeMainWidget] Project mode changed: %s"),
 		*ProjectModeToString(NewMode));
@@ -2999,79 +2839,16 @@ void UOfficeMainWidget::RefreshLeftSlotState()
 	}
 }
 
-void UOfficeMainWidget::RefreshProjectNameBar()
-{
-	if (!UIE_ProjectNameBar) return;
-
-	// 1. 운영 중 → 운영 상태
-	if (FOperationData* CurrentOp = GetCurrentBuildingOperation())
-	{
-		if (CurrentOp->State == EOperationState::Operating || CurrentOp->State == EOperationState::Paused)
-		{
-			UIE_ProjectNameBar->SetOperationStatus(
-				CurrentOp->ProjectNumber,
-				FText::FromString(CurrentOp->ProjectName),
-				QualityGradeToAlphabetString(CurrentOp->QualityGrade)
-			);
-			return;
-		}
-	}
-
-	// 2. 스테이지 진행 중 또는 모드 활성화 → 모드별 개발 중
-	UOfficeStageProgressManager* StageMgr = GetWorld() ? GetWorld()->GetSubsystem<UOfficeStageProgressManager>() : nullptr;
-	if (StageMgr)
-	{
-		const FStageProgressData& Progress = StageMgr->GetProgressData();
-		if (Progress.ActiveMode != EProjectMode::None && Progress.ProjectID > 0)
-		{
-			UCGGameInstance* GI = Cast<UCGGameInstance>(GetWorld()->GetGameInstance());
-			UTableManagerSubsystem* TableMgr = GI ? GI->GetSubsystem<UTableManagerSubsystem>() : nullptr;
-			if (TableMgr)
-			{
-				// 현재 빌딩 CompanyType(GI) 우선 — stale Progress.CompanyType 방어
-				bool bSuccess = false;
-				FProjectData ProjData = TableMgr->ResolveProjectData(Progress.ProjectID, bSuccess);
-				if (bSuccess)
-				{
-					UIE_ProjectNameBar->SetDevelopmentStatus(
-						Progress.ProjectNumber,
-						ProjData.ProjectName,
-						Progress.ActiveMode
-					);
-					return;
-				}
-			}
-		}
-	}
-
-	// 3. 그 외 → 대기 상태
-	UIE_ProjectNameBar->SetIdleStatus();
-}
-
-void UOfficeMainWidget::UpdateIdleTierText()
-{
-	// 티어 칩은 상단 밴드(OfficeLayer)로 이관 — 여긴 우레일 IdleTierProgress StatRow 만(배치 시).
-	if (!IdleTierProgress) return;
-
-	UOfficeStageProgressManager* StageMgr = GetWorld() ? GetWorld()->GetSubsystem<UOfficeStageProgressManager>() : nullptr;
-	if (!StageMgr) return;
-
-	const FProjectTierProgress& Progress = StageMgr->GetTierProgress();
-	int32 Cleared = Progress.GetTierClearedCount(Progress.CurrentTier);
-
-	FString TierName = FString::Printf(TEXT("%d단계"), Progress.CurrentTier);
-	FString TierValue = FString::Printf(TEXT("%d/%d"), Cleared, TierConstants::CLEAR_TO_UNLOCK);
-
-	IdleTierProgress->SetStatInfo(TierName, TierValue);
-}
-
 // ============================================================================
-// 상단 프로젝트 스트립 populate (신규 — 은퇴한 UI_OfficeProjectCardCurrent/UIE_ProjectNameBar 역할 흡수)
+// 상단 프로젝트 스트립 populate
 // ============================================================================
 
 void UOfficeMainWidget::CacheStripStageCells()
 {
 	StripRequirementRow = GetWidgetFromName(TEXT("StageRow"));
+	ProcessTimeColumnWidget = GetWidgetFromName(TEXT("ProcessTimeColumn"));
+	OpModeBadgeWidget = GetWidgetFromName(TEXT("OpModeBadgeText"));
+	OpTimeLabelWidget = GetWidgetFromName(TEXT("OpTimeLabel"));
 	StageTray = Cast<UBorder>(GetWidgetFromName(TEXT("StageTray")));
 	LastStageTrayMatSize = FVector2D::ZeroVector;
 	StripStageCells.Reset();
@@ -3084,6 +2861,11 @@ void UOfficeMainWidget::CacheStripStageCells()
 	// 체인 카드와 성장 목표판이 함께 붙는 칼럼을 옮긴다(목표판은 MissionManager가 이 칼럼에 형제로 붙인다).
 	MissionAnchor = MissionTracker && MissionTracker->GetParent() ? Cast<UWidget>(MissionTracker->GetParent()) : GetWidgetFromName(TEXT("MissionAnchorBox"));
 	MissionAnchorShiftY = 0.0f;
+	RosterSummaryWidget = GetWidgetFromName(TEXT("OfficeRosterSummary"));
+	if (!RosterSummaryWidget)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[OfficeMainWidget] OfficeRosterSummary 없음 ― 좁은 화면에서 진행 줄과의 겹침을 못 피한다"));
+	}
 	for (int32 i = 1; i <= 6; ++i)
 	{
 		StripStageCells.Add(GetWidgetFromName(*FString::Printf(TEXT("Stage%dCell"), i)));
@@ -3123,6 +2905,11 @@ UWidget* UOfficeMainWidget::GetStripSpeedButtonWidget() const
 	return StripSpeedButton;
 }
 
+UWidget* UOfficeMainWidget::GetProcessTimeColumnWidget() const
+{
+	return ProcessTimeColumnWidget.Get();
+}
+
 UWidget* UOfficeMainWidget::GetStripRequirementRowWidget() const
 {
 	return StripRequirementRow;
@@ -3130,8 +2917,8 @@ UWidget* UOfficeMainWidget::GetStripRequirementRowWidget() const
 
 UWidget* UOfficeMainWidget::GetStripOperationTimeWidget() const
 {
-	// 운영 띠의 시간 숫자는 갱신 경로도 이름으로 찾는다(UpdateStripOperationMetrics) ― 같은 위젯을 짚는다
-	return GetWidgetFromName(TEXT("OpModeBadgeText"));
+	// 운영 띠의 시간 숫자 ― 갱신 경로(UpdateStripOperationMetrics)와 같은 캐시 위젯을 짚는다
+	return OpModeBadgeWidget.Get();
 }
 
 void UOfficeMainWidget::PopulateStripIdentity()
@@ -3179,7 +2966,42 @@ void UOfficeMainWidget::PopulateStripIdentity()
 
 	// 썸네일 커버 — 운영/개발 공용. 매번 새 브러시로 구성: SetBrushFromMaterial 은 이전 폴백 다크브러시의
 	// TintColor/DrawAs 를 보존해 커버가 다크퍼플과 곱해짐(보라 섞임 사고 — SetBrushColor 는 별개 프로퍼티라 무효였음).
-	UTexture2D* IconTex = IconPtr.IsNull() ? nullptr : IconPtr.LoadSynchronous();
+	ApplyOpCover(IconPtr.IsNull() ? nullptr : IconPtr.LoadSynchronous());
+
+	// 개발 썸네일 키라인 = 장르색 (정체성 액센트 — 기획 보드 카드와 동일 출처 DT_ProjectGenre.Color)
+	if (DevThumbLine)
+	{
+		FLinearColor GenreCol = FLinearColor::White;
+		FProjectGenreRow GenreRow;
+		if (!Genre.IsNone() && TableMgr->GetGenreInfo(Progress.CompanyType, Genre, GenreRow))
+		{
+			GenreCol = GenreRow.Color;
+		}
+		if (UMaterialInstanceDynamic* LineMID = DevThumbLine->GetDynamicMaterial())
+		{
+			LineMID->SetVectorParameterValue(TEXT("LineCol"), GenreCol);
+		}
+	}
+
+	// 장르 배지(개발) — 빈 장르면 Box Collapsed (데이터주도, 코드 폴백 금지)
+	if (DevGenreBadgeBox)
+	{
+		if (!Genre.IsNone())
+		{
+			if (DevGenreBadge) DevGenreBadge->SetText(FText::FromName(Genre));
+			DevGenreBadgeBox->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
+		}
+		else
+		{
+			DevGenreBadgeBox->SetVisibility(ESlateVisibility::Collapsed);
+		}
+	}
+
+	ApplyOpGradeEmblem(OpGrade);
+}
+
+void UOfficeMainWidget::ApplyOpCover(UTexture2D* IconTex)
+{
 	auto ApplyThumbCover = [this, IconTex](UBorder* Inner, UCommonTextBlock* QText, float InnerW, float InnerH)
 	{
 		if (!Inner) return;
@@ -3237,37 +3059,6 @@ void UOfficeMainWidget::PopulateStripIdentity()
 			FMath::Max(1.f, OpCoverSize->GetWidthOverride() - 4.f),
 			FMath::Max(1.f, OpCoverSize->GetHeightOverride() - 4.f));
 	}
-
-	// 개발 썸네일 키라인 = 장르색 (정체성 액센트 — 기획 보드 카드와 동일 출처 DT_ProjectGenre.Color)
-	if (DevThumbLine)
-	{
-		FLinearColor GenreCol = FLinearColor::White;
-		FProjectGenreRow GenreRow;
-		if (!Genre.IsNone() && TableMgr->GetGenreInfo(Progress.CompanyType, Genre, GenreRow))
-		{
-			GenreCol = GenreRow.Color;
-		}
-		if (UMaterialInstanceDynamic* LineMID = DevThumbLine->GetDynamicMaterial())
-		{
-			LineMID->SetVectorParameterValue(TEXT("LineCol"), GenreCol);
-		}
-	}
-
-	// 장르 배지(개발) — 빈 장르면 Box Collapsed (데이터주도, 코드 폴백 금지)
-	if (DevGenreBadgeBox)
-	{
-		if (!Genre.IsNone())
-		{
-			if (DevGenreBadge) DevGenreBadge->SetText(FText::FromName(Genre));
-			DevGenreBadgeBox->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
-		}
-		else
-		{
-			DevGenreBadgeBox->SetVisibility(ESlateVisibility::Collapsed);
-		}
-	}
-
-	ApplyOpGradeEmblem(OpGrade);
 }
 
 void UOfficeMainWidget::ApplyOpGradeEmblem(EQualityGrade Grade)
@@ -3322,8 +3113,6 @@ void UOfficeMainWidget::UpdateStripStageCells()
 		{
 			UTexture2D* Texture = UGlobalUtilFunctions::GetDisciplineIcon(Step.DisciplineSlot);
 			Icon->SetBrushFromTexture(Texture, false);
-			// 흰 글리프를 분야 고유색으로 물들여 여섯 칸이 한눈에 갈리게 한다(결과창 막대와 같은 출처).
-			Icon->SetColorAndOpacity(UGlobalUtilFunctions::GetStepColor(Step.DisciplineSlot + 1));
 			Icon->SetVisibility(Texture ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
 		}
 
@@ -3446,6 +3235,57 @@ void UOfficeMainWidget::UpdateMissionAnchorBelowStrip(float DeltaTime)
 	MissionAnchor->SetRenderTranslation(FVector2D(0.0f, MissionAnchorShiftY));
 }
 
+void UOfficeMainWidget::UpdateRosterBelowStrip()
+{
+	if (!RosterSummaryWidget) return;
+	const UWidget* RosterRail = RosterSummaryWidget->GetParent();
+	const FGeometry& RosterGeo = RosterSummaryWidget->GetCachedGeometry();
+	// 숨은 동안 판 이동을 그대로 둬야 다시 보일 때 캐시 위치와 이동량이 맞는다
+	if (!RosterSummaryWidget->IsVisible() || (RosterRail && !RosterRail->IsVisible()) || RosterGeo.GetLocalSize().Y <= 1.0f)
+	{
+		if (EventRail && EventRail->GetRenderTransform().Translation.Y != 0.0f) EventRail->SetRenderTranslation(FVector2D::ZeroVector);
+		return;
+	}
+	const FGeometry& Own = GetCachedGeometry();
+	const float AppliedShift = RosterSummaryWidget->GetRenderTransform().Translation.Y;
+	const FVector2D RosterTopLeft = Own.AbsoluteToLocal(RosterGeo.LocalToAbsolute(FVector2D::ZeroVector)) - FVector2D(0.0f, AppliedShift);
+	float StripBottom = -1.0f;
+	float Shift = 0.0f;
+	if (StripRootWidget && StripRootWidget->IsVisible())
+	{
+		const FGeometry& StripGeo = StripRootWidget->GetCachedGeometry();
+		if (StripGeo.GetLocalSize().Y > 1.0f)
+		{
+			const FVector2D StripEnd = Own.AbsoluteToLocal(StripGeo.LocalToAbsolute(StripGeo.GetLocalSize()));
+			StripBottom = StripEnd.Y;
+			// 진행 줄 오른쪽 끝이 판에 닿는 좁은 화면에서만 내린다(2560·3120 은 제자리). 입장·화면 크기 변경 때만 바뀌어 미끄러짐 없이 바로 놓는다
+			if (StripEnd.X + MissionAnchorGap > RosterTopLeft.X && StripEnd.Y > RosterTopLeft.Y)
+			{
+				Shift = StripEnd.Y + MissionAnchorGap - RosterTopLeft.Y;
+			}
+		}
+	}
+	if (!FMath::IsNearlyEqual(AppliedShift, Shift, 0.5f))
+	{
+		RosterSummaryWidget->SetRenderTranslation(FVector2D(0.0f, Shift));
+	}
+
+	if (!EventRail) return;
+	// 이벤트 줄은 진행 줄 바로 밑 오른쪽에 쌓여 내려간 판에 가려진다 ― 줄 배치값 기준이라 자기 이동에 되먹지 않는다
+	float RailShift = 0.0f;
+	const UVerticalBoxSlot* StripSlot = StripRootWidget ? Cast<UVerticalBoxSlot>(StripRootWidget->Slot) : nullptr;
+	const UVerticalBoxSlot* RailSlot = Cast<UVerticalBoxSlot>(EventRail->Slot);
+	if (Shift > 0.5f && StripBottom >= 0.0f && StripSlot && RailSlot && StripRootWidget->GetParent() == EventRail->GetParent())
+	{
+		const float RailLayoutTop = StripBottom + StripSlot->GetPadding().Bottom + RailSlot->GetPadding().Top;
+		RailShift = FMath::Max(0.0f, RosterTopLeft.Y + Shift + RosterGeo.GetLocalSize().Y + MissionAnchorGap - RailLayoutTop);
+	}
+	if (!FMath::IsNearlyEqual(EventRail->GetRenderTransform().Translation.Y, RailShift, 0.5f))
+	{
+		EventRail->SetRenderTranslation(FVector2D(0.0f, RailShift));
+	}
+}
+
 void UOfficeMainWidget::ApplyStripRailPlacement(bool bStripOnTop)
 {
 	UWidget* Rail = GetWidgetFromName(TEXT("StripRailColumn"));
@@ -3476,7 +3316,11 @@ void UOfficeMainWidget::RefreshOpCardVisibility(EProjectLifecycle State)
 	const bool bOperating = State == EProjectLifecycle::Operating || State == EProjectLifecycle::ReportPending;
 	const bool bManufacturing = OfficeGI && IsManufacturingType(OfficeGI->GetCurrentBuildingCompanyType());
 	const bool bEditing = Camera && Camera->IsOfficePlacementEditing();
-	OpCard->SetVisibility(bOperating && !bManufacturing && !bEditing ? ESlateVisibility::SelfHitTestInvisible : ESlateVisibility::Collapsed);
+	const bool bCanAccelerate = State == EProjectLifecycle::Operating && !bManufacturing && !bEditing;
+	if (OpAccelerationButton) OpAccelerationButton->SetIsEnabled(bCanAccelerate);
+	if (!bCanAccelerate) CloseOperationAcceleration();
+	OpCard->SetVisibility((bOperating || IsRerunCardMode()) && !bManufacturing && !bEditing
+		? ESlateVisibility::SelfHitTestInvisible : ESlateVisibility::Collapsed);
 }
 
 void UOfficeMainWidget::ResetLastSpurtVisual()
@@ -3624,7 +3468,7 @@ void UOfficeMainWidget::UpdateStripOperationMetrics(const FOperationData& Data)
 	ApplyOpGradeEmblem(Data.QualityGrade);
 
 	// 종료 행동 옆에 남은 시간을 고정해 수익 정보와 분리한다.
-	if (UCommonTextBlock* ModeBadge = Cast<UCommonTextBlock>(GetWidgetFromName(TEXT("OpModeBadgeText"))))
+	if (UCommonTextBlock* ModeBadge = Cast<UCommonTextBlock>(OpModeBadgeWidget.Get()))
 	{
 		const int32 Rem = FMath::Max(0, FMath::CeilToInt(Data.RemainingTime));
 		ModeBadge->SetText(FText::FromString(FString::Printf(TEXT("%02d:%02d"), Rem / 60, Rem % 60)));
@@ -3633,11 +3477,226 @@ void UOfficeMainWidget::UpdateStripOperationMetrics(const FOperationData& Data)
 		static const FLinearColor OpWarn(0.921582f, 0.679542f, 0.270498f, 1.0f);
 		static const FLinearColor OpLabelMute = FLinearColor::FromSRGBColor(FColor(0x9A, 0xA4, 0xB2));   // 옆 칸 「누적 수익」 라벨과 같은 회색
 		ModeBadge->SetColorAndOpacity(FSlateColor(Rem <= 15 ? OpWarn : OpTimeInk));
-		if (UCommonTextBlock* TimeLabel = Cast<UCommonTextBlock>(GetWidgetFromName(TEXT("OpTimeLabel"))))
+		if (UCommonTextBlock* TimeLabel = Cast<UCommonTextBlock>(OpTimeLabelWidget.Get()))
 		{
 			TimeLabel->SetText(Rem <= 15 ? NSLOCTEXT("Office", "OperationEndingSoon", "곧 종료")
 				: NSLOCTEXT("Office", "OperationRemainingTime", "남은 시간"));
 			TimeLabel->SetColorAndOpacity(FSlateColor(Rem <= 15 ? OpWarn : OpLabelMute));
 		}
 	}
+}
+
+bool UOfficeMainWidget::IsRerunCardMode() const
+{
+	const UCGGameInstance* OfficeGI = Cast<UCGGameInstance>(GetGameInstance());
+	if (!OfficeGI || IsManufacturingType(OfficeGI->GetCurrentBuildingCompanyType())) return false;
+	const AOfficeCameraPawn* Camera = PlacementEditPawn.Get();
+	if (Camera && Camera->IsOfficePlacementEditing()) return false;
+	const UOfficeStageProgressManager* StageMgr = GetWorld() ? GetWorld()->GetSubsystem<UOfficeStageProgressManager>() : nullptr;
+	if (!StageMgr || StageMgr->GetLifecycle() != EProjectLifecycle::Idle) return false;
+	const UProjectOperationManager* OpMgr = OfficeGI->GetSubsystem<UProjectOperationManager>();
+	return OpMgr && OpMgr->GetRerunState(OfficeGI->GetCurrentManagedBuildingIndex()) == ERerunState::Running;
+}
+
+void UOfficeMainWidget::RefreshRerunCard()
+{
+	const bool bMode = IsRerunCardMode();
+	if (bMode != bRerunCardMode)
+	{
+		bRerunCardMode = bMode;
+		ApplyRerunCardLayout(bMode);
+		RefreshPlacementEditControls();
+		// 운영 카드로 돌아갈 때 이름·표지·등급을 운영 쪽 값으로 되돌린다
+		if (!bMode) PopulateStripIdentity();
+	}
+	if (bMode) UpdateRerunCardValues();
+	RefreshRerunEntry();
+}
+
+void UOfficeMainWidget::ApplyRerunCardLayout(bool bRerunMode)
+{
+	// 운영 전용 부품(판매 곡선 · 가속 · 운영 종료)은 재출시 동안 접고, 돌아올 때 저작된 가시성으로 되돌린다
+	for (const TCHAR* Name : { TEXT("SalesCurveBox"), TEXT("OpStopButtonRoot"), TEXT("OpAccelerationPillSize"), TEXT("OpAccelerationButton") })
+	{
+		UWidget* Part = GetWidgetFromName(Name);
+		if (!Part) continue;
+		if (bRerunMode)
+		{
+			RerunHiddenOriginalVisibility.FindOrAdd(Name, Part->GetVisibility());
+			Part->SetVisibility(ESlateVisibility::Collapsed);
+		}
+		else if (const ESlateVisibility* Original = RerunHiddenOriginalVisibility.Find(Name))
+		{
+			Part->SetVisibility(*Original);
+		}
+	}
+	if (!bRerunMode) RerunHiddenOriginalVisibility.Reset();
+	// 시간 칸은 오른쪽에 가속 버튼 자리를 비워 두고 있다 ― 재출시 동안은 그 자리를 거둬 「남은 시간」을 칸 가운데에 둔다
+	if (UWidget* TimeColumn = GetWidgetFromName(TEXT("OpTimeColumn")))
+	{
+		if (UOverlaySlot* TimeSlot = Cast<UOverlaySlot>(TimeColumn->Slot))
+		{
+			if (bRerunMode)
+			{
+				if (!RerunTimeColumnPadding.IsSet()) RerunTimeColumnPadding = TimeSlot->GetPadding();
+				FMargin Centered = RerunTimeColumnPadding.GetValue();
+				Centered.Right = Centered.Left;
+				TimeSlot->SetPadding(Centered);
+			}
+			else if (RerunTimeColumnPadding.IsSet())
+			{
+				TimeSlot->SetPadding(RerunTimeColumnPadding.GetValue());
+				RerunTimeColumnPadding.Reset();
+			}
+		}
+	}
+	if (OpRerunButtons) OpRerunButtons->SetVisibility(bRerunMode ? ESlateVisibility::SelfHitTestInvisible : ESlateVisibility::Collapsed);
+	if (UCommonTextBlock* StatusText = Cast<UCommonTextBlock>(GetWidgetFromName(TEXT("OpCardStatusText"))))
+	{
+		StatusText->SetText(bRerunMode ? NSLOCTEXT("Office", "RerunCardStatus", "재출시 중") : NSLOCTEXT("Office", "OperationCardStatus", "운영 중"));
+	}
+	if (!bRerunMode && OpRerunAutoBadge) OpRerunAutoBadge->SetVisibility(ESlateVisibility::Collapsed);
+	if (OpRerunBoardButton) OpRerunBoardButton->SetButtonText(NSLOCTEXT("Office", "OpenPitchBoard", "기획안 보기"));
+	if (!bRerunMode) return;
+
+	const UCGGameInstance* OfficeGI = Cast<UCGGameInstance>(GetGameInstance());
+	const UProjectOperationManager* OpMgr = OfficeGI ? OfficeGI->GetSubsystem<UProjectOperationManager>() : nullptr;
+	const int32 BuildingID = OfficeGI ? OfficeGI->GetCurrentManagedBuildingIndex() : INDEX_NONE;
+	const FBestLaunchRecord* Record = OpMgr ? OpMgr->GetBestLaunchRecord(BuildingID) : nullptr;
+	if (!Record) return;
+	if (OpProjectName)
+	{
+		if (OpTitleBaseFontSize <= 0.0f) OpTitleBaseFontSize = OpProjectName->GetFont().Size;
+		FSlateFontInfo TitleFont = OpProjectName->GetFont();
+		const USizeBox* TitleBox = Cast<USizeBox>(GetWidgetFromName(TEXT("OpProjectNameBox")));
+		OpProjectName->SetText(FitOpCardTitle(FText::FromString(Record->ProjectName), TitleFont, OpTitleBaseFontSize,
+			TitleBox ? TitleBox->GetWidthOverride() : 0.0f));
+		OpProjectName->SetFont(TitleFont);
+	}
+	UTexture2D* Cover = nullptr;
+	if (const UTableManagerSubsystem* TableMgr = OfficeGI->GetSubsystem<UTableManagerSubsystem>())
+	{
+		bool bFound = false;
+		const FProjectData Project = TableMgr->ResolveProjectData(Record->ProjectID, bFound);
+		if (bFound && !Project.Icon.IsNull()) Cover = Project.Icon.LoadSynchronous();
+	}
+	ApplyOpCover(Cover);
+	ApplyOpGradeEmblem(Record->QualityGrade);
+}
+
+void UOfficeMainWidget::UpdateRerunCardValues()
+{
+	const UCGGameInstance* OfficeGI = Cast<UCGGameInstance>(GetGameInstance());
+	const UProjectOperationManager* OpMgr = OfficeGI ? OfficeGI->GetSubsystem<UProjectOperationManager>() : nullptr;
+	if (!OpMgr) return;
+	const int32 BuildingID = OfficeGI->GetCurrentManagedBuildingIndex();
+	// 라이프사이클 갱신(RefreshOfficeUI)이 대기 상태라며 「운영 중」 줄을 숨기므로 매번 다시 편다
+	if (OpCardStatusRow) OpCardStatusRow->SetVisibility(ESlateVisibility::HitTestInvisible);
+	if (RevPerSecText)
+	{
+		const FText Abbrev = UGlobalUtilFunctions::AbbreviateNumber(
+			static_cast<int64>(OpMgr->GetBuildingDisplayNetPerSec(BuildingID)), ENumberAbbrevStyle::Auto, ENumberRoundMode::Floor);
+		RevPerSecText->SetText(FText::FromString(FString::Printf(TEXT("+%s"), *Abbrev.ToString())));
+	}
+	if (TotalRevText)
+	{
+		TotalRevText->SetText(UGlobalUtilFunctions::AbbreviateNumber(
+			static_cast<int64>(OpMgr->GetRerunEarnedThisRun(BuildingID)), ENumberAbbrevStyle::Auto, ENumberRoundMode::Floor));
+	}
+	if (UCommonTextBlock* ModeBadge = Cast<UCommonTextBlock>(OpModeBadgeWidget.Get()))
+	{
+		static const FLinearColor RerunTimeInk(0.887923f, 0.913099f, 0.930111f, 1.0f);
+		ModeBadge->SetText(CGRerunUI::FormatCountdown(OpMgr->GetRerunRemainingSeconds(BuildingID)));
+		ModeBadge->SetColorAndOpacity(FSlateColor(RerunTimeInk));
+	}
+	if (UCommonTextBlock* TimeLabel = Cast<UCommonTextBlock>(OpTimeLabelWidget.Get()))
+	{
+		TimeLabel->SetText(NSLOCTEXT("Office", "OperationRemainingTime", "남은 시간"));
+		TimeLabel->SetColorAndOpacity(FSlateColor(FLinearColor::FromSRGBColor(FColor(0x9A, 0xA4, 0xB2))));
+	}
+	if (OpRerunAutoBadge)
+	{
+		const bool bAuto = OpMgr->IsRerunAutoMasterEnabled() && OpMgr->IsRerunAutoEnabled(BuildingID);
+		OpRerunAutoBadge->SetVisibility(bAuto ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+	}
+	if (OpRerunAddButton)
+	{
+		const UItemInventoryManager* Items = OfficeGI->GetSubsystem<UItemInventoryManager>();
+		OpRerunAddButton->SetButtonText(FText::Format(NSLOCTEXT("Office", "RerunAddLabel", "재출시 추가 · {0}장"),
+			FText::AsNumber(Items ? Items->GetItemCount(EItemType::RerunTicket) : 0)));
+	}
+}
+
+void UOfficeMainWidget::RefreshRerunEntry()
+{
+	if (!RerunEntryButton) return;
+	const UCGGameInstance* OfficeGI = Cast<UCGGameInstance>(GetGameInstance());
+	const UProjectOperationManager* OpMgr = OfficeGI ? OfficeGI->GetSubsystem<UProjectOperationManager>() : nullptr;
+	const int32 BuildingID = OfficeGI ? OfficeGI->GetCurrentManagedBuildingIndex() : INDEX_NONE;
+	const bool bHasRecord = OpMgr && !IsManufacturingType(OfficeGI->GetCurrentBuildingCompanyType())
+		&& OpMgr->GetBestLaunchRecord(BuildingID) != nullptr;
+	RerunEntryButton->SetVisibility(bHasRecord ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
+	if (!bHasRecord)
+	{
+		if (RerunEntryLockIcon) RerunEntryLockIcon->SetVisibility(ESlateVisibility::Collapsed);
+		return;
+	}
+	const bool bUnlocked = OpMgr->IsRerunUnlocked();
+	if (RerunEntryLockIcon) RerunEntryLockIcon->SetVisibility(bUnlocked ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
+	// 잠김은 꺼진 모양으로 보이되 누르면 이유를 알린다(SetIsEnabled(false)면 눌러도 아무 말이 없다)
+	RerunEntryButton->SetRenderOpacity(bUnlocked ? 1.0f : 0.6f);
+	if (bUnlocked)
+	{
+		RerunEntryButton->ClearRejectReason();
+		const UItemInventoryManager* Items = OfficeGI->GetSubsystem<UItemInventoryManager>();
+		RerunEntryButton->SetButtonText(FText::Format(NSLOCTEXT("Office", "RerunEntryLabel", "재출시 · {0}장"),
+			FText::AsNumber(Items ? Items->GetItemCount(EItemType::RerunTicket) : 0)));
+		return;
+	}
+	FText Reason;
+	OpMgr->CanUseRerunTicket(BuildingID, Reason);
+	RerunEntryButton->SetRejectReason(Reason);
+	FText LockLabel;
+	if (const UTableManagerSubsystem* TableMgr = OfficeGI->GetSubsystem<UTableManagerSubsystem>())
+	{
+		bool bFound = false;
+		const FMenuUnlockData Unlock = TableMgr->GetMenuUnlockData(TEXT("RerunTicket"), bFound);
+		if (bFound) LockLabel = Unlock.LockReasonText;
+	}
+	RerunEntryButton->SetButtonText(LockLabel.IsEmpty() ? NSLOCTEXT("Office", "RerunEntryLockedPlain", "재출시")
+		: FText::Format(NSLOCTEXT("Office", "RerunEntryLocked", "재출시 · {0}"), LockLabel));
+}
+
+void UOfficeMainWidget::OpenRerunPanel()
+{
+	UGameInstance* OfficeGI = GetGameInstance();
+	UCGGameInstance* CGInstance = Cast<UCGGameInstance>(OfficeGI);
+	const UTableManagerSubsystem* TableMgr = OfficeGI ? OfficeGI->GetSubsystem<UTableManagerSubsystem>() : nullptr;
+	UUIManagerSubsystem* UIManager = OfficeGI ? OfficeGI->GetSubsystem<UUIManagerSubsystem>() : nullptr;
+	if (!CGInstance || !TableMgr || !UIManager || !UIManager->GetUIBase()) return;
+	const TSubclassOf<UUserWidget> PanelClass = TableMgr->GetWidgetClass(EWidgetType::RerunPanel);
+	if (!PanelClass || !PanelClass->IsChildOf(URerunPanelWidget::StaticClass()))
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[OfficeMain] EWidgetType::RerunPanel 클래스 없음 — DT_WidgetClass 행 확인"));
+		return;
+	}
+	const int32 BuildingID = CGInstance->GetCurrentManagedBuildingIndex();
+	UIManager->GetUIBase()->PushPromptClass(PanelClass.Get(), [BuildingID](UCommonActivatableWidget& Widget)
+	{
+		if (URerunPanelWidget* Panel = Cast<URerunPanelWidget>(&Widget)) Panel->SetBuildingID(BuildingID);
+	});
+}
+
+void UOfficeMainWidget::HandleRerunChanged(int32 ChangedBuildingID)
+{
+	const UCGGameInstance* OfficeGI = Cast<UCGGameInstance>(GetGameInstance());
+	if (ChangedBuildingID != INDEX_NONE && (!OfficeGI || ChangedBuildingID != OfficeGI->GetCurrentManagedBuildingIndex())) return;
+	// 재출시를 더하거나 자동으로 이어진 경우에도 표지·이름을 다시 칠한다
+	if (bRerunCardMode && IsRerunCardMode()) ApplyRerunCardLayout(true);
+	RefreshRerunCard();
+}
+
+void UOfficeMainWidget::HandleRerunItemChanged(EItemType Type, int32 NewCount, int32 Delta)
+{
+	if (Type == EItemType::RerunTicket) RefreshRerunCard();
 }

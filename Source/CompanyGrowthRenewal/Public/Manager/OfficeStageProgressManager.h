@@ -13,7 +13,6 @@
 #include "Enum/ProjectDirection.h"
 #include "Enum/DevelopStartResult.h"
 #include "Data/ProjectBoardData.h"
-#include "Table/BoostGambleTable.h"
 #include "Utils/EmployeeEquipmentEffectEvaluator.h"
 #include "Engine/DeveloperSettings.h"
 #include "OfficeStageProgressManager.generated.h"
@@ -114,12 +113,6 @@ DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnTierUnlocked, int32, NewTier);
 // 프로젝트 중간 이벤트 트리거 시
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnProjectEventTriggeredFromManager, const FProjectEventData&, EventData);
 
-// 부스트 도박 요청 (개발 ~40% 지점 → 타임드 바이너리 모달 트리거)
-DECLARE_DYNAMIC_MULTICAST_DELEGATE(FOnBoostGambleRequested);
-
-// 부스트 도박 결과 (연출용). bGambled=지름 여부, bSuccess=성공 여부(안전이면 둘 다 false)
-DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnBoostGambleResolved, bool, bGambled, bool, bSuccess);
-
 // 운영 모드 변경 시 (UI 좌측 슬롯 전환용)
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnProjectModeChanged, EProjectMode, NewMode);
 
@@ -179,15 +172,6 @@ public:
 	void SelectProject(const FProjectData& ProjectData, int32 ProjectNumber, int32 StageNumber = 1);
 
 	/**
-	 * 새 스테이지 시작 (SelectProject + 타이머/직원 모드 변경)
-	 * @param ProjectData 프로젝트 데이터
-	 * @param ProjectNumber 몇 번째 프로젝트 (1, 2, 3...)
-	 * @param StageNumber 프로젝트 내 스테이지 번호 (기본값 1)
-	 */
-	UFUNCTION(BlueprintCallable, Category = "Stage Progress")
-	void StartNewStage(const FProjectData& ProjectData, int32 ProjectNumber, int32 StageNumber = 1);
-
-	/**
 	 * 현재 스테이지 종료 (강제 중단)
 	 */
 	UFUNCTION(BlueprintCallable, Category = "Stage Progress")
@@ -223,7 +207,11 @@ public:
 		const TArray<FEquipmentContributionPacket>& Packets, TArray<FEquipmentContributionPacket>& OutAppliedPackets);
 	float GetContributionYieldMultiplier() const;
 	TArray<FEquipmentDisciplineState> GetEquipmentDisciplines() const;
-	const FEquipmentEffectLoadout& GetEquipmentLoadout(int32 EmployeeId) const;
+	/**
+	 * 직원의 장비 효과 묶음을 장비 개정판 단위 캐시에서 꺼낸다 — 복사 없이 소유권만 나눈다.
+	 * 반환값을 들고 있는 동안에는 장비가 바뀌어 캐시가 비워져도 묶음이 살아 있다.
+	 */
+	TSharedRef<const FEquipmentEffectLoadout> GetEquipmentLoadout(int32 EmployeeId) const;
 	TArray<FEquipmentParticipant> GetEquipmentParticipants() const;
 	/** 호출 중에만 유효한 계정 원장 참조. 액터는 이를 캐시하거나 별도로 저장하지 않는다. */
 	FEquipmentAttemptRuntime* FindEquipmentAttempt() const;
@@ -380,20 +368,6 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Stage Progress|Board")
 	void HandleEventChoice(int32 ChoiceIndex);
 
-	/** 부스트 도박 해결 — bGamble=지른다(true)/안전(false). 모달 타임아웃 시 false로 호출. */
-	UFUNCTION(BlueprintCallable, Category = "Stage Progress|Board")
-	void ResolveBoostGamble(bool bGamble);
-
-	UFUNCTION(BlueprintPure, Category = "Stage Progress|Board")
-	bool IsBoostGamblePending() const { return bBoostGamblePending; }
-
-	// 현재 트리거된 부스트 도박 시나리오 (모달 위젯이 제목/메시지/버튼 라벨 주입에 사용)
-	UFUNCTION(BlueprintPure, Category = "Stage Progress|Board")
-	const FBoostGambleRow& GetCurrentBoostGamble() const { return CurrentBoostGamble; }
-
-	// 현재 이벤트의 확정 비용(GoCost)을 감당 가능한지 — 위젯이 지른다 버튼 게이트에 사용
-	bool CanAffordCurrentBoostGamble() const;
-
 	UFUNCTION(BlueprintPure, Category = "Stage Progress|Board")
 	const FProjectTierProgress& GetTierProgress() const { return TierProgress; }
 
@@ -420,12 +394,6 @@ public:
 
 	UPROPERTY(BlueprintAssignable, Category = "Stage Progress|Board")
 	FOnProjectModeChanged OnProjectModeChanged;
-
-	UPROPERTY(BlueprintAssignable, Category = "Stage Progress|Board")
-	FOnBoostGambleRequested OnBoostGambleRequested;
-
-	UPROPERTY(BlueprintAssignable, Category = "Stage Progress|Board")
-	FOnBoostGambleResolved OnBoostGambleResolved;
 
 	// ===== 라이프사이클 FSM (UI 단일 진입점) =====
 
@@ -514,15 +482,7 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Stage Progress|Launch")
 	int32 GetRetryDiamondCost() const;
 
-	/**
-	 * 컨티뉴 실행 — 다이아 차감 후 누적 점수를 유지한 채 개발 타이머 재개 (LaunchPending → Developing).
-	 * 결제 수단은 알지 않는다("재도전 1회 승인"만) — 광고 리워드가 붙어도 이 함수는 그대로다.
-	 * @return 게이트/잔액 미충족이면 false (상태 변경 없음)
-	 */
-	UFUNCTION(BlueprintCallable, Category = "Stage Progress|Launch")
-	bool TryRetryDevelopment();
-
-	// ========== 서버 권위 컨티뉴 ==========
+	// ========== 컨티뉴 (다이아) ==========
 
 	/** 요청 1건 완료. 성공·실패 어느 쪽이든 정확히 1회 호출된다 */
 	DECLARE_DELEGATE_OneParam(FOnStageEconomyDone, bool /*bOk*/);
@@ -545,6 +505,15 @@ public:
 
 	/** 중복 클릭 차단 키 ― 오피스 프로젝트는 동시에 하나뿐이라 인자가 없다 */
 	static FName RetryDevelopmentActionKey();
+
+	/**
+	 * 컨티뉴 서버 차감 응답을 기다리는 동안 오피스 이탈을 막는다. 막았으면 짧은 안내를 띄우고 true.
+	 * 이 매니저는 오피스 월드 수명이라 응답 전에 떠나면 다이아만 빠지고 개발이 재개되지 않는다 ―
+	 * 세이브로는 "재시도해서 개발 재개"를 표현할 수 없다(로드가 최소 점수 미달 프로젝트를 Idle 로 되돌린다).
+	 * 판정 = RetryDevelopmentActionKey 의 pending. 그 키는 응답(성공·실패·재인증 포기)마다 풀리므로 막힘도 그때 저절로 풀린다.
+	 * 오피스에서 출발하는 레벨 전환은 경로와 무관하게 `UCGGameInstance::TransitionToLevel` 한 곳이 이 판정을 거친다.
+	 */
+	static bool BlockOfficeExitWhileRetryPending(const UObject* WorldContextObject);
 
 	/** `/wallet/credit` source ― creditRules.json 과 바이트 단위로 같아야 한다 */
 	static FName GetCodexTierCreditSource();
@@ -638,7 +607,8 @@ private:
 	void TickEquipmentClock(float DeltaTime);
 	void FinalizeEquipmentAttempt(EEquipmentAttemptOutcome Outcome);
 	mutable int64 EquipmentCachedRevision = -1;
-	mutable TMap<int32, FEquipmentEffectLoadout> EquipmentLoadoutCache;
+	// 값을 힙에 두어 맵이 커지거나 비워져도 이미 나눠준 참가자·호출부 참조가 깨지지 않는다
+	mutable TMap<int32, TSharedRef<const FEquipmentEffectLoadout>> EquipmentLoadoutCache;
 	mutable TMap<int32, TWeakObjectPtr<AOfficeworker>> EquipmentWorkerCache;
 	mutable bool bEquipmentWorkerCacheDirty = true;
 	FDelegateHandle EquipmentActorSpawnedHandle;
@@ -730,14 +700,6 @@ private:
 
 	// 타이머 틱 간격 (초)
 	static constexpr float TimerTickInterval = 0.1f;
-
-	// 부스트 도박 — 개발 중 1회, ~40% 지점. 시나리오/오즈는 DT_BoostGamble(산업별) 주도.
-	bool bBoostGamblePending = false;   // 모달 표시 중 개발 타이머/기여 일시정지
-	bool bBoostGambleDone = false;      // 프로젝트당 1회
-	static constexpr float BoostTriggerRatio = 0.4f;
-	// 티어1(온보딩 구간)은 제외 — 개발 루프를 처음 배우는 동안 도박 모달로 끊지 않는다.
-	static constexpr int32 BoostMinTier = 2;
-	FBoostGambleRow CurrentBoostGamble; // 트리거 시 DT 풀에서 뽑은 현재 시나리오 (모달/해결 공용)
 
 	// 크리티컬 확률 — 값 SOT = EmployeeStatTuning::BaseCritChance (생성자가 거기서 초기화한다)
 	float CriticalChance = 0.013f;

@@ -5,6 +5,34 @@
 #include "CommonButtonBase.h"
 #include "Components/Image.h"
 #include "Engine/Texture2D.h"
+#include "UI/Element/Common/STouchExtentBox.h"
+
+TSharedRef<SWidget> UTabButtonWidget::RebuildWidget()
+{
+	TSharedRef<SWidget> TabContent = Super::RebuildWidget();
+	if (TouchMinSize.X <= 0.f && TouchMinSize.Y <= 0.f)
+	{
+		return TabContent;
+	}
+
+	return SNew(STouchExtentBox)
+		.MinTouchSize(TouchMinSize)
+		.TouchBias(TouchBias)
+		.TouchMethod(TabButton ? TabButton->TouchMethod.GetValue() : EButtonTouchMethod::DownAndUp)
+		.OnClicked(FSimpleDelegate::CreateUObject(this, &UTabButtonWidget::HandleTouchExtentClicked))
+		[
+			TabContent
+		];
+}
+
+void UTabButtonWidget::HandleTouchExtentClicked()
+{
+	// 실제 탭 클릭과 같은 경로 ― 버튼 그룹 선택 전환·클릭음이 그대로 난다
+	if (TabButton)
+	{
+		TabButton->SimulateClick();
+	}
+}
 
 void UTabButtonWidget::NativePreConstruct()
 {

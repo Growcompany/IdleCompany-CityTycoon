@@ -25,12 +25,6 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Office|Exterior")
 	bool SynchronizeToInterior();
 
-	UFUNCTION(BlueprintCallable, Category = "Office|Exterior|Skyline")
-	void SetSkylineClimbLift(float LiftCm);
-
-	UFUNCTION(BlueprintPure, Category = "Office|Exterior|Skyline")
-	float GetSkylineClimbLift() const { return SkylineClimbLiftCm; }
-
 	UFUNCTION(BlueprintPure, Category = "Office|Exterior")
 	FIntPoint GetLastBuiltTileCount() const { return LastBuiltTileCount; }
 
@@ -56,8 +50,6 @@ protected:
 	TObjectPtr<UInstancedStaticMeshComponent> FacadeFloorBandISM;
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Office|Exterior")
 	TObjectPtr<UInstancedStaticMeshComponent> FacadeCornerISM;
-	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Office|Exterior")
-	TObjectPtr<UInstancedStaticMeshComponent> SkylineClimbBandISM;
 
 	UPROPERTY(EditInstanceOnly, Category = "Office|Exterior")
 	TObjectPtr<AOfficeInterior> TargetInterior;
@@ -87,14 +79,10 @@ private:
 	bool BuildLayoutFromInterior(FOfficeExteriorLayoutResult& OutLayout);
 	bool BuildPreviewLayout();
 	void ApplyLayout(const FOfficeExteriorLayoutResult& Layout);
-	void RefreshSkylineClimbBands();
 	void ApplyConfiguredMaterials();
 	void AlignToInterior();
 	static void ConfigureVisualComponent(UPrimitiveComponent* Component);
 
-	UPROPERTY(Transient)
-	float SkylineClimbLiftCm = 0.f;
-	FOfficeExteriorLayoutResult LastClimbLayout;
 	FIntPoint LastBuiltTileCount = FIntPoint::ZeroValue;
 	bool bHasBuiltLayout = false;
 	bool bWarnedMissingFacadeMesh = false;

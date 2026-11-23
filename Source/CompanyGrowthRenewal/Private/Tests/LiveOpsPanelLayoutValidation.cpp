@@ -190,7 +190,7 @@ bool FLiveOpsPanelLayoutTest::RunTest(const FString& Parameters)
 	Report->SetNumberField(TEXT("viewport_height"), ViewportHeight);
 
 	UE_LOG(LogTemp, Display,
-		TEXT("PanelLayout: 셸(AppearSlideTarget)은 MinDesired 와 MaxDesired 가 같은 1180 이어야 한다. "
+		TEXT("PanelLayout: 셸(AppearSlideTarget)은 MinDesired 와 MaxDesired 가 같은 1180 이어야 한다(미션·우편·소식 공통). "
 			 "상한이 없으면 ListView 가 desired 높이로 자라 스크롤 상태가 생기지 않고 창이 화면을 벗어난다"));
 
 	// 아이템은 리스트의 UPROPERTY 가 잡지만, 측정 사이에 GC 가 도는 경우를 대비해 가드도 든다

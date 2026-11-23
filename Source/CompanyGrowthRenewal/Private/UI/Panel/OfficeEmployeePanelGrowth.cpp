@@ -11,6 +11,7 @@
 #include "UI/Element/Buttons/CloseButtonWidget.h"
 #include "UI/Element/Employee/EmployeeLevelUpCardWidget.h"
 #include "UI/Element/Employee/OfficeEmployeeStatRowWidget.h"
+#include "UI/Element/Employee/OfficeStarforceRowWidget.h"
 
 namespace OfficeEmployeePanelGrowth
 {
@@ -23,7 +24,9 @@ namespace OfficeEmployeePanelGrowth
 
 	// 목업 .orows2 gap
 	constexpr float RowGap = 16.f;
-	// 끝까지 내렸을 때 마지막 행이 아래 페이드(WBP StatFade, 실효 ≈100)에 덮이지 않게 남기는 여백
+	// 마지막 능력치 행과 해고 줄 사이 — 위험 버튼이 행의 일부로 읽히지 않게 띄운다
+	constexpr float FireRowGap = 48.f;
+	// 끝까지 내렸을 때 해고 줄이 아래 페이드(WBP StatFade, 실효 ≈100)에 덮이지 않게 남기는 여백
 	constexpr float ScrollEndPadding = 100.f;
 }
 
@@ -42,7 +45,7 @@ void UOfficeEmployeePanelWidget::BuildGrowthRows()
 		return;
 	}
 
-	const int32 LastIndex = UE_ARRAY_COUNT(OfficeEmployeePanelGrowth::DisplayOrder) - 1;
+	// 스타포스 강화 줄(WBP)이 첫 능력치 행 위에 있으므로 모든 행이 같은 간격으로 뒤따른다
 	for (const EEmployeeStatIndex Stat : OfficeEmployeePanelGrowth::DisplayOrder)
 	{
 		UOfficeEmployeeStatRowWidget* Row = CreateWidget<UOfficeEmployeeStatRowWidget>(this, RowClass);
@@ -52,12 +55,26 @@ void UOfficeEmployeePanelWidget::BuildGrowthRows()
 		}
 		if (UScrollBoxSlot* RowSlot = Cast<UScrollBoxSlot>(StatScroll->AddChild(Row)))
 		{
-			RowSlot->SetPadding(FMargin(0.f, StatRows.Num() > 0 ? OfficeEmployeePanelGrowth::RowGap : 0.f, 0.f,
-				StatRows.Num() == LastIndex ? OfficeEmployeePanelGrowth::ScrollEndPadding : 0.f));
+			RowSlot->SetPadding(FMargin(0.f, OfficeEmployeePanelGrowth::RowGap, 0.f, 0.f));
 			RowSlot->SetHorizontalAlignment(HAlign_Fill);
 		}
 		Row->Configure(SelectedEmployeeId, Stat);
 		StatRows.Add(Row);
+	}
+
+	// WBP 에서 StatScroll 안에 놓인 해고 줄을 만들어진 행들 뒤로 옮긴다
+	if (FireRow && FireRow->GetParent() == StatScroll)
+	{
+		StatScroll->RemoveChild(FireRow);
+		if (UScrollBoxSlot* FireSlot = Cast<UScrollBoxSlot>(StatScroll->AddChild(FireRow)))
+		{
+			FireSlot->SetPadding(FMargin(0.f, OfficeEmployeePanelGrowth::FireRowGap, 0.f, OfficeEmployeePanelGrowth::ScrollEndPadding));
+			FireSlot->SetHorizontalAlignment(HAlign_Center);
+		}
+	}
+	else
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[OfficeEmployeePanel] FireRow 가 StatScroll 의 자식이 아닙니다 — WBP 확인"));
 	}
 }
 
@@ -66,6 +83,10 @@ void UOfficeEmployeePanelWidget::RefreshGrowth()
 	if (LevelUpCard)
 	{
 		LevelUpCard->Configure(SelectedEmployeeId);
+	}
+	if (StarforceRow)
+	{
+		StarforceRow->Configure(SelectedEmployeeId);
 	}
 	if (StatPointText)
 	{

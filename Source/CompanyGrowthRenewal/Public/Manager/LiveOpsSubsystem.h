@@ -7,9 +7,12 @@
 #include "Data/LiveOpsSaveData.h"
 #include "LiveOpsSubsystem.generated.h"
 
+struct FCloudResponse;
+
 /**
  * 라이브옵스 콘텐츠 — 기간 이벤트(누적 출석/수집/핫타임) · 공지 · 글로벌 메일 한 곳.
- * 정의는 DT 가 기본값이고 PlayFab TitleData 가 오면 키 단위로 통째 덮는다(읽기 전용, 클라는 쓰지 않는다).
+ * 정의는 DT 가 기본값이고 서버 운영 콘텐츠(GET /config/liveops ― Firestore config/liveops)가 오면 키 단위로 통째 덮는다
+ * (읽기 전용, 클라는 쓰지 않는다. 문서에 없는 키·검증 실패 키는 DT 기본값 ― 서버 수령 검증과 같은 정의).
  * 활성/만료 판정과 지급은 UGameClockSubsystem 의 권위 시각이 유효할 때만 한다.
  */
 UCLASS()
@@ -53,7 +56,7 @@ public:
 	UFUNCTION(BlueprintPure, Category = "LiveOps")
 	bool HasClaimableEvent() const;
 
-	// TitleData 재요청. bForce 가 아니면 마지막 요청 후 10분 안에는 무시한다
+	// 운영 콘텐츠 재요청(GET /config/liveops?v=). bForce 가 아니면 마지막 요청 후 10분 안에는 무시한다
 	void RefreshFromServer(bool bForce = false);
 
 	// SaveLoadManager 핸드오프 (평구조체)
@@ -69,9 +72,13 @@ private:
 	void HandleAttendanceChanged();
 	void HandleDayKey(const FString& NewDayKey);
 	void HandleServerTimeValidityChanged(bool bValid);
-	void HandleLogin(bool bSuccess);
-	void HandleTitleData(const TMap<FString, FString>& Data);
+	void HandleAuthReady(bool bReady);
+	void SendConfigRequest();
+	void HandleConfigResponse(const FCloudResponse& Response);
+	// 바뀐 운영 콘텐츠 응답(문서 전체) 적용 ― 키 단위 통째 교체, 없는 키·깨진 키는 DT 기본값
+	void ApplyServerConfig(const TMap<FString, FString>& Values);
 	void HandleMinuteTick();
+	void HandleMissionCompleted(FName CompletedId, const FMissionTable& Mission);
 
 	void LoadFromTables();
 	// 글로벌 메일 수신 · 진행 초기화 · 종료 이벤트 회수 · 핫타임 갱신. 반환 = 콘텐츠 변경을 방송했는지
@@ -92,11 +99,19 @@ private:
 	TArray<FLiveOpsMailDef> Mails;
 
 	FLiveOpsSaveData Save;
-	// 서버 시각·TitleData 가 세이브 로드보다 먼저 도착할 수 있다 — 기본값 Save 를 건드리면 실제 세이브를 덮는다
+	// 서버 시각·운영 콘텐츠가 세이브 로드보다 먼저 도착할 수 있다 — 기본값 Save 를 건드리면 실제 세이브를 덮는다
 	bool bLoaded = false;
 	float CachedRevenueMultiplier = 1.0f;
 	double LastRefreshSeconds = 0.0;
+	bool bAuthWasReady = false;
 	FTimerHandle ContentTimerHandle;
+
+	// 받은 운영 콘텐츠 version(메모리만 ― 부팅마다 전체를 받는다). 같으면 서버가 본문 없이 unchanged 를 준다
+	bool bHasConfigVersion = false;
+	int64 ConfigVersion = 0;
+	bool bConfigRequestInFlight = false;
+	int32 ConfigFailureCount = 0;
+	FTimerHandle ConfigRetryTimerHandle;
 
 	static constexpr float ContentTickSeconds = 60.0f;
 	static constexpr double RefreshThrottleSeconds = 600.0;

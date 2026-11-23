@@ -19,13 +19,10 @@ void USkinInfoWidget::NativePreConstruct()
 
 void USkinInfoWidget::SetBackgroundColor(FLinearColor InColor)
 {
-	UE_LOG(LogTemp, Warning, TEXT("[SkinInfoWidget] SetBackgroundColor called: R=%.2f G=%.2f B=%.2f"), InColor.R, InColor.G, InColor.B);
-
 	if (BackgroundColor)
 	{
 		BackgroundColor->SetColorAndOpacity(FLinearColor::White);
 		BackgroundColor->SetBrushTintColor(FSlateColor(InColor));
-		UE_LOG(LogTemp, Warning, TEXT("[SkinInfoWidget] BackgroundColor set successfully"));
 	}
 	else
 	{

@@ -26,6 +26,8 @@
 <sub>건물 성장 · 외관/조명 스킨 · 직원 채용 · 프로젝트 시뮬레이션 · 방치 수익 · 도시 인수</sub>
 
 <p>
+  <a href="https://youtu.be/YxQk9j35TEU"><b>Gameplay Video (2:59)</b></a>
+  &nbsp;·&nbsp;
   <a href="https://www.youtube.com/watch?v=lzwi1ru7XzU"><b>Demo Trailer</b></a>
   &nbsp;·&nbsp;
   <a href="docs/ARCHITECTURE.md"><b>Architecture</b></a>
@@ -46,14 +48,17 @@
 
 | 사례 | 확인할 구현 |
 |---|---|
-| 건물 배치에 따른 도로 자동 연결 | [도로 메시 클리핑과 정점 보간](Source/CompanyGrowthRenewal/Private/Entity/Plot/CityPlotStreetSurface.cpp) |
-| 생산 시스템 | [고정 스텝·난수·진행 상태](Source/CompanyGrowthRenewal/Private/Utils/ManufacturingWorkSimulator.cpp), [오프라인 중복 구간 제외](Source/CompanyGrowthRenewal/Private/Manager/ManufacturingDevelopmentManager.cpp) |
-| Subsystem 기반 생명주기 관리 | [월드 종료 시 촬영 작업 정리](Source/CompanyGrowthRenewal/Private/Manager/EmployeeManager.cpp) |
-| GPU 최적화의 차량 보조 구현 | [화면 내 대수·활성 상한·ISM 갱신](Source/CompanyGrowthRenewal/Private/Entity/Ambient/TrafficManager.cpp) |
-| 여러 직원 채용 시 화면 멈춤 | [직원 생성 분산](Source/CompanyGrowthRenewal/Private/Office/OfficeRecruitmentFlowSubsystem.cpp), [사진 버퍼 이동·비동기 저장·요청 검사](Source/CompanyGrowthRenewal/Private/Entity/Officeworker/Officeworker.cpp) |
+| 건물 이동 시 도로 재연결 | [도로 메시 클리핑과 정점 보간](Source/CompanyGrowthRenewal/Private/Entity/Plot/CityPlotStreetSurface.cpp), [배치 판정](Source/CompanyGrowthRenewal/Private/Player/Components/PlacementHandler.cpp) |
+| 생산 시뮬레이션 | [고정 스텝·난수·진행 상태](Source/CompanyGrowthRenewal/Private/Utils/ManufacturingWorkSimulator.cpp), [오프라인 중복 구간 제외](Source/CompanyGrowthRenewal/Private/Manager/ManufacturingDevelopmentManager.cpp) |
+| 카메라 자동 프레이밍과 가림 처리 | [줌 계산](Source/CompanyGrowthRenewal/Private/Player/Components/CameraFramingMath.cpp), [가림 조회](Source/CompanyGrowthRenewal/Private/Player/Components/FocusOcclusionHandler.cpp) |
+| Firebase 서버 연동 | [재화·아이템 요청과 재전송](Source/CompanyGrowthRenewal/Private/Manager/CloudEconomySubsystem.cpp), [인증 재시도 상태](Source/CompanyGrowthRenewal/Public/Data/CloudAuthRetryState.h), [인증](Source/CompanyGrowthRenewal/Private/Manager/FirebaseAuthSubsystem.cpp), [채팅](Source/CompanyGrowthRenewal/Private/Manager/ChatManagerSubsystem.cpp), [랭킹·도시 방문](Source/CompanyGrowthRenewal/Private/Manager/RankingManagerSubsystem.cpp) |
+| 저사양 실기기 프레임 저하 | [화면 내 차량 대수·활성 상한·ISM 갱신](Source/CompanyGrowthRenewal/Private/Entity/Ambient/TrafficManager.cpp) |
+| 여러 직원 동시 채용 시 멈춤 | [직원 생성 분산](Source/CompanyGrowthRenewal/Private/Office/OfficeRecruitmentFlowSubsystem.cpp), [사진 버퍼 이동·비동기 저장·요청 검사](Source/CompanyGrowthRenewal/Private/Entity/Officeworker/Officeworker.cpp) |
+| 맵 전환과 서브시스템 수명 분리 | [월드 종료 시 촬영 작업 정리](Source/CompanyGrowthRenewal/Private/Manager/EmployeeManager.cpp) |
+| 로딩 화면 | [로딩 화면 제어](Source/CompanyGrowthRenewal/Private/Core/CGGameInstance.cpp) |
 | HISM 변환·복구 도구 | [변환·복구](Tools/CityOpt/hism_convert.py), [왕복 비교](Tools/CityOpt/verify_roundtrip.py) |
+| 위젯 등록 자동화 | [기존 행 보존 검사와 저장 차단](Source/CompanyGrowthRenewal/Private/Editor/ModalStyleAuthoring.cpp) |
 | Balance Studio | [미리보기 이후 원본 변경 검사](Tools/Balance/studio/apply.js) |
-| 건물 카메라·가림 / 도시 진입 | [줌 계산](Source/CompanyGrowthRenewal/Private/Player/Components/CameraFramingMath.cpp), [가림 조회](Source/CompanyGrowthRenewal/Private/Player/Components/FocusOcclusionHandler.cpp), [로딩 화면 제어](Source/CompanyGrowthRenewal/Private/Core/CGGameInstance.cpp) |
 
 타일 머티리얼 에셋은 공개 대상에서 제외했습니다.
 
@@ -79,9 +84,9 @@
   <sub>Official learning reference · <a href="https://www.unrealengine.com/blog/cropout-casual-rts-game-sample-project">Epic Games — Cropout Sample Project</a></sub>
 </div>
 
-[Cropout](https://www.unrealengine.com/blog/cropout-casual-rts-game-sample-project)은 Epic Games가 Unreal Engine의 기능과 구조를 직접 보여주기 위해 Blueprint로 제작·공개한 공식 크로스플랫폼 예제입니다. 엔진이 의도한 시스템 구성과 크로스플랫폼 구현 방식을 신뢰도 높게 학습할 수 있는 좋은 표본이라고 판단해 설계 기준으로 선택했습니다. 여기서 가져온 것은 코드나 콘텐츠가 아니라 Common UI, Enhanced Input, Save/Load, Blueprint Interface와 모바일·PC 패키징을 구성하는 **설계 기준과 사용 패턴**입니다.
+[Cropout](https://www.unrealengine.com/blog/cropout-casual-rts-game-sample-project)은 Epic Games가 Unreal Engine의 기능과 구조를 직접 보여주기 위해 Blueprint로 제작·공개한 공식 크로스플랫폼 예제입니다. 엔진이 의도한 시스템 구성과 크로스플랫폼 구현 방식을 신뢰도 높게 학습할 수 있는 좋은 표본이라고 판단해 설계 기준으로 선택했습니다. 초반에는 Cropout의 구조(입력·카메라·배치 흐름, UI·저장 방식)를 참고해, Blueprint로 되어 있던 구현을 C++로 옮겨 적용한 뒤 확장했습니다. Cropout의 콘텐츠와 프로젝트 파일은 이 저장소에 포함하지 않습니다.
 
-반면 **회사키우기에서 새로 쌓은 시스템**은 장기 수명 서비스의 역할 분리, 타입이 보장되는 DataTable SOT, CommonUI 3-Stack 라우터, PC·터치 공용 카메라 도메인, 배치 판정 SSOT, 얼굴 사진 촬영 요청을 큐에서 순서대로 처리하는 구조입니다. 단순 포팅이 아니라 게임 규모와 수명주기에 맞춰 C++로 분해하고 다시 설계했습니다.
+반면 **회사키우기에서 새로 쌓은 시스템**은 장기 수명 서비스의 역할 분리, 타입이 보장되는 DataTable SOT, CommonUI 3-Stack 라우터, PC·터치 공용 카메라 도메인, 배치 판정 SSOT, 얼굴 사진 촬영 요청을 큐에서 순서대로 처리하는 구조입니다. 서브시스템 수명 구조는 게임 규모와 수명주기에 맞춰 새로 설계했습니다.
 
 | Cropout에서 참고한 패턴 | CompanyGrowthRenewal에서 직접 재설계한 구조 | Evidence |
 |---|---|---|
@@ -104,7 +109,7 @@
 | **CommonUI stack routing** | 화면·모달·하단 시트의 생성, 활성화와 입력 모드를 하나의 경로로 관리 | [UIBase](Source/CompanyGrowthRenewal/Public/UI/UIBase.h), [Animated widget](Source/CompanyGrowthRenewal/Private/UI/AnimatedActivatableWidget.cpp) |
 | **Save & offline settlement** | 로드 완료 가드, 저장 스로틀과 서버 시간 기반 경과 계산으로 상태 안전성 확보 | [SaveLoadManager](Source/CompanyGrowthRenewal/Public/Manager/SaveLoadManager.h), [Offline report](Source/CompanyGrowthRenewal/Private/UI/Panel/OfflineReportModalWidget.cpp) |
 | **PC / mobile input split** | 플랫폼별 체감은 별도 경로로 튜닝하고 게임 도메인 동작은 공유 | [Camera movement](docs/01_Systems/Player/CAMERA_MOVEMENT_SYSTEM.md) |
-| **Backend contract boundaries** | PlayFab 인증·서버시간·랭킹과 Firebase HTTP/JSON 클라이언트의 권위·오류 경계 분리 | [Backend architecture](docs/01_Systems/Backend/BACKEND_ARCHITECTURE.md) |
+| **Backend contract boundaries** | Firebase 인증·재화·채팅·랭킹 HTTP/JSON 클라이언트의 서버 판정 범위와 오류 처리 분리 | [Backend architecture](docs/01_Systems/Backend/BACKEND_ARCHITECTURE.md) |
 
 <a id="system-architecture"></a>
 
@@ -148,7 +153,7 @@
 | **CommonUI Stack** | <code>EWidgetType → DT_WidgetClass → TableManager → Stack Push</code> | [UIBase.cpp](Source/CompanyGrowthRenewal/Private/UI/UIBase.cpp)<br>[UIManagerSubsystem.cpp](Source/CompanyGrowthRenewal/Private/Manager/UIManagerSubsystem.cpp) |
 | **Save & Offline** | 로드 가드, 지연 저장, SaveData 집계와 오프라인 결과 전달 | [SaveLoadManager.cpp](Source/CompanyGrowthRenewal/Private/Manager/SaveLoadManager.cpp)<br>[GameSaveData.h](Source/CompanyGrowthRenewal/Public/Data/GameSaveData.h)<br>[Round-trip test](Source/CompanyGrowthRenewal/Private/Tests/OfficeExteriorSaveRoundTripTests.cpp) |
 | **Input & Camera** | PC 가속 이동·모바일 드래그·줌·회전·포커싱 상태 전이 | [PlayerCamera.cpp](Source/CompanyGrowthRenewal/Private/Player/PlayerCamera.cpp)<br>[MovementInputHandler.cpp](Source/CompanyGrowthRenewal/Private/Player/Components/MovementInputHandler.cpp)<br>[InputTypeManager.cpp](Source/CompanyGrowthRenewal/Private/Player/InputTypeManager.cpp) |
-| **PlayFab & Firebase** | 인증·플레이어 데이터·서버시간·랭킹·채팅 계약과 오류 경계 | [PlayFabManagerSubsystem.cpp](Source/CompanyGrowthRenewal/Private/Manager/PlayFabManagerSubsystem.cpp)<br>[RankingManagerSubsystem.cpp](Source/CompanyGrowthRenewal/Private/Manager/RankingManagerSubsystem.cpp)<br>[ChatManagerSubsystem.cpp](Source/CompanyGrowthRenewal/Private/Manager/ChatManagerSubsystem.cpp) |
+| **Firebase Backend** | 인증·재화·아이템·채팅·랭킹·도시 방문 요청과 재전송·오류 처리 | [FirebaseAuthSubsystem.cpp](Source/CompanyGrowthRenewal/Private/Manager/FirebaseAuthSubsystem.cpp)<br>[CloudEconomySubsystem.cpp](Source/CompanyGrowthRenewal/Private/Manager/CloudEconomySubsystem.cpp)<br>[RankingManagerSubsystem.cpp](Source/CompanyGrowthRenewal/Private/Manager/RankingManagerSubsystem.cpp)<br>[ChatManagerSubsystem.cpp](Source/CompanyGrowthRenewal/Private/Manager/ChatManagerSubsystem.cpp) |
 | **Tests & Tools** | 상태 불변식, 밸런스, 렌더링 A/B와 C++·문서 동기화 자동화 | [Atomic commit rules](Source/CompanyGrowthRenewal/Private/Tests/TutorialMissionAtomicCommitRulesTests.cpp)<br>[Balance assertions](Tools/Balance/verify/assertions.js)<br>[Cheat doc guard](Tools/CheatDoc/verify_cheat_docs.py) |
 | **Engineering Playbooks** | 반복 실패를 코드 수정으로 끝내지 않고 재발 방지 규칙으로 전환 | [Capabilities map](docs/07_Reference/CAPABILITIES_MAP.md)<br>[UI playbook](docs/05_UI/UI_CREATION_PLAYBOOK.md)<br>[Backend playbook](docs/01_Systems/Backend/BACKEND_PLAYBOOK.md) |
 
@@ -158,8 +163,8 @@
 
 | 대표 사례 | 조사와 선택 | 확인한 결과 |
 |---|---|---|
-| **저사양 모바일 렌더링 최적화** | Galaxy A9의 드로우 호출 내부 대기를 추적하고 ISM 숨김·픽셀 예산 진단으로 렌더링 부하의 반응을 확인했습니다. 넓은 면적의 공용 타일은 월드 투영을 유지하면서 셰이더를 단순화했고, 차량은 활성 대수와 ISM 갱신량을 줄였습니다. | 타일 에디터 컴파일 통계: 명령 **376→222**, 샘플 **12→6**. 여러 변경을 적용한 빌드의 SurfaceFlinger 평균 표시 간격 **29.0ms**이며, 진단 기준과 동일 조건의 전후 개선율은 아닙니다. |
-| **여러 직원 채용 시 화면 멈춤** | 실제 직원·촬영용 캐릭터 생성, 외형 준비와 직원별 저장이 같은 프레임에 겹쳤습니다. 사진 재사용·공용 촬영·알림과 저장 묶음 처리, Tick당 한 명 준비를 적용했습니다. 사진 버퍼는 작업 스레드로 이동하고 최종 반영 시 객체·요청·직원·외형을 검사합니다. | PIE에서 **5명 준비가 서로 다른 5개 프레임**에 분산되고 모두 착석했습니다. 프레임 멈춤 시간의 전후 비교는 하지 않았습니다. |
+| **저사양 실기기 프레임 저하** | Galaxy A9의 드로우 호출 내부 대기를 추적하고 ISM 숨김·픽셀 예산 진단으로 렌더링 부하의 반응을 확인했습니다. 넓은 면적의 공용 타일은 월드 투영을 유지하면서 셰이더를 단순화했고, 차량은 활성 대수와 ISM 갱신량을 줄였습니다. | GPUScene을 끈 빌드에서 RHI 스레드 **196→34ms**. 타일 에디터 컴파일 통계: 명령 **376→222**, 샘플 **12→6**. 여러 조정을 함께 적용한 최종 빌드에서 표시 간격 중앙값 **133→33.3ms**(초당 7프레임 → 30프레임 수준). |
+| **여러 직원 동시 채용 시 멈춤** | 실제 직원·촬영용 캐릭터 생성, 외형 준비와 직원별 저장이 같은 프레임에 겹쳤습니다. 사진 재사용·공용 촬영·알림과 저장 묶음 처리, Tick당 한 명 준비를 적용했습니다. 사진 버퍼는 작업 스레드로 이동하고 최종 반영 시 객체·요청·직원·외형을 검사합니다. | PIE에서 **5명 준비가 서로 다른 5개 프레임**에 분산되고 모두 착석했습니다. |
 
 [구현·문제 해결 기록](docs/TROUBLESHOOTING.md)
 
@@ -216,11 +221,11 @@
 ### Excluded
 
 - <code>Content</code>, 맵, WBP·DataTable 에셋과 외부/Fab/Marketplace 에셋
-- 실제 <code>Config</code>, PlayFab·Firebase 값과 운영 배포 주소
+- 실제 <code>Config</code>, Firebase 값과 운영 배포 주소
 - Firebase 서버 구현, <code>Plugins</code>, 바이너리와 빌드·캐시 결과
 - 비공개 게임 기획과 Azure Git 히스토리
 
-<code>CompanyGrowthRenewal.uproject</code>는 UE5.4와 의존성을 설명하기 위해 포함했습니다. 실제 실행에는 공개하지 않은 콘텐츠와 <code>AsyncLoadingScreen</code>, <code>NiagaraUIRenderer</code>, <code>PlayFab</code> 등의 외부 플러그인이 필요합니다.
+<code>CompanyGrowthRenewal.uproject</code>는 UE5.4와 의존성을 설명하기 위해 포함했습니다. 실제 실행에는 공개하지 않은 콘텐츠와 <code>AsyncLoadingScreen</code>, <code>NiagaraUIRenderer</code> 등의 외부 플러그인이 필요합니다.
 
 </details>
 

@@ -19,10 +19,10 @@ public:
 	void StopMonitoring();
 
 	UPROPERTY(EditAnywhere, Category = "Ambient|Visibility", meta = (ClampMin = "100.0"))
-	float ActivationRadiusCm = 45000.f;
+	float ActivationRadiusCm = 20000.f;
 
 	UPROPERTY(EditAnywhere, Category = "Ambient|Visibility", meta = (ClampMin = "100.0"))
-	float DeactivationRadiusCm = 50000.f;
+	float DeactivationRadiusCm = 25000.f;
 
 protected:
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;

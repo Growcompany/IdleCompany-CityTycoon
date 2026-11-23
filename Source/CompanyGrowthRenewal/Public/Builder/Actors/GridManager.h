@@ -87,6 +87,7 @@ protected:
 	class UProceduralMeshComponent* ProceduralMesh;
 
 	//  a reference to placementManagerComponent
+	UPROPERTY()
 	UPlacementManagerComponent* _placementManager;
 	
 	// settings for this grid 

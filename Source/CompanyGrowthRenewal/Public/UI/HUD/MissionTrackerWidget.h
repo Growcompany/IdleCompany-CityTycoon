@@ -66,6 +66,10 @@ private:
 	// UE5.4 Python 이 WBP 위젯트리를 못 만드는 한계 우회. WBP 에 동명 위젯이 있으면 그쪽 우선.
 	void BuildFallbackTree();
 
+	// 매니저 델리게이트 5종 구독/해제 — InitTracker·재구성(NativeConstruct)·NativeDestruct 가 공유
+	void BindManagerEvents(UMissionManagerSubsystem& Mgr);
+	void UnbindManagerEvents(UMissionManagerSubsystem& Mgr);
+
 	void HandleMissionActivated(const FMissionTable& Mission);
 	void HandleMissionCompleted(FName CompletedID, const FMissionTable& Mission);
 	void HandleGuidePhaseChanged();

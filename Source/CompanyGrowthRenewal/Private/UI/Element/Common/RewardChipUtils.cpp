@@ -14,6 +14,7 @@
 #include "Global/GlobalUtilFunctions.h"
 #include "Manager/TableManagerSubsystem.h"
 #include "Table/ResourceInfo.h"
+#include "Table/ShopItemTable.h"
 
 namespace
 {
@@ -93,6 +94,40 @@ namespace CGRewardChip
 		return Entries.Num() > 0 ? ResolveIcon(GameInstance, Entries[0]) : nullptr;
 	}
 
+	FText ResolveDisplayName(UGameInstance* GameInstance, const FDisplayEntry& Entry)
+	{
+		UTableManagerSubsystem* TableMgr = GameInstance ? GameInstance->GetSubsystem<UTableManagerSubsystem>() : nullptr;
+		FText DisplayName;
+		bool bFound = false;
+		if (TableMgr)
+		{
+			if (Entry.ResourceType != EResourceType::None)
+			{
+				const FResourceInfo Info = TableMgr->GetResourceInfo(Entry.ResourceType, bFound);
+				if (bFound) DisplayName = Info.DisplayName;
+			}
+			else if (Entry.ItemType == EItemType::AccelerationTicket)
+			{
+				// 가속권은 상점 행이 없다 — 아이콘(GetItemIcon)과 같은 표(DT_AccelerationTicket)에서 이름을 읽는다
+				FAccelerationTicketTable Ticket;
+				bFound = TableMgr->GetAccelerationTicket(Ticket);
+				if (bFound) DisplayName = Ticket.DisplayName;
+			}
+			else if (Entry.ItemType != EItemType::None)
+			{
+				FShopItemTable Item;
+				bFound = TableMgr->GetShopItemByItemType(Entry.ItemType, Item);
+				if (bFound) DisplayName = Item.DisplayName;
+			}
+		}
+		if (!bFound || DisplayName.IsEmpty())
+		{
+			UE_LOG(LogTemp, Warning, TEXT("[RewardChip] Missing reward display name: item=%d resource=%d"),
+				static_cast<int32>(Entry.ItemType), static_cast<int32>(Entry.ResourceType));
+		}
+		return DisplayName;
+	}
+
 	FText FormatQuantity(const FDisplayEntry& Entry)
 	{
 		return Entry.ItemType != EItemType::None
@@ -126,13 +161,21 @@ namespace CGRewardChip
 			}
 		}
 
-		InRewardBox.ClearChildren();
-
 		const TArray<FDisplayEntry> Entries = BuildDisplayEntries(Rewards);
 		if (Entries.Num() == 0)
 		{
+			// 비우지 않고 접기만 한다 ― 지우면 측정할 샘플이 사라져, 풀에서 재사용된 행의 다음 그리기가 기본 크기·폰트로 떨어진다
+			for (int32 i = 0; i < InRewardBox.GetChildrenCount(); ++i)
+			{
+				if (UWidget* Child = InRewardBox.GetChildAt(i))
+				{
+					Child->SetVisibility(ESlateVisibility::Collapsed);
+				}
+			}
 			return false;
 		}
+
+		InRewardBox.ClearChildren();
 
 		bool bAny = false;
 

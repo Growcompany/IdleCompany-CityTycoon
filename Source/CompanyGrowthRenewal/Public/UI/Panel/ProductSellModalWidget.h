@@ -275,12 +275,6 @@ private:
 	UFUNCTION()
 	void HandleIndustryTabChanged(UCommonButtonBase* SelectedButton, int32 ButtonIndex);
 
-	UFUNCTION()
-	void HandleSortChanged(UCommonButtonBase* SelectedButton, int32 ButtonIndex);
-
-	UFUNCTION()
-	void HandleCountrySortChanged(UCommonButtonBase* SelectedButton, int32 ButtonIndex);
-
 	// 같은 모드 재클릭 → 방향 토글, 다른 모드 클릭 → mode 변경 + default 내림차순.
 	// OnClicked 단일 경로로 처리 (OnSelectedButtonBaseChanged 와 순서 의존성 회피).
 	void HandleSortDefaultClicked();

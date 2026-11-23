@@ -41,6 +41,8 @@ public:
 	void SetMaxModeEnabled(bool bEnabled);
 	// Max 는 호출부가 자체 한도로 제한할 수 있도록 MAX_int32 를 반환
 	int32 GetRequestedCount() const;
+	// 튜토리얼 앵커 — 그 모드의 체크(최대가 꺼져 있으면 Max 는 nullptr)
+	UWidget* GetModeCheckWidget(EEnhanceBulkMode Mode) const;
 
 	// 유저 선택 또는 최대 모드 해제로 값이 바뀌었을 때 발신
 	FOnBulkModeChanged OnModeChanged;

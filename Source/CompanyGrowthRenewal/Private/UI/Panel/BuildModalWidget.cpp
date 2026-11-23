@@ -161,6 +161,7 @@ void UBuildModalWidget::NativeDestruct()
 	if (IndustryButtonGroup)
 	{
 		IndustryButtonGroup->OnSelectedButtonBaseChanged.RemoveAll(this);
+		IndustryButtonGroup->SetSelectionRequired(false);
 		IndustryButtonGroup->RemoveAll();
 	}
 
@@ -519,7 +520,7 @@ void UBuildModalWidget::RefreshBuildingCards()
 		}
 	}
 
-	// 1차 키 = 해금 여부(해금 먼저) → 2차 footprint 칸수(W*D) 오름차순 → 3차 건물 번호 숫자 오름차순(B1<B2<B10)
+	// 1차 키 = 해금 여부(해금 먼저) → 2차 footprint 칸수(W*D) → 3차 해금 레벨(= 값이 싼 순) → 4차 건물 번호
 	BuildableInfos.Sort([this, PlayerHQLevel](const FBuildableCardTable& A, const FBuildableCardTable& B)
 	{
 		bool bOkA = false;
@@ -537,6 +538,8 @@ void UBuildModalWidget::RefreshBuildingCards()
 		const int32 CellsA = bOkA ? (BDataA.FootprintWidthCells * BDataA.FootprintDepthCells) : 1;
 		const int32 CellsB = bOkB ? (BDataB.FootprintWidthCells * BDataB.FootprintDepthCells) : 1;
 		if (CellsA != CellsB) return CellsA < CellsB;
+		// 건물값은 해금 레벨 순으로 오른다 ― 번호순이면 같은 크기 안에서 값이 오르락내리락해 보인다
+		if (ReqLvA != ReqLvB) return ReqLvA < ReqLvB;
 
 		// 2차 키: RowName(예: B1, B2, B10)에서 숫자 추출하여 숫자 오름차순
 		FString NameA = A.RowName.ToString().Replace(TEXT("B"), TEXT("")).Replace(TEXT("R"), TEXT("")).Replace(TEXT("F"), TEXT(""));

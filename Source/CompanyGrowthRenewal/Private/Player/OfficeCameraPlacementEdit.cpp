@@ -77,7 +77,9 @@ void AOfficeCameraPawn::CancelOfficeEditSelection()
 	if (!bOfficePlacementEditing) return;
 	if (PlacementHandler) PlacementHandler->FinishExistingOfficeMove(false);
 	if (IsInWallEditMode()) ExitWallEditMode();
-	if (AOfficePlayerController* OfficeController = Cast<AOfficePlayerController>(GetController())) OfficeController->GoToNormalMode();
+	// 선택이 건 배치 모드만 되돌린다. 편집 중 열린 패널의 UI 모드 등 다른 모드를 Normal 로 덮으면 패널 입력 쌍이 깨진다.
+	AOfficePlayerController* OfficeController = Cast<AOfficePlayerController>(GetController());
+	if (OfficeController && OfficeController->GetCurrentInputMode() == EInputMode::BuildPlace) OfficeController->GoToNormalMode();
 	if (MovementInputHandler) MovementInputHandler->InitDragMoveIMC();
 	OnOfficePlacementEditChanged.Broadcast();
 }

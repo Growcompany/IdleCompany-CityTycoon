@@ -182,38 +182,37 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 
 bool FCGRGachaRevealModelSlotsTest::RunTest(const FString& Parameters)
 {
-	struct FSlotCase { float CanvasW; int32 Count; bool bSettled; float FirstX, FirstY, FirstW, FirstH, LastX, LastY; };
-	// 다회 기대값은 기존 그리드 시안에서, 1회는 승인된 작은 카드 배치에서 가져온다.
-	const FSlotCase Cases[] = {
-		{2304.f, 1, false, 1052.f, 460.f, 200.f, 200.f, 1052.f, 460.f},
-		{2304.f, 1, true, 812.f, 460.f, 200.f, 200.f, 812.f, 460.f},
-		{2304.f, 10, false, 375.f, 403.f, 290.f, 348.f, 1639.f, 777.f},
-		{2304.f, 10, true, 635.f, 403.f, 290.f, 348.f, 1899.f, 777.f},
-		{2304.f, 30, false, 200.f, 292.f, 224.f, 224.f, 1640.f, 1012.f},
-		{2304.f, 30, true, 580.f, 362.f, 189.f, 189.f, 1810.f, 977.f},
-		{2560.f, 10, true, 763.f, 403.f, 290.f, 348.f, 2027.f, 777.f},
-		{2560.f, 30, false, 328.f, 292.f, 224.f, 224.f, 1768.f, 1012.f},
-		{2560.f, 30, true, 580.f, 298.f, 221.f, 221.f, 2002.f, 1009.f},
-		{3120.f, 30, true, 848.f, 292.f, 224.f, 224.f, 2288.f, 1012.f},
-		// 공식 경계: 폭 floor(188.5), 높이 round(345.6)
-		{2300.f, 30, true, 582.f, 364.f, 188.f, 188.f, 1806.f, 976.f},
-		{2264.f, 10, true, 620.f, 405.f, 288.f, 346.f, 1876.f, 777.f},
-	};
-	constexpr float Tolerance = 0.01f;
-	for (const FSlotCase& Case : Cases)
+	for (float CanvasW : {2264.f, 2304.f, 2559.f, 2560.f, 3120.f})
 	{
-		const FString Label = FString::Printf(TEXT("W%.0f n%d %s"), Case.CanvasW, Case.Count, Case.bSettled ? TEXT("정리") : TEXT("공개"));
-		const TArray<FGachaRevealRect> Rects = GachaRevealModel::ComputeSlots(Case.Count, Case.CanvasW, Case.bSettled);
-		if (!TestEqual(*(Label + TEXT(" 칸 수")), Rects.Num(), Case.Count)) { continue; }
-		const FGachaRevealRect& First = Rects[0];
-		const FGachaRevealRect& Last = Rects.Last();
-		TestEqual(*(Label + TEXT(" 첫 x")), First.X, Case.FirstX, Tolerance);
-		TestEqual(*(Label + TEXT(" 첫 y")), First.Y, Case.FirstY, Tolerance);
-		TestEqual(*(Label + TEXT(" 첫 w")), First.W, Case.FirstW, Tolerance);
-		TestEqual(*(Label + TEXT(" 첫 h")), First.H, Case.FirstH, Tolerance);
-		TestEqual(*(Label + TEXT(" 끝 x")), Last.X, Case.LastX, Tolerance);
-		TestEqual(*(Label + TEXT(" 끝 y")), Last.Y, Case.LastY, Tolerance);
+		for (int32 Count : {1, 10, 30})
+		{
+			const TArray<FGachaRevealRect> Dealt = GachaRevealModel::ComputeSlots(Count, CanvasW, false);
+			const TArray<FGachaRevealRect> Settled = GachaRevealModel::ComputeSlots(Count, CanvasW, true);
+			if (!TestEqual(TEXT("공개 카드 수"), Dealt.Num(), Count)
+				|| !TestEqual(TEXT("결과 카드 수"), Settled.Num(), Count)) { continue; }
+			for (int32 Index = 0; Index < Count; ++Index)
+			{
+				const FGachaRevealRect& Rect = Settled[Index];
+				TestTrue(TEXT("정리하며 카드 크기가 줄지 않음"), FMath::IsNearlyEqual(Dealt[Index].W, Rect.W));
+				TestTrue(TEXT("카드가 화면 여백과 결과 영역 안에 위치"), Rect.X >= 100.f && Rect.X + Rect.W <= CanvasW - 100.f
+					&& Rect.Y >= 270.f && Rect.Y + Rect.H <= 1258.f && Rect.W > 0.f && Rect.W == Rect.H);
+				for (int32 Other = Index + 1; Other < Count; ++Other)
+				{
+					const FGachaRevealRect& Next = Settled[Other];
+					TestTrue(TEXT("결과 카드끼리 겹치지 않음"), Rect.X + Rect.W <= Next.X || Next.X + Next.W <= Rect.X
+						|| Rect.Y + Rect.H <= Next.Y || Next.Y + Next.H <= Rect.Y);
+				}
+			}
+			if (Count == 1)
+			{
+				TestEqual(TEXT("단건 카드 360"), Settled[0].W, 360.f);
+				TestEqual(TEXT("단건 중심 높이"), Settled[0].Y + Settled[0].H * 0.5f, 560.f);
+				TestEqual(TEXT("단건 정보판 앞 여백"), Settled[0].X + Settled[0].W, CanvasW * 0.5f - 140.f);
+			}
+		}
 	}
+	TestTrue(TEXT("넓은 화면은 10회 기존 상한보다 크게 표시"), GachaRevealModel::ComputeSlots(10, 3120.f, true)[0].W > 290.f);
+	TestTrue(TEXT("넓은 화면은 30회 기존 상한보다 크게 표시"), GachaRevealModel::ComputeSlots(30, 3120.f, true)[0].W > 224.f);
 	TestEqual(TEXT("0장 = 빈 배열"), GachaRevealModel::ComputeSlots(0, 2560.f, false).Num(), 0);
 	return true;
 }
@@ -225,59 +224,27 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 
 bool FCGRGachaRevealModelSlotsPartialTest::RunTest(const FString& Parameters)
 {
-	// 일부만 지급: 2..10 = 10회 배치, 11..30 = 30회 배치. 기대값 = 시안 slots() 에 그 등급을 넣은 값
-	constexpr float Tolerance = 0.01f;
-	struct FSlotXY { float X, Y; };
-
-	// 7장: 첫 줄 5장(10장일 때와 같은 자리), 둘째 줄 2장 가운데 ― rw = 2*290+26 = 606 → x = 100 + (2360-606)/2 = 977
-	const TArray<FGachaRevealRect> Seven = GachaRevealModel::ComputeSlots(7, 2560.f, false);
-	const FSlotXY SevenXY[] = {{503.f, 403.f}, {819.f, 403.f}, {1135.f, 403.f}, {1451.f, 403.f}, {1767.f, 403.f}, {977.f, 777.f}, {1293.f, 777.f}};
-	if (TestEqual(TEXT("7장 칸 수"), Seven.Num(), 7))
+	for (float CanvasW : {2304.f, 2560.f, 3120.f})
 	{
-		for (int32 i = 0; i < Seven.Num(); ++i)
+		for (int32 Count = 2; Count < 30; ++Count)
 		{
-			TestEqual(*FString::Printf(TEXT("7장 [%d] x"), i), Seven[i].X, SevenXY[i].X, Tolerance);
-			TestEqual(*FString::Printf(TEXT("7장 [%d] y"), i), Seven[i].Y, SevenXY[i].Y, Tolerance);
-			TestEqual(*FString::Printf(TEXT("7장 [%d] w"), i), Seven[i].W, 290.f, Tolerance);
-			TestEqual(*FString::Printf(TEXT("7장 [%d] h"), i), Seven[i].H, 348.f, Tolerance);
+			for (bool bSettled : {false, true})
+			{
+				const TArray<FGachaRevealRect> Rects = GachaRevealModel::ComputeSlots(Count, CanvasW, bSettled);
+				if (!TestEqual(TEXT("부분 지급 카드 수"), Rects.Num(), Count)) { continue; }
+				const int32 Columns = Count <= 10 ? 5 : 8;
+				const int32 LastRowStart = ((Count - 1) / Columns) * Columns;
+				const int32 FirstRowEnd = FMath::Min(Columns, Count) - 1;
+				const float FirstCenter = (Rects[0].X + Rects[FirstRowEnd].X + Rects[FirstRowEnd].W) * 0.5f;
+				const float LastCenter = (Rects[LastRowStart].X + Rects.Last().X + Rects.Last().W) * 0.5f;
+				TestEqual(TEXT("마지막 부분 행도 같은 중심에 정렬"), LastCenter, FirstCenter, 0.01f);
+				for (const FGachaRevealRect& Rect : Rects)
+				{
+					TestTrue(TEXT("부분 지급 카드도 결과 영역 안에 위치"), Rect.X >= 100.f && Rect.X + Rect.W <= CanvasW - 100.f
+						&& Rect.Y >= 270.f && Rect.Y + Rect.H <= 1258.f);
+				}
+			}
 		}
-	}
-
-	// 20장: 30회 배치 8열 3줄, 마지막 줄 4장 가운데 ― rw = 4*224+3*16 = 944 → x = 100 + (2360-944)/2 = 808
-	const TArray<FGachaRevealRect> Twenty = GachaRevealModel::ComputeSlots(20, 2560.f, false);
-	if (TestEqual(TEXT("20장 칸 수"), Twenty.Num(), 20))
-	{
-		TestEqual(TEXT("20장 w"), Twenty[0].W, 224.f, Tolerance);
-		TestEqual(TEXT("20장 h"), Twenty[0].H, 224.f, Tolerance);
-		TestEqual(TEXT("20장 첫 줄 x"), Twenty[0].X, 328.f, Tolerance);
-		TestEqual(TEXT("20장 1줄 y"), Twenty[0].Y, 412.f, Tolerance);
-		TestEqual(TEXT("20장 2줄 y"), Twenty[8].Y, 652.f, Tolerance);
-		TestEqual(TEXT("20장 3줄 y"), Twenty[16].Y, 892.f, Tolerance);
-		const float LastRowX[] = {808.f, 1048.f, 1288.f, 1528.f};
-		for (int32 i = 0; i < 4; ++i)
-		{
-			TestEqual(*FString::Printf(TEXT("20장 마지막 줄 [%d] x"), i), Twenty[16 + i].X, LastRowX[i], Tolerance);
-			TestEqual(*FString::Printf(TEXT("20장 마지막 줄 [%d] y"), i), Twenty[16 + i].Y, 892.f, Tolerance);
-		}
-	}
-
-	// 정리 상태: 「이번 최고」 열 폭도 배치 등급을 따른다(2..10 = 470, 11..30 = 430)
-	struct FSettledCase { int32 Count; float FirstX, FirstY, FirstW, FirstH, LastX, LastY; };
-	const FSettledCase SettledCases[] = {
-		{7, 763.f, 403.f, 290.f, 348.f, 1553.f, 777.f},
-		{20, 580.f, 416.5f, 221.f, 221.f, 1765.f, 890.5f},
-	};
-	for (const FSettledCase& Case : SettledCases)
-	{
-		const FString Label = FString::Printf(TEXT("%d장 정리"), Case.Count);
-		const TArray<FGachaRevealRect> Rects = GachaRevealModel::ComputeSlots(Case.Count, 2560.f, true);
-		if (!TestEqual(*(Label + TEXT(" 칸 수")), Rects.Num(), Case.Count)) { continue; }
-		TestEqual(*(Label + TEXT(" 첫 x")), Rects[0].X, Case.FirstX, Tolerance);
-		TestEqual(*(Label + TEXT(" 첫 y")), Rects[0].Y, Case.FirstY, Tolerance);
-		TestEqual(*(Label + TEXT(" 첫 w")), Rects[0].W, Case.FirstW, Tolerance);
-		TestEqual(*(Label + TEXT(" 첫 h")), Rects[0].H, Case.FirstH, Tolerance);
-		TestEqual(*(Label + TEXT(" 끝 x")), Rects.Last().X, Case.LastX, Tolerance);
-		TestEqual(*(Label + TEXT(" 끝 y")), Rects.Last().Y, Case.LastY, Tolerance);
 	}
 	return true;
 }

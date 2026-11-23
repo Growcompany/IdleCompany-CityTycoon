@@ -22,7 +22,6 @@ class COMPANYGROWTHRENEWAL_API UEmployeeLevelUpCardWidget : public UCommonUserWi
 public:
 	void Configure(int32 InEmployeeID);
 	UWidget* GetLevelUpButtonWidget() const;
-	UTexture2D* GetDisciplineIconTexture(int32 DisciplineIndex) const;
 	/** The owning window drives this with its shared CTA sweep clock. */
 	UImage* GetLevelUpShineImage() const { return LevelUpShine; }
 	bool IsLevelUpReady() const { return bLevelUpReady; }
@@ -47,6 +46,18 @@ protected:
 	UPROPERTY(meta = (BindWidget)) TObjectPtr<UImage> PrimaryDisciplineIcon;
 	UPROPERTY(meta = (BindWidget)) TObjectPtr<UButtonWidget> LevelUpButton;
 	UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UImage> LevelUpShine;
+	// 보유 경험치 옆 「/ 4,800」 — bBarOnlyWhenShort 변형에서 모자랄 때만 보인다
+	UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UTextBlock> ExperienceNeedText;
+	// 버튼 안 비용 줄의 어두운 받침 — 비용이 없으면(최대 레벨) 같이 접는다
+	UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UWidget> LevelUpCostPlate;
+
+	// 사무실 띠 변형 — 경험치가 비용 이상이면 막대를 접고, 모자랄 때만 막대와 「/ 비용」을 보인다. 버튼 안 비용 글자도 상태색을 탄다
+	UPROPERTY(EditDefaultsOnly, Category = "Level Up Strip") bool bBarOnlyWhenShort = false;
+	UPROPERTY(EditDefaultsOnly, Category = "Level Up Strip") FLinearColor ReadyCostTextColor = FLinearColor::White;
+	UPROPERTY(EditDefaultsOnly, Category = "Level Up Strip") FLinearColor ShortCostTextColor = FLinearColor::FromSRGBColor(FColor(0xFF, 0xD6, 0xD3));
+	// 비용 받침(Border) 면 — 초록 버튼 위 진한 초록, 회색 버튼 위 진한 남색
+	UPROPERTY(EditDefaultsOnly, Category = "Level Up Strip") FLinearColor ReadyCostPlateColor = FLinearColor::FromSRGBColor(FColor(20, 70, 10, 82));
+	UPROPERTY(EditDefaultsOnly, Category = "Level Up Strip") FLinearColor ShortCostPlateColor = FLinearColor::FromSRGBColor(FColor(30, 40, 60, 77));
 
 	// Runtime state colors; static fonts and layout stay in the WBP.
 	UPROPERTY(EditDefaultsOnly, Category = "State Colors") FLinearColor ShortBalanceColor = FLinearColor(0.552f, 0.033f, 0.028f);
@@ -58,19 +69,18 @@ protected:
 
 	// Shown while the button is blocked; a disabled button would grey out its reason label.
 	UPROPERTY(EditDefaultsOnly, Category = "Level Up Button") TSubclassOf<UCommonButtonStyle> BlockedButtonStyle;
+	// 최대 레벨 버튼(금색). 비우면 지금처럼 Blocked 스타일 + 꺼진 버튼
+	UPROPERTY(EditDefaultsOnly, Category = "Level Up Button") TSubclassOf<UCommonButtonStyle> MaxButtonStyle;
+	UPROPERTY(EditDefaultsOnly, Category = "Level Up Button") FLinearColor MaxLabelColor = FLinearColor::White;
 
-	UPROPERTY(EditDefaultsOnly, Category = "Discipline Icons") TSoftObjectPtr<UTexture2D> DisciplineIcon0;
-	UPROPERTY(EditDefaultsOnly, Category = "Discipline Icons") TSoftObjectPtr<UTexture2D> DisciplineIcon1;
-	UPROPERTY(EditDefaultsOnly, Category = "Discipline Icons") TSoftObjectPtr<UTexture2D> DisciplineIcon2;
-	UPROPERTY(EditDefaultsOnly, Category = "Discipline Icons") TSoftObjectPtr<UTexture2D> DisciplineIcon3;
-	UPROPERTY(EditDefaultsOnly, Category = "Discipline Icons") TSoftObjectPtr<UTexture2D> DisciplineIcon4;
-	UPROPERTY(EditDefaultsOnly, Category = "Discipline Icons") TSoftObjectPtr<UTexture2D> DisciplineIcon5;
 
 private:
 	UPROPERTY() TObjectPtr<UEmployeeManager> EmployeeManager;
 	int32 CurrentEmployeeID = INDEX_NONE;
 	bool bLevelUpReady = false;
 	UPROPERTY(Transient) TSubclassOf<UCommonButtonStyle> ReadyButtonStyle;
+	// WBP 가 버튼 안 비용 줄 자리로 비워 둔 라벨 여백 — 비용이 없을 때만 0 으로 돌린다
+	TOptional<FMargin> AuthoredLevelUpTextPadding;
 
 	void RefreshFromData();
 	void HandleLevelUpClicked();

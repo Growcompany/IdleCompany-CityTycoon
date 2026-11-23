@@ -174,27 +174,6 @@ void ADoubleWorkstationActor::InitializeWorkstation()
 {
 	Super::InitializeWorkstation();
 
-	// 좌석별 SlotStates 초기화
-	SlotStates_0.Empty();
-	SlotStates_1.Empty();
-
-	// 각 슬롯 타입에 대해 초기 상태 설정
-	for (int32 SlotIdx = 0; SlotIdx < static_cast<int32>(EWorkstationSlot::Max); ++SlotIdx)
-	{
-		EWorkstationSlot Slot = static_cast<EWorkstationSlot>(SlotIdx);
-		if (Slot == EWorkstationSlot::Chair || Slot == EWorkstationSlot::Max)
-		{
-			continue;
-		}
-
-		FSlotSkinState DefaultState;
-		DefaultState.bIsActive = false;
-		DefaultState.CurrentSkinID = NAME_None;
-
-		SlotStates_0.Add(Slot, DefaultState);
-		SlotStates_1.Add(Slot, DefaultState);
-	}
-
 	// 초기 레벨 적용
 	ApplySetupLevel();
 
@@ -217,16 +196,6 @@ void ADoubleWorkstationActor::RestoreFromSaveData(const FWorkstationSaveData& Sa
 	}
 
 	// 레벨 적용은 Super 가 가상 디스패치로 이미 수행 — 재호출은 메시 초기화/nav 재등록만 중복시킨다
-
-	// 의자 스킨 복원
-	if (!ChairState_0.CurrentSkinID.IsNone())
-	{
-		SetChairSkin(0, ChairState_0.CurrentSkinID);
-	}
-	if (!ChairState_1.CurrentSkinID.IsNone())
-	{
-		SetChairSkin(1, ChairState_1.CurrentSkinID);
-	}
 
 	UE_LOG(LogTemp, Log, TEXT("[DoubleWorkstationActor] Restored: %s (Level: %d)"),
 		*WorkstationTypeID.ToString(), static_cast<int32>(CurrentSetupLevel));
@@ -285,7 +254,6 @@ void ADoubleWorkstationActor::ApplySetupLevelForSeat(int32 SeatIndex)
 	}
 
 	const FComputerSetupLevelData* LevelData = FindSetupLevelData(CurrentSetupLevel);
-	TMap<EWorkstationSlot, FSlotSkinState>& SeatSlotStates = GetSlotStatesForSeat(SeatIndex);
 
 	// 좌석별 메시 컴포넌트 참조
 	UStaticMeshComponent* LaptopMeshCenter = (SeatIndex == 0) ? LaptopMesh_0_Center : LaptopMesh_1_Center;
@@ -316,10 +284,6 @@ void ADoubleWorkstationActor::ApplySetupLevelForSeat(int32 SeatIndex)
 	FString ValidationError;
 	if (!LevelData || !ValidateAndLoadSetupMeshes(*LevelData, ValidationError))
 	{
-		for (TPair<EWorkstationSlot, FSlotSkinState>& Pair : SeatSlotStates)
-		{
-			Pair.Value.bIsActive = false;
-		}
 		UE_LOG(LogTemp, Error, TEXT("[DoubleWorkstationActor] Seat %d cannot apply Level%d: %s"),
 			SeatIndex, static_cast<int32>(CurrentSetupLevel) + 1,
 			LevelData ? *ValidationError : TEXT("row missing"));
@@ -333,10 +297,6 @@ void ADoubleWorkstationActor::ApplySetupLevelForSeat(int32 SeatIndex)
 	{
 		ActiveLaptopComponent->SetStaticMesh(LevelData->LaptopMesh.Get());
 		ActiveLaptopComponent->SetVisibility(true);
-	}
-	if (FSlotSkinState* State = SeatSlotStates.Find(EWorkstationSlot::Laptop))
-	{
-		State->bIsActive = ActiveLaptopComponent != nullptr;
 	}
 
 	auto ApplyOptionalMesh = [](UStaticMeshComponent* MeshComponent, UStaticMesh* Mesh, bool bActive)
@@ -364,177 +324,11 @@ void ADoubleWorkstationActor::ApplySetupLevelForSeat(int32 SeatIndex)
 	ApplyOptionalMesh(KeyboardMeshComp, LevelData->KeyboardMesh.Get(), LevelData->bKeyboardActive);
 	ApplyOptionalMesh(MouseMeshComp, LevelData->MouseMesh.Get(), LevelData->bMouseActive);
 	ApplyOptionalMesh(ComputerMeshComp, LevelData->ComputerMesh.Get(), LevelData->bComputerActive);
-
-	if (FSlotSkinState* State = SeatSlotStates.Find(EWorkstationSlot::Monitor)) State->bIsActive = bPrimaryMonitorActive;
-	if (FSlotSkinState* State = SeatSlotStates.Find(EWorkstationSlot::Keyboard)) State->bIsActive = LevelData->bKeyboardActive;
-	if (FSlotSkinState* State = SeatSlotStates.Find(EWorkstationSlot::Mouse)) State->bIsActive = LevelData->bMouseActive;
-	if (FSlotSkinState* State = SeatSlotStates.Find(EWorkstationSlot::Computer)) State->bIsActive = LevelData->bComputerActive;
 }
 
 // ========== 슬롯 상태 헬퍼 ==========
 
-TMap<EWorkstationSlot, FSlotSkinState>& ADoubleWorkstationActor::GetSlotStatesForSeat(int32 SeatIndex)
-{
-	return (SeatIndex == 0) ? SlotStates_0 : SlotStates_1;
-}
-
-const TMap<EWorkstationSlot, FSlotSkinState>& ADoubleWorkstationActor::GetSlotStatesForSeat(int32 SeatIndex) const
-{
-	return (SeatIndex == 0) ? SlotStates_0 : SlotStates_1;
-}
-
 // ========== 스킨 설정 ==========
-
-bool ADoubleWorkstationActor::SetSlotSkin(EWorkstationSlot Slot, FName SkinID)
-{
-	// 의자는 별도 함수 사용
-	if (Slot == EWorkstationSlot::Chair)
-	{
-		UE_LOG(LogTemp, Warning, TEXT("[DoubleWorkstationActor] Use SetChairSkin for chairs"));
-		return false;
-	}
-
-	// 양쪽 좌석 모두에 적용
-	bool bSuccess = true;
-	bSuccess &= SetSlotSkinForSeat(0, Slot, SkinID);
-	bSuccess &= SetSlotSkinForSeat(1, Slot, SkinID);
-
-	return bSuccess;
-}
-
-bool ADoubleWorkstationActor::SetSlotSkinForSeat(int32 SeatIndex, EWorkstationSlot Slot, FName SkinID)
-{
-	if (SeatIndex < 0 || SeatIndex > 1)
-	{
-		UE_LOG(LogTemp, Warning, TEXT("[DoubleWorkstationActor] Invalid seat index: %d"), SeatIndex);
-		return false;
-	}
-
-	if (Slot == EWorkstationSlot::Chair)
-	{
-		UE_LOG(LogTemp, Warning, TEXT("[DoubleWorkstationActor] Use SetChairSkin for chairs"));
-		return false;
-	}
-
-	if (!IsSlotActiveForSeat(SeatIndex, Slot))
-	{
-		UE_LOG(LogTemp, Warning, TEXT("[DoubleWorkstationActor] Slot %d is not active for seat %d"),
-			static_cast<int32>(Slot), SeatIndex);
-		return false;
-	}
-
-	FWorkstationItemSkinData* SkinData = FindSkinData(SkinID, Slot);
-	if (!SkinData)
-	{
-		UE_LOG(LogTemp, Error, TEXT("[DoubleWorkstationActor] Skin not found: %s"), *SkinID.ToString());
-		return false;
-	}
-
-	// 모니터의 경우 타입 확인
-	if (Slot == EWorkstationSlot::Monitor)
-	{
-		if (SkinData->MonitorType != CurrentMonitor1Type)
-		{
-			UE_LOG(LogTemp, Warning, TEXT("[DoubleWorkstationActor] Monitor type mismatch. Required: %d, Skin: %d"),
-				static_cast<int32>(CurrentMonitor1Type), static_cast<int32>(SkinData->MonitorType));
-			return false;
-		}
-	}
-
-	// 메시 적용
-	if (UStaticMesh* Mesh = SkinData->Mesh.LoadSynchronous())
-	{
-		if (Slot == EWorkstationSlot::Monitor)
-		{
-			// 모니터의 경우 4개 메시 모두에 적용
-			if (SeatIndex == 0)
-			{
-				if (MonitorMesh_0_Single) MonitorMesh_0_Single->SetStaticMesh(Mesh);
-				if (MonitorMesh_0_DualLeft) MonitorMesh_0_DualLeft->SetStaticMesh(Mesh);
-				if (MonitorMesh_0_DualRight) MonitorMesh_0_DualRight->SetStaticMesh(Mesh);
-				if (MonitorMesh_0_Vertical) MonitorMesh_0_Vertical->SetStaticMesh(Mesh);
-			}
-			else
-			{
-				if (MonitorMesh_1_Single) MonitorMesh_1_Single->SetStaticMesh(Mesh);
-				if (MonitorMesh_1_DualLeft) MonitorMesh_1_DualLeft->SetStaticMesh(Mesh);
-				if (MonitorMesh_1_DualRight) MonitorMesh_1_DualRight->SetStaticMesh(Mesh);
-				if (MonitorMesh_1_Vertical) MonitorMesh_1_Vertical->SetStaticMesh(Mesh);
-			}
-		}
-		else if (Slot == EWorkstationSlot::Laptop)
-		{
-			// 노트북의 경우 2개 메시 모두에 적용
-			if (SeatIndex == 0)
-			{
-				if (LaptopMesh_0_Center) LaptopMesh_0_Center->SetStaticMesh(Mesh);
-				if (LaptopMesh_0_Side) LaptopMesh_0_Side->SetStaticMesh(Mesh);
-			}
-			else
-			{
-				if (LaptopMesh_1_Center) LaptopMesh_1_Center->SetStaticMesh(Mesh);
-				if (LaptopMesh_1_Side) LaptopMesh_1_Side->SetStaticMesh(Mesh);
-			}
-		}
-		else
-		{
-			SetSlotMeshForSeat(SeatIndex, Slot, Mesh);
-		}
-	}
-
-	// 상태 업데이트
-	TMap<EWorkstationSlot, FSlotSkinState>& SeatSlotStates = GetSlotStatesForSeat(SeatIndex);
-	if (FSlotSkinState* State = SeatSlotStates.Find(Slot))
-	{
-		State->CurrentSkinID = SkinID;
-	}
-
-	UE_LOG(LogTemp, Log, TEXT("[DoubleWorkstationActor] Seat %d Slot %d skin set to: %s"),
-		SeatIndex, static_cast<int32>(Slot), *SkinID.ToString());
-
-	return true;
-}
-
-bool ADoubleWorkstationActor::IsSlotActive(EWorkstationSlot Slot) const
-{
-	// 어느 좌석이든 활성화되어 있으면 true
-	return IsSlotActiveForSeat(0, Slot) || IsSlotActiveForSeat(1, Slot);
-}
-
-bool ADoubleWorkstationActor::IsSlotActiveForSeat(int32 SeatIndex, EWorkstationSlot Slot) const
-{
-	if (SeatIndex < 0 || SeatIndex > 1)
-	{
-		return false;
-	}
-
-	if (Slot == EWorkstationSlot::Chair)
-	{
-		return true;
-	}
-
-	const TMap<EWorkstationSlot, FSlotSkinState>& SeatSlotStates = GetSlotStatesForSeat(SeatIndex);
-	if (const FSlotSkinState* State = SeatSlotStates.Find(Slot))
-	{
-		return State->bIsActive;
-	}
-	return false;
-}
-
-FName ADoubleWorkstationActor::GetSlotSkinIDForSeat(int32 SeatIndex, EWorkstationSlot Slot) const
-{
-	if (SeatIndex < 0 || SeatIndex > 1)
-	{
-		return NAME_None;
-	}
-
-	const TMap<EWorkstationSlot, FSlotSkinState>& SeatSlotStates = GetSlotStatesForSeat(SeatIndex);
-	if (const FSlotSkinState* State = SeatSlotStates.Find(Slot))
-	{
-		return State->CurrentSkinID;
-	}
-	return NAME_None;
-}
 
 void ADoubleWorkstationActor::SetSlotMesh(EWorkstationSlot Slot, UStaticMesh* NewMesh)
 {
@@ -640,62 +434,6 @@ void ADoubleWorkstationActor::SetChairMesh(int32 ChairIndex, UStaticMesh* NewMes
 	{
 		TargetMesh->SetStaticMesh(NewMesh);
 	}
-}
-
-bool ADoubleWorkstationActor::SetChairSkin(int32 ChairIndex, FName SkinID)
-{
-	if (ChairIndex < 0 || ChairIndex > 1)
-	{
-		UE_LOG(LogTemp, Warning, TEXT("[DoubleWorkstationActor] Invalid chair index: %d"), ChairIndex);
-		return false;
-	}
-
-	FWorkstationItemSkinData* SkinData = FindSkinData(SkinID, EWorkstationSlot::Chair);
-	if (!SkinData)
-	{
-		UE_LOG(LogTemp, Error, TEXT("[DoubleWorkstationActor] Chair skin not found: %s"), *SkinID.ToString());
-		return false;
-	}
-
-	if (UStaticMesh* Mesh = SkinData->Mesh.LoadSynchronous())
-	{
-		SetChairMesh(ChairIndex, Mesh);
-	}
-
-	// 상태 업데이트
-	if (ChairIndex == 0)
-	{
-		ChairState_0.CurrentSkinID = SkinID;
-	}
-	else
-	{
-		ChairState_1.CurrentSkinID = SkinID;
-	}
-
-	UE_LOG(LogTemp, Log, TEXT("[DoubleWorkstationActor] Chair %d skin set to: %s"), ChairIndex, *SkinID.ToString());
-
-	return true;
-}
-
-bool ADoubleWorkstationActor::SetAllChairsSkin(FName SkinID)
-{
-	bool bSuccess = true;
-	bSuccess &= SetChairSkin(0, SkinID);
-	bSuccess &= SetChairSkin(1, SkinID);
-	return bSuccess;
-}
-
-FName ADoubleWorkstationActor::GetChairSkinID(int32 ChairIndex) const
-{
-	if (ChairIndex == 0)
-	{
-		return ChairState_0.CurrentSkinID;
-	}
-	else if (ChairIndex == 1)
-	{
-		return ChairState_1.CurrentSkinID;
-	}
-	return NAME_None;
 }
 
 // ========== 착석 시스템 ==========

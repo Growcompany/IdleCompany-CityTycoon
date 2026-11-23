@@ -14,7 +14,6 @@ class AOfficeInterior;
 class UEmployeeManager;
 class UOfficeStageProgressManager;
 class AWorkstationActorBase;
-struct FProjectData;
 
 DECLARE_MULTICAST_DELEGATE(FOnOfficeEmployeesReady);
 
@@ -46,10 +45,6 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Office")
 	EOfficeMode GetCurrentOfficeMode() const;
 
-	// 오피스 모드 변경 (씬 전환 없이)
-	UFUNCTION(BlueprintCallable, Category = "Office")
-	void SwitchOfficeMode(EOfficeMode NewMode);
-
 	// 메인 맵으로 복귀
 	UFUNCTION(BlueprintCallable, Category = "Office")
 	void ReturnToMainMap();
@@ -65,14 +60,6 @@ public:
 	/** 저장된 책상 배정과 분산 스폰·표시가 모두 끝난 뒤 발화한다. */
 	FOnOfficeEmployeesReady OnOfficeEmployeesReady;
 	bool AreOfficeEmployeesReady() const { return bOfficeEmployeesReady; }
-	bool CanStartSkylineDevelopment() const;
-	void SetSkylineEmployeesWorking(bool bWorking);
-
-	/** 등반으로 넘은 층 수를 외장 높이와 카메라에 함께 반영한다. 위젯이 셸·카메라를 직접 찾지 않게 하는 중계다. */
-	void SetSkylineClimbFloors(int32 ClearedCount);
-
-	/** 등반 종료·이탈 시 외장 높이와 카메라 오프셋을 원래대로 되돌린다. 빠지면 다음 입장에서 사무실이 떠 있다. */
-	void ResetSkylineClimbPresentation();
 
 	// 단일 직원 워커를 지정 워크스테이션 좌석에 즉시 스폰+배치 (로드 시 일괄 스폰과 별개로, 책상 배정 시 즉시 등장용)
 	void SpawnWorkerForAssignment(const FEmployeeInstance& Employee, AWorkstationActorBase* Workstation, int32 SeatIndex);
@@ -85,14 +72,6 @@ public:
 	// 스테이지 진행 매니저 가져오기
 	UFUNCTION(BlueprintPure, Category = "Office|Stage")
 	UOfficeStageProgressManager* GetStageProgressManager() const;
-
-	// 프로젝트 시작 (스테이지 1부터)
-	UFUNCTION(BlueprintCallable, Category = "Office|Stage")
-	void StartProject(const FProjectData& ProjectData);
-
-	// 현재 스테이지 종료
-	UFUNCTION(BlueprintCallable, Category = "Office|Stage")
-	void EndCurrentProject();
 
 private:
 	// ========== Employee Management ==========
@@ -108,9 +87,6 @@ private:
 
 	// 다음 직원 스폰 (타이머 콜백)
 	void SpawnNextEmployee();
-
-	// NavMesh 위 랜덤 위치 찾기 (전체 NavMesh 영역에서)
-	bool GetRandomSpawnLocationOnNavMesh(FVector& OutLocation);
 
 	// 스폰된 직원 액터들
 	UPROPERTY()
@@ -129,10 +105,6 @@ private:
 	// BP_FunnyOfficeworker 1회 해석 캐시 — 스폰당 소프트 클래스 재로드/재해석 제거(GC 루트).
 	UPROPERTY(Transient)
 	TSubclassOf<AOfficeworker> ResolvedStickWorkerClass = nullptr;
-
-	// 직원 클릭 이벤트 처리
-	UFUNCTION()
-	void OnEmployeeClicked(AOfficeworker* ClickedEmployee);
 
 private:
 	// 현재 오피스 모드 (캐시)
@@ -181,10 +153,6 @@ private:
 
 	// ========== Stage Progress ==========
 
-	// 스테이지 완료 콜백
-	UFUNCTION()
-	void OnStageCompleted();
-
 	// 스테이지 상태 로드 (오피스 진입 시)
 	void LoadStageProgressFromSave();
 
@@ -193,7 +161,4 @@ private:
 
 	// 스테이지 상태 저장 (오피스 퇴장 시)
 	void SaveStageProgressToSave();
-
-	// 델리게이트 핸들
-	FDelegateHandle StageCompleteHandle;
 };

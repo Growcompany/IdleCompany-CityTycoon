@@ -19,6 +19,7 @@
 #include "UI/Element/Common/CoinFlyoutContainerWidget.h"
 #include "UI/Element/Chat/BubbleContainerWidget.h"
 #include "UI/Element/Effects/CatchRingWidget.h"
+#include "UI/Element/Effects/TapRingWidget.h"
 #include "UI/Element/Common/GestureHintWidget.h"
 #include "UI/Element/Common/CatchHintRules.h"
 #include "Manager/PanelIntroSubsystem.h"
@@ -37,9 +38,9 @@
 #include "UI/Element/Common/ItemTooltipWidget.h"
 #include "Global/GlobalUtilFunctions.h"
 #include "CommonTextBlock.h"
-#include "Manager/PlayFabManagerSubsystem.h"
 #include "Manager/SaveLoadManager.h"
 #include "Manager/OfficeStageProgressManager.h"
+#include "Manager/ManufacturingDevelopmentManager.h"
 #include "Data/ProjectBoardData.h"
 #include "Table/CompanyInfoTable.h"
 #include "Table/BuildableCardTable.h"
@@ -85,7 +86,7 @@ void UOfficeLayerWidget::NativeConstruct()
 		ResourceWidgets.Add(EResourceType::Money, UIE_Resource_Money);
 		if (RMgr)
 		{
-			UIE_Resource_Money->SetValue(RMgr->GetResourceAmount(EResourceType::Money));
+			UIE_Resource_Money->SetOwnedValue(RMgr->GetResourceAmount(EResourceType::Money));
 		}
 	}
 
@@ -142,6 +143,10 @@ void UOfficeLayerWidget::NativeConstruct()
 
 		// 개발중에 오피스로 재진입/로드된 경우 — 전환 이벤트가 이미 지나갔으므로 현재 상태를 당겨 스냅
 		SetFocusLocked(TierStageMgr->IsFocusLocked());
+		const UManufacturingDevelopmentManager* ResearchMgr = IsManufacturingType(GI->GetCurrentBuildingCompanyType())
+			? GI->GetSubsystem<UManufacturingDevelopmentManager>() : nullptr;
+		const bool bManufacturingResearch = ResearchMgr && ResearchMgr->GetActiveResearchStatus(CurrentBuildingIndex).bInProgress;
+		SetTopBlockHidden(TierStageMgr->IsFocusLocked() || bManufacturingResearch);
 		FocusFadeAlpha = bFocusLocked ? 1.0f : 0.0f;
 		ApplyFocusFade(FocusFadeAlpha);
 	}
@@ -244,7 +249,7 @@ void UOfficeLayerWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTi
 		RefreshRevenueRateChip();
 	}
 
-	// 집중 모드 페이드 — 하단 도크/미션 트래커와 같은 보간(멱등). 히트테스트는 SetFocusLocked·SetTopBlockHidden 이 이미 끊었다.
+	// 나가기 컨트롤 페이드 — 히트테스트는 SetFocusLocked 가 이미 끊었다.
 	auto StepFade = [InDeltaTime](float& Alpha, float Target)
 	{
 		if (FMath::IsNearlyEqual(Alpha, Target, 0.001f))
@@ -263,29 +268,26 @@ void UOfficeLayerWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTi
 	{
 		ApplyFocusFade(FocusFadeAlpha);
 	}
-	if (StepFade(TopBlockFadeAlpha, bTopBlockHidden ? 1.0f : 0.0f) && TopBlock)
-	{
-		TopBlock->SetRenderOpacity(1.0f - TopBlockFadeAlpha);
-	}
 }
 
 void UOfficeLayerWidget::SetTopBlockHidden(bool bHidden)
 {
-	if (bTopBlockHidden == bHidden)
-	{
-		return;
-	}
-	bTopBlockHidden = bHidden;
-	// 나가기와 같이 누르기만 즉시 끊고 그림은 페이드에 맡긴다
 	if (TopBlock)
 	{
-		TopBlock->SetVisibility(bHidden ? ESlateVisibility::HitTestInvisible : ESlateVisibility::SelfHitTestInvisible);
+		TopBlock->SetRenderOpacity(1.0f);
+		TopBlock->SetVisibility(bHidden ? ESlateVisibility::Hidden : ESlateVisibility::SelfHitTestInvisible);
 	}
 }
 
 void UOfficeLayerWidget::HandleLifecycleChanged(EProjectLifecycle OldState, EProjectLifecycle NewState)
 {
-	SetFocusLocked(NewState == EProjectLifecycle::Developing || NewState == EProjectLifecycle::LaunchPending);
+	const bool bLocked = IsFocusLockedPhase(NewState);
+	const UCGGameInstance* GI = Cast<UCGGameInstance>(GetGameInstance());
+	const UManufacturingDevelopmentManager* ResearchMgr = GI && IsManufacturingType(GI->GetCurrentBuildingCompanyType())
+		? GI->GetSubsystem<UManufacturingDevelopmentManager>() : nullptr;
+	const bool bManufacturingResearch = ResearchMgr && ResearchMgr->GetActiveResearchStatus(GI->GetCurrentManagedBuildingIndex()).bInProgress;
+	SetFocusLocked(bLocked);
+	SetTopBlockHidden(bLocked || bManufacturingResearch);
 }
 
 void UOfficeLayerWidget::SetFocusLocked(bool bLocked)
@@ -336,6 +338,14 @@ void UOfficeLayerWidget::RefreshRevenueRateChip()
 		const AOfficeworker* Worker = *It;
 		if (!Worker || Worker->bIsPortraitMode || !Worker->BehaviorComponent) continue;
 		RatePerSec += static_cast<double>(Worker->BehaviorComponent->GetCurrentIncomePerSecond());
+	}
+	// 재출시 수입은 직원이 아니라 운영 매니저가 지급한다 ― 이 회사가 재출시 중이면 그 몫을 더한다
+	const UCGGameInstance* RateGI = Cast<UCGGameInstance>(GetGameInstance());
+	const UProjectOperationManager* RateOpMgr = RateGI ? RateGI->GetSubsystem<UProjectOperationManager>() : nullptr;
+	const int32 RateBuildingID = RateGI ? RateGI->GetCurrentManagedBuildingIndex() : INDEX_NONE;
+	if (RateOpMgr && RateOpMgr->IsRerunActive(RateBuildingID))
+	{
+		RatePerSec += static_cast<double>(RateOpMgr->GetBuildingDisplayNetPerSec(RateBuildingID));
 	}
 
 	RevenueRateChip->SetRate(RatePerSec);
@@ -572,7 +582,7 @@ void UOfficeLayerWidget::HandleResourceChanged(EResourceType Type, int64 NewValu
 	{
 		if (*FoundWidget)
 		{
-			(*FoundWidget)->SetValue(NewValue);
+			(*FoundWidget)->SetOwnedValue(NewValue);
 		}
 	}
 }
@@ -595,7 +605,7 @@ void UOfficeLayerWidget::OnBackButtonClicked()
 
 	if (StackCount <= 1)
 	{
-		// 스택이 1개 이하면 MainMap으로 이동
+		// 스택이 1개 이하면 MainMap으로 이동(컨티뉴 응답 대기 중이면 전환 쪽이 막고 안내한다)
 		if (UCGGameInstance* CGGameInst = Cast<UCGGameInstance>(GetWorld()->GetGameInstance()))
 		{
 			CGGameInst->TransitionToLevel(TEXT("MainMap_City"), 0);
@@ -636,6 +646,18 @@ static bool TryApplyBuildingProfileIcon(UCGGameInstance* GI, UTableManagerSubsys
 		return true;
 	}
 	return false;
+}
+
+void UOfficeLayerWidget::SpawnTapRing(const FVector2D& AbsolutePosition)
+{
+	if (!TapRing && InGameCanvas)
+	{
+		TapRing = UTapRingWidget::CreateInCanvas(*this, *InGameCanvas);
+	}
+	if (TapRing)
+	{
+		TapRing->SpawnRing(AbsolutePosition);
+	}
 }
 
 void UOfficeLayerWidget::RefreshTopBar()
@@ -722,7 +744,7 @@ void UOfficeLayerWidget::PlayStoredRevenueCollection(int64 CollectedAmount)
 	UIE_Resource_Money->SetValueSilent(CoinAnimOldMoney);
 
 	// 코인 수 계산: Amount / 500, 최소 5개 ~ 최대 20개
-	CoinAnimTotalCoins = FMath::Clamp(static_cast<int32>(CollectedAmount / 500), 5, 20);
+	CoinAnimTotalCoins = static_cast<int32>(FMath::Clamp<int64>(CollectedAmount / 500, 5, 20));
 	CoinAnimArrivedCoins = 0;
 
 	// 코인 텍스처 로드 (ResourceInfo DataTable에서 Money 아이콘)
@@ -868,7 +890,7 @@ void UOfficeLayerWidget::OnStreamCoinArrivedCallback()
 		if (UResourceItemManager* RMgr = GI->GetSubsystem<UResourceItemManager>())
 		{
 			// 코인 착지 순간에만 실제 보유액으로 갱신 — 수익은 조용히 쌓이고 코인이 나르는 인과
-			UIE_Resource_Money->SetValue(RMgr->GetResourceAmount(EResourceType::Money));
+			UIE_Resource_Money->SetOwnedValue(RMgr->GetResourceAmount(EResourceType::Money));
 		}
 	}
 }
@@ -884,7 +906,7 @@ void UOfficeLayerWidget::OnAllCoinsCompleteCallback()
 		UResourceItemManager* RMgr = GI->GetSubsystem<UResourceItemManager>();
 		if (RMgr && UIE_Resource_Money)
 		{
-			UIE_Resource_Money->SetValue(RMgr->GetResourceAmount(EResourceType::Money));
+			UIE_Resource_Money->SetOwnedValue(RMgr->GetResourceAmount(EResourceType::Money));
 		}
 	}
 

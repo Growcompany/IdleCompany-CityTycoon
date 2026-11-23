@@ -157,6 +157,9 @@ private:
 
 	void ApplyMetaLine(EBuildingTraitRequirement InRequirement);
 
+	// DT 행이 없을 때 이전 특성의 표시·버튼을 모두 비운다
+	void ClearTraitContent();
+
 	FName CurrentTraitID = NAME_None;
 	int32 CurrentBuildingIndex = INDEX_NONE;
 	int32 CurrentEquippedSlotIndex = INDEX_NONE;

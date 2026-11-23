@@ -18,7 +18,7 @@
  *  - 판매 관문 모델: 모든 나라 허용(allow-by-default), 허브 여부는 배율/주문서/Diamond 분기에만 반영
  *  - Money 공식: BasePrice * Qty * PriceMul * BulkMul * MatchMul * MoneyBias * DemandMul
  *    - 비허브: PriceMul=1.0, BulkMul=1.0, MatchMul=1.0 (기본 단가), MoneyBias=나라별 성향
- *    - 허브: USA=+35% 단가, Singapore=중립(속도/연출), 벌크/주문서/Diamond 혜택, 바이어스는 보통 1.0 중립
+ *    - 허브: USA=+35% 단가, 벌크/주문서/Diamond 혜택, 바이어스는 보통 1.0 중립
  *  - MarketCap 공식: BasePerUnit * Qty * GradeMul * MatchMul * MarketCapBias * DemandMul
  *  - DemandMul: 0.4× ~ 1.2× (UCountryMarketManager 시장 수요 게이지). 판매 시 ConsumeDemand 호출.
  *  - 나라별 바이어스는 DT_CountryInfo.MoneyBias / MarketCapBias 에서 조회 (단일 진실 소스).
@@ -58,11 +58,11 @@ public:
 	UFUNCTION(BlueprintPure, Category = "TradePort")
 	int64 GetBasePrice(ECompanyType Company, int32 ProjectIndex) const;
 
-	/** 무역항별 가격 배율 (USA 1.35, Singapore 1.0, 기타 0.9). */
+	/** 무역항별 가격 배율 (USA 1.35, 기타 1.0). */
 	UFUNCTION(BlueprintPure, Category = "TradePort")
 	float GetPortPriceMultiplier(ECountryType Port) const;
 
-	/** 무역항별 수수료 배율 (Singapore 0.5, 기타 1.0). MVP에서는 연출 속도에만 사용. */
+	/** 무역항별 수수료 배율 (현재 모두 1.0). MVP에서는 연출 속도에만 사용. */
 	UFUNCTION(BlueprintPure, Category = "TradePort")
 	float GetPortFeeMultiplier(ECountryType Port) const;
 

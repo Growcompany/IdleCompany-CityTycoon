@@ -115,6 +115,7 @@ private:
 	bool IsGeometryReady() const;
 	bool BuildGround(ACityPlotActor* Plot, FCityWalkwayPlot& State);
 	void GatherOccupants(ACityPlotActor* Plot, FCityWalkwayPlot& State, const AActor* CommittedActor) const;
+	void RefreshPlotInternal(FName PlotId, const AActor* CommittedActor);
 	void GatherExistingRoads();
 	void RebuildSurface(FCityWalkwayPlot& State);
 	void ApplyStreetSurfaces();

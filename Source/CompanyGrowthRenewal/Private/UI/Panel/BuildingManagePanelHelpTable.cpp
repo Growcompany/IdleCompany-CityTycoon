@@ -1,8 +1,10 @@
 #include "UI/Panel/BuildingManagePanelWidget.h"
 
 #include "Data/BuildingEnhancementData.h"
+#include "Engine/GameInstance.h"
 #include "Entity/Building/BuildingBaseActor.h"
 #include "Internationalization/Text.h"
+#include "Manager/TableManagerSubsystem.h"
 
 /**
  * 도움말 "?" 의 강화 곡선 표 ― 설계 R2 §6.2 / §9.4.
@@ -20,27 +22,15 @@ namespace
 	constexpr int32 GBulkSteps[] = { 1, 5, 10, 25 };
 
 	// 이 건물 타입에 실제로 노출되는 강화만 페이지에 올린다. 안 보이는 항목을 도움말이
-	// 먼저 알려주면 "있는데 왜 안 보이지" 가 된다
-	void CollectVisibleTypes(const ABuildingBaseActor* Building, TArray<EBuildingEnhancementType>& Out)
+	// 먼저 알려주면 "있는데 왜 안 보이지" 가 된다 ― 패널 슬롯과 같은 목록·순서(산업 필터 + SortOrder)
+	void CollectVisibleDefinitions(const ABuildingBaseActor* Building, TArray<FBuildingEnhancementDefinition>& Out)
 	{
 		Out.Reset();
 		if (!Building) { return; }
-		const UEnum* TypeEnum = StaticEnum<EBuildingEnhancementType>();
-		if (!TypeEnum) { return; }
-		// 마지막 항목은 _MAX 계열이므로 제외한다
-		const int32 Count = TypeEnum->NumEnums() - 1;
-		for (int32 Index = 0; Index < Count; ++Index)
-		{
-			const EBuildingEnhancementType Type =
-				static_cast<EBuildingEnhancementType>(TypeEnum->GetValueByIndex(Index));
-			if (Building->GetEnhancementLevel(Type) >= 0) { Out.Add(Type); }
-		}
-	}
-
-	FText TypeLabel(EBuildingEnhancementType Type)
-	{
-		const UEnum* TypeEnum = StaticEnum<EBuildingEnhancementType>();
-		return TypeEnum ? TypeEnum->GetDisplayNameTextByValue(static_cast<int64>(Type)) : FText::GetEmpty();
+		const UGameInstance* GameInstance = Building->GetGameInstance();
+		const UTableManagerSubsystem* TableMgr = GameInstance ? GameInstance->GetSubsystem<UTableManagerSubsystem>() : nullptr;
+		if (!TableMgr) { return; }
+		Out = TableMgr->GetEnhancementsForCompanyType(Building->GetCompanyType());
 	}
 
 	FText Money(int64 Amount)
@@ -61,9 +51,9 @@ namespace
 
 bool UBuildingManagePanelWidget::GetHelpTableInfo(FName HelpKey, FHelpTableInfo& Out) const
 {
-	TArray<EBuildingEnhancementType> Types;
-	CollectVisibleTypes(TargetBuilding, Types);
-	if (Types.Num() == 0)
+	TArray<FBuildingEnhancementDefinition> Defs;
+	CollectVisibleDefinitions(TargetBuilding, Defs);
+	if (Defs.Num() == 0)
 	{
 		// 건물이 없으면 표를 만들 수 없다 ― "?" 는 DT_Help 의 글 한 장으로 내려간다
 		return false;
@@ -75,11 +65,12 @@ bool UBuildingManagePanelWidget::GetHelpTableInfo(FName HelpKey, FHelpTableInfo&
 		NSLOCTEXT("Help", "BuildingManageEffect", "효과"),
 	};
 	Out.PageLabels.Reset();
-	for (EBuildingEnhancementType Type : Types)
+	for (const FBuildingEnhancementDefinition& Def : Defs)
 	{
-		const int32 Level = TargetBuilding->GetEnhancementLevel(Type);
+		const int32 Level = TargetBuilding->GetEnhancementLevel(Def.EnhancementType);
+		// 이름은 슬롯과 같은 DT 표시명
 		Out.PageLabels.Add(FText::Format(
-			FText::FromString(TEXT("{0}  Lv.{1}")), TypeLabel(Type), FText::AsNumber(Level)));
+			FText::FromString(TEXT("{0}  Lv.{1}")), Def.DisplayName, FText::AsNumber(Level)));
 	}
 	Out.Footnote = NSLOCTEXT("Help", "BuildingManageSource",
 		"수치는 현재 건물 기준으로 계산됩니다");
@@ -90,11 +81,11 @@ void UBuildingManagePanelWidget::GetHelpTableRows(FName HelpKey, int32 PageIndex
 	TArray<FHelpTableRow>& Out) const
 {
 	Out.Reset();
-	TArray<EBuildingEnhancementType> Types;
-	CollectVisibleTypes(TargetBuilding, Types);
-	if (!Types.IsValidIndex(PageIndex)) { return; }
+	TArray<FBuildingEnhancementDefinition> Defs;
+	CollectVisibleDefinitions(TargetBuilding, Defs);
+	if (!Defs.IsValidIndex(PageIndex)) { return; }
 
-	const EBuildingEnhancementType Type = Types[PageIndex];
+	const EBuildingEnhancementType Type = Defs[PageIndex].EnhancementType;
 	const int32 Level = TargetBuilding->GetEnhancementLevel(Type);
 
 	if (AxisIndex == 0)

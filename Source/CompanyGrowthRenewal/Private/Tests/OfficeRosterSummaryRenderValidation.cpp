@@ -5,17 +5,22 @@
 #include "Blueprint/UserWidget.h"
 #include "Components/Image.h"
 #include "CommonTextBlock.h"
+#include "Core/CGGameInstance.h"
+#include "Data/EmployeeTypes.h"
 #include "Data/OfficeRosterSummary.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
+#include "Engine/Texture2D.h"
 #include "Engine/TextureRenderTarget2D.h"
 #include "Engine/World.h"
+#include "Global/GlobalUtilFunctions.h"
 #include "HAL/FileManager.h"
 #include "ImageUtils.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Misc/App.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
+#include "Misc/ScopeExit.h"
 #include "RenderingThread.h"
 #include "ShaderCompiler.h"
 #include "Slate/WidgetRenderer.h"
@@ -32,10 +37,9 @@ namespace OfficeRosterRender
 {
 	static const TCHAR* SummaryClassPath = TEXT("/Game/CompanyGrowth/UI/Elements/Office/UIE_OfficeRosterSummary.UIE_OfficeRosterSummary_C");
 	// 상단 띠(160)+18 에서 연구소/출장 줄 위(650)−12 까지 = 460, 폭 = 줄 내용 약 354 + 판 좌우 여백 28·28 = 약 410
-	static constexpr float MaxPanelHeight = 460.f;
-	static constexpr float MaxPanelWidth = 540.f;
+	static constexpr float MaxPanelHeight = 300.f;
+	static constexpr float MaxPanelWidth = 640.f;
 	static constexpr float IconSize = 52.f;
-	static constexpr float MinIconGap = 10.f;
 	// 불투명 판: 왼쪽 끝 6px 안쪽은 꽉 차 뒤가 비치지 않고, 네 모서리 2x2 칸은 둥근 반경 바깥이라 비어 있다
 	static constexpr int32 PlateProbeInset = 6;
 	static constexpr int32 MinOpaqueAlpha = 250;
@@ -166,7 +170,6 @@ namespace OfficeRosterRender
 		}
 	}
 
-	// 줄마다 인원·능력치 열 끝이 맞고, 글자가 잘리지 않고, 아이콘이 52 로 떨어져 그려지는지
 	static void CheckRows(FAutomationTestBase& Test, UOfficeRosterSummaryWidget* Panel, const TCHAR* Tag)
 	{
 		const FGeometry& PanelGeo = Panel->GetCachedGeometry();
@@ -175,39 +178,42 @@ namespace OfficeRosterRender
 			const FGeometry& G = W->GetCachedGeometry();
 			return FBox2D(PanelGeo.AbsoluteToLocal(G.GetAbsolutePosition()), PanelGeo.AbsoluteToLocal(G.LocalToAbsolute(G.GetLocalSize())));
 		};
-		float CountRight = -1.f, PowerRight = -1.f, PrevIconBottom = -1.f;
+		float ColumnRight[2] = { -1.f, -1.f };
+		float ColumnBottom[2] = { -1.f, -1.f };
+		float PairTop = 0.f;
 		for (int32 Index = 0; Index < 6; ++Index)
 		{
 			UOfficeRosterRowWidget* Row = Panel->GetRow(Index);
 			if (!Test.TestNotNull(*FString::Printf(TEXT("%s row%d bound"), Tag, Index), Row)) { return; }
-			// 열 정렬: 줄마다 인원·능력치의 오른쪽 끝이 같아야 한다(±1px)
-			const FBox2D CountBox = LocalRect(Row->GetCountTextForTest());
+			const UImage* Icon = Row->GetIconForTest();
+			const FBox2D IconBox = LocalRect(Icon);
 			const FBox2D PowerBox = LocalRect(Row->GetPowerTextForTest());
-			Test.TestTrue(*FString::Printf(TEXT("%s row%d count/power laid out (%.1f, %.1f wide)"), Tag, Index, CountBox.GetSize().X, PowerBox.GetSize().X),
-				CountBox.GetSize().X > 1.f && PowerBox.GetSize().X > 1.f);
-			const float C = CountBox.Max.X;
-			const float P = PowerBox.Max.X;
-			if (Index == 0) { CountRight = C; PowerRight = P; }
-			Test.TestTrue(*FString::Printf(TEXT("%s row%d count column aligned (%.1f vs %.1f)"), Tag, Index, C, CountRight), FMath::Abs(C - CountRight) <= 1.f);
-			Test.TestTrue(*FString::Printf(TEXT("%s row%d power column aligned (%.1f vs %.1f)"), Tag, Index, P, PowerRight), FMath::Abs(P - PowerRight) <= 1.f);
-
-			// 아이콘이 유일한 표시다: 52 로 그려지고 위아래 아이콘이 붙지 않는다
-			const FBox2D Icon = LocalRect(Row->GetIconForTest());
-			Test.TestTrue(*FString::Printf(TEXT("%s row%d icon %.1fx%.1f == %.0f"), Tag, Index, Icon.GetSize().X, Icon.GetSize().Y, IconSize),
-				FMath::Abs(Icon.GetSize().X - IconSize) <= 0.5f && FMath::Abs(Icon.GetSize().Y - IconSize) <= 0.5f);
-			if (Index > 0)
+			const FBox2D RowBox = LocalRect(Row);
+			Test.TestTrue(*FString::Printf(TEXT("%s row%d icon/power laid out"), Tag, Index),
+				FMath::Abs(IconBox.GetSize().X - IconSize) <= 0.5f && FMath::Abs(IconBox.GetSize().Y - IconSize) <= 0.5f && PowerBox.GetSize().X > 1.f);
+			Test.TestTrue(*FString::Printf(TEXT("%s row%d icon precedes power"), Tag, Index), IconBox.Max.X < PowerBox.Min.X);
+			UTexture2D* ExpectedIcon = UGlobalUtilFunctions::GetDisciplineIcon(Index, 6);
+			Test.TestNotNull(*FString::Printf(TEXT("%s row%d expected icon loaded"), Tag, Index), ExpectedIcon);
+			Test.TestTrue(*FString::Printf(TEXT("%s row%d icon resource matches slot"), Tag, Index),
+				Icon->GetBrush().GetResourceObject() == ExpectedIcon);
+			const int32 Column = Index % 2;
+			Test.TestTrue(*FString::Printf(TEXT("%s row%d stays below the previous pair"), Tag, Index),
+				RowBox.Min.Y > ColumnBottom[Column]);
+			ColumnBottom[Column] = RowBox.Max.Y;
+			if (Column == 0) { PairTop = RowBox.Min.Y; }
+			else
 			{
-				Test.TestTrue(*FString::Printf(TEXT("%s row%d icon gap %.1f >= %.0f"), Tag, Index, Icon.Min.Y - PrevIconBottom, MinIconGap), Icon.Min.Y - PrevIconBottom >= MinIconGap);
+				Test.TestTrue(*FString::Printf(TEXT("%s row%d forms a separate right column"), Tag, Index), IconBox.Min.X > ColumnRight[0]);
+				Test.TestTrue(*FString::Printf(TEXT("%s row%d shares its pair's top"), Tag, Index), FMath::Abs(RowBox.Min.Y - PairTop) <= 1.f);
 			}
-			PrevIconBottom = Icon.Max.Y;
-		}
-		for (int32 Index = 0; Index < 6; ++Index)
-		{
-			for (const UCommonTextBlock* Text : { Panel->GetRow(Index)->GetCountTextForTest(), Panel->GetRow(Index)->GetPowerTextForTest() })
-			{
-				Test.TestTrue(*FString::Printf(TEXT("%s row%d '%s' not clipped"), Tag, Index, *Text->GetText().ToString()),
-					Text->GetCachedGeometry().GetLocalSize().X + 0.5f >= Text->GetDesiredSize().X);
-			}
+			if (Index < 2) { ColumnRight[Column] = PowerBox.Max.X; }
+			Test.TestTrue(*FString::Printf(TEXT("%s row%d power aligned"), Tag, Index), FMath::Abs(PowerBox.Max.X - ColumnRight[Column]) <= 1.f);
+			const UCommonTextBlock* Text = Row->GetPowerTextForTest();
+			Test.TestTrue(*FString::Printf(TEXT("%s row%d '%s' not clipped"), Tag, Index, *Text->GetText().ToString()),
+				Text->GetCachedGeometry().GetLocalSize().X + 0.5f >= Text->GetDesiredSize().X);
+			const FBox2D TextBox = LocalRect(Text);
+			Test.TestTrue(*FString::Printf(TEXT("%s row%d text stays inside its column"), Tag, Index),
+				TextBox.Min.X >= RowBox.Min.X - 0.5f && TextBox.Max.X <= RowBox.Max.X + 0.5f);
 		}
 	}
 }
@@ -236,6 +242,14 @@ bool FOfficeRosterSummaryRenderValidation::RunTest(const FString& Parameters)
 		AddError(TEXT("플레이 월드가 없다 ― -game 스탠드얼론으로 띄우거나 PIE 를 시작한 뒤 실행한다."));
 		return false;
 	}
+	UCGGameInstance* CGInstance = Cast<UCGGameInstance>(GameInstance);
+	if (!TestNotNull(TEXT("CG game instance"), CGInstance)) { return false; }
+	const ECompanyType OriginalCompanyType = CGInstance->GetCurrentBuildingCompanyType();
+	ON_SCOPE_EXIT
+	{
+		CGInstance->SetCurrentBuildingCompanyType(OriginalCompanyType);
+	};
+	CGInstance->SetCurrentBuildingCompanyType(ECompanyType::Game);
 	UClass* SummaryClass = LoadClass<UOfficeRosterSummaryWidget>(nullptr, SummaryClassPath);
 	if (!TestNotNull(TEXT("UIE_OfficeRosterSummary class"), SummaryClass)) { return false; }
 	TStrongObjectPtr<UOfficeRosterSummaryWidget> Panel(CreateWidget<UOfficeRosterSummaryWidget>(GameInstance, SummaryClass));
@@ -264,7 +278,7 @@ bool FOfficeRosterSummaryRenderValidation::RunTest(const FString& Parameters)
 
 	CheckRows(*this, Panel.Get(), TEXT("stress"));
 
-	// ②-1 가장 넓은 문자열 ― 세 자리 인원, AbbreviateNumber 의 정수부 4자리(9990만·9990억)
+	// ②-1 AbbreviateNumber 의 정수부 4자리(9990만·9990억)
 	Panel->ApplyLines(MakeLines({100, 88, 0, 7, 12, 1}, {99990000, 999900000000LL, 5, 9999, 123, 10000}), 208);
 	FImage WidestShot;
 	const FVector2D WidestSize = DrawAndMeasure(*this, Panel.Get(), PanelSlate, TEXT("widest.png"), WidestShot);
@@ -276,7 +290,7 @@ bool FOfficeRosterSummaryRenderValidation::RunTest(const FString& Parameters)
 	CheckPlateSizeInjected(*this, Panel.Get(), TEXT("widest"));
 	CheckPlatePixels(*this, WidestShot, WidestSize, TEXT("widest"));
 
-	// 판을 그린 뒤 0명이 돼도 판째 접힌다 ― 빈 판이 남지 않는다
+	// 판을 그린 뒤 0명이 돼도 판째 접힌다
 	Panel->ApplyLines(MakeLines({0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0}), 0);
 	TestEqual(TEXT("widest then empty office collapses the whole plate"), Panel->GetVisibility(), ESlateVisibility::Collapsed);
 
@@ -284,20 +298,49 @@ bool FOfficeRosterSummaryRenderValidation::RunTest(const FString& Parameters)
 	Panel->ApplyLines(MakeLines({3, 12, 0, 2, 4, 1}, {18500, 123456789, 340, 99990, 24200, 9700}), 22);
 	DrawAndMeasure(*this, Panel.Get(), PanelSlate, TEXT("stress.png"), Shot);
 
-	// ③ 0명 줄: 경고색 없이 줄 전체가 흐려지고, 능력치 숫자는 그대로 읽힌다(그래픽 = 슬롯 2, 능력치 340)
+	// ③ 직무의 주 담당자가 없어도 능력치 숫자를 같은 밝기로 표시한다
 	UOfficeRosterRowWidget* ZeroRow = Panel->GetRow(2);
 	UOfficeRosterRowWidget* StaffedRow = Panel->GetRow(1);
-	const FLinearColor ZeroInk = ZeroRow->GetCountTextForTest()->GetColorAndOpacity().GetSpecifiedColor();
-	const FLinearColor StaffedInk = StaffedRow->GetCountTextForTest()->GetColorAndOpacity().GetSpecifiedColor();
-	TestTrue(*FString::Printf(TEXT("zero row count ink is dimmer (%.3f < %.3f)"), ZeroInk.GetLuminance(), StaffedInk.GetLuminance()), ZeroInk.GetLuminance() < StaffedInk.GetLuminance());
-	TestTrue(*FString::Printf(TEXT("zero row count ink is not a warning red (R %.3f <= B %.3f)"), ZeroInk.R, ZeroInk.B), ZeroInk.R <= ZeroInk.B);
-	TestEqual(TEXT("zero row unit shares the count ink"), ZeroRow->GetUnitTextForTest()->GetColorAndOpacity().GetSpecifiedColor(), ZeroInk);
-	TestTrue(TEXT("zero row icon is dimmed"), ZeroRow->GetIconForTest()->GetRenderOpacity() < 1.f);
-	TestTrue(TEXT("zero row power is dimmed"), ZeroRow->GetPowerTextForTest()->GetRenderOpacity() < 1.f);
+	TestEqual(TEXT("zero row power stays opaque"), ZeroRow->GetPowerTextForTest()->GetRenderOpacity(), 1.f);
 	TestEqual(TEXT("staffed row power stays opaque"), StaffedRow->GetPowerTextForTest()->GetRenderOpacity(), 1.f);
 	TestEqual(TEXT("zero row power label"), ZeroRow->GetPowerTextForTest()->GetText().ToString(), FString(TEXT("340")));
 	TestEqual(TEXT("big power uses Korean units"), Panel->GetRow(1)->GetPowerTextForTest()->GetText().ToString(), FString(TEXT("1.23억")));
 	TestEqual(TEXT("under 10k stays full"), Panel->GetRow(5)->GetPowerTextForTest()->GetText().ToString(), FString(TEXT("9,700")));
+	ZeroRow->SetLine(nullptr, FText::AsNumber(340));
+	TestEqual(TEXT("missing icon collapses its row"), ZeroRow->GetVisibility(), ESlateVisibility::Collapsed);
+	ZeroRow->SetLine(UGlobalUtilFunctions::GetDisciplineIcon(2), FText::AsNumber(340));
+	TestEqual(TEXT("restored icon shows its row"), ZeroRow->GetVisibility(), ESlateVisibility::HitTestInvisible);
+	TestEqual(TEXT("restored row keeps its power"), ZeroRow->GetPowerTextForTest()->GetText().ToString(), FString(TEXT("340")));
+	TArray<FOfficeRosterLine> FiveLines = MakeLines({1, 1, 1, 1, 1, 0}, {10, 20, 30, 40, 50, 0});
+	FiveLines.RemoveAt(5);
+	Panel->ApplyLines(FiveLines, 5);
+	TestEqual(TEXT("fifth slot is visible"), Panel->GetRow(4)->GetVisibility(), ESlateVisibility::HitTestInvisible);
+	TestEqual(TEXT("unused sixth slot is collapsed"), Panel->GetRow(5)->GetVisibility(), ESlateVisibility::Collapsed);
+	TArray<FOfficeRosterLine> ThreeLines = MakeLines({1, 1, 1, 0, 0, 0}, {10, 20, 30, 0, 0, 0});
+	ThreeLines.SetNum(3);
+	Panel->ApplyLines(ThreeLines, 3);
+	for (int32 Index = 0; Index < 3; ++Index)
+	{
+		UOfficeRosterRowWidget* Row = Panel->GetRow(Index);
+		UTexture2D* ExpectedIcon = UGlobalUtilFunctions::GetDisciplineIcon(Index, 3);
+		TestNotNull(*FString::Printf(TEXT("manufacturing icon %d loaded"), Index), ExpectedIcon);
+		TestTrue(*FString::Printf(TEXT("manufacturing icon %d matches"), Index),
+			Row->GetIconForTest()->GetBrush().GetResourceObject() == ExpectedIcon);
+		TestEqual(*FString::Printf(TEXT("manufacturing row %d visible"), Index), Row->GetVisibility(), ESlateVisibility::HitTestInvisible);
+	}
+	for (int32 Index = 3; Index < 6; ++Index)
+	{
+		TestEqual(*FString::Printf(TEXT("manufacturing unused row %d collapsed"), Index),
+			Panel->GetRow(Index)->GetVisibility(), ESlateVisibility::Collapsed);
+	}
+	Panel->ApplyLines(MakeLines({1, 1, 1, 1, 1, 1}, {10, 20, 30, 40, 50, 60}), 6);
+	for (int32 Index = 0; Index < 6; ++Index)
+	{
+		TestEqual(*FString::Printf(TEXT("six-slot row %d restored"), Index),
+			Panel->GetRow(Index)->GetVisibility(), ESlateVisibility::HitTestInvisible);
+	}
+	TestTrue(TEXT("six-slot slot 2 restores graphics icon"),
+		Panel->GetRow(2)->GetIconForTest()->GetBrush().GetResourceObject() == UGlobalUtilFunctions::GetDisciplineIcon(2));
 	return true;
 }
 #endif

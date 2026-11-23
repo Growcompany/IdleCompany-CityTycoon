@@ -58,7 +58,7 @@ struct FCountryInfoTable : public FTableRowBase
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Country|Tabs")
 	bool bSupportsTrade = true;
 
-	// 무역 허브 여부 — true면 벌크 보너스/주문서 매칭/Diamond 보상 대상 (USA/Singapore)
+	// 무역 허브 여부 — true면 벌크 보너스/주문서 매칭/Diamond 보상 대상 (USA)
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Country|Trade")
 	bool bIsTradeHub = false;
 
@@ -74,20 +74,32 @@ struct FCountryInfoTable : public FTableRowBase
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Country|Factory")
 	TArray<ECompanyType> SupportedIndustries;
 
+	// 레시피의 특화 국가가 이 나라일 때 생산 속도에 곱한다.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Country|Factory", meta = (ClampMin = "1.0"))
+	float FactorySpecialtySpeedMultiplier = 1.0f;
+
 	// 이 국가 채광장이 뽑을 수 있는 자원 (채광 탭용, 추후)
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Country|Mine")
 	TArray<EResourceType> MinableResources;
 
 	// ── 전략 지도 테이블 배치 (2026-09-24) ──
 
-	// 판 기준 정규화 좌표 0~1. 실제 위경도가 아니라 메달리온 겹침을 피해 민 값이다.
+	// 판 기준 정규화 국가 위치 0~1. 모형을 띄워 놓을 때도 위치점과 항로는 이 좌표를 쓴다.
 	// (0,0) = 미기입 — 배치에서 제외되고 경고가 난다.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Country|Map")
 	FVector2D MapAnchor = FVector2D::ZeroVector;
 
+	// 판 크기에 대한 모형 표시 오프셋. 0이 아니면 국가 위치에서 모형까지 연결선을 그린다.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Country|Map")
+	FVector2D MapMarkerOffset = FVector2D::ZeroVector;
+
 	// 라벨을 메달리온 어느 쪽에 걸지. 이웃과 반대 방향으로 두어 겹침을 피한다.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Country|Map")
 	EMedallionAnchor LabelSide = EMedallionAnchor::Bottom;
+
+	// 지리 위치와 독립적인 이름표 위치 미세 조정값(판 위 픽셀).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Country|Map")
+	FVector2D LabelOffset = FVector2D::ZeroVector;
 
 	// 이 국가 영역 실루엣 마스크. 미진출·잠김일 때 판 위에 어둡게 덮는다.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Country|Map")

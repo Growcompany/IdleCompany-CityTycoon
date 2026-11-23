@@ -55,7 +55,12 @@ public:
 	UWidget* GetCloseButtonWidget() const;
 	bool IsPanelIntroPlaying() const { return PanelIntroOverlay.IsValid(); }
 
+	// 본사 레벨업 축하 창을 연다. 보상 카드는 이 창 「다음 레벨 보상」 칸과 같은 목록(CollectRewardSlots)
+	void ShowLevelUpCelebration(int32 OldLevel, int32 NewLevel);
+
 protected:
+	virtual void NativeConstruct() override;
+	virtual void NativeDestruct() override;
 	virtual void NativeOnActivated() override;
 	virtual void NativeOnDeactivated() override;
 	virtual void NativeTick(const FGeometry& MyGeometry, float InDeltaTime) override;
@@ -90,6 +95,14 @@ protected:
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
 	TObjectPtr<UWidget> GrowthTabAlert;
 
+	// 레일 탭 글자색 — 선택 탭은 왼쪽 하늘빛이 본문 보드 색으로 녹는 면 위 밝은 하늘색 글자, 나머지는 회청색 잉크.
+	// 버튼의 TextColor 가 스타일 글자색을 덮어서 탭이 바뀔 때마다 싣는다
+	UPROPERTY(EditDefaultsOnly, Category = "HQ|Rail")
+	FLinearColor RailInkSelected = FLinearColor(FColor(0xDC, 0xEB, 0xFA));
+
+	UPROPERTY(EditDefaultsOnly, Category = "HQ|Rail")
+	FLinearColor RailInkNormal = FLinearColor(FColor(0x8C, 0x97, 0xAA));
+
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
 	UWidgetSwitcher* ContentSwitcher;
 
@@ -115,8 +128,18 @@ protected:
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
 	TObjectPtr<UCommonTextBlock> HeroStatusText;
 
-	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
-	TObjectPtr<UCommonTextBlock> HeroMissingText;
+	// 레벨 띠 오른쪽 — 다음 레벨에 여는 빌딩(만렙이면 지금 레벨 빌딩)을 조명 아래 보인다. 빌딩 표의 UIIcon 렌더를 그대로 쓴다
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
+	TObjectPtr<UWidget> NextBuildingBox;
+
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
+	TObjectPtr<UImage> NextBuildingImage;
+
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
+	TObjectPtr<UCommonTextBlock> NextBuildingTagText;
+
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
+	TObjectPtr<UCommonTextBlock> NextBuildingNameText;
 
 	// 명판 광택 VFX — 저작에 있으면 동작
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
@@ -153,9 +176,6 @@ protected:
 	// 다음 레벨에서 실제로 받는 것 — UIE_HQRewardSlot 을 보상 수만큼 런타임 생성
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
 	TObjectPtr<UWrapBox> RewardSlotBox;
-
-	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
-	UCommonTextBlock* UnlockText;
 
 	// 해금 표에 그림 열이 없는 보상의 아이콘 (저작이 넣는다)
 	UPROPERTY(EditDefaultsOnly, Category = "HQ|Reward")
@@ -207,6 +227,10 @@ protected:
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
 	TObjectPtr<UHorizontalBox> IndustryCardBox;
 
+	// 업종 카드 사이 간격의 절반 — 회사 현황 칸·조건 카드와 같은 카드 간격 32
+	UPROPERTY(EditDefaultsOnly, Category = "HQ|Layout")
+	float IndustryCardHalfGap = 16.f;
+
 	// ===== 보유 빌딩 탭 =====
 
 	// CommonHierarchicalScrollBox는 UScrollBox 상속 — 부모 타입으로 바인딩
@@ -229,6 +253,10 @@ private:
 #if WITH_DEV_AUTOMATION_TESTS
 	friend struct FHQGrowthGuideTargetTestAccessor;
 #endif
+#if WITH_EDITOR && !UE_BUILD_SHIPPING
+	// 축하 창 캡처 하네스(Tests/HQCelebrationCapture.cpp)가 레벨별 보상 칸 목록을 읽는다
+	friend struct FHQCelebrationCaptureAccess;
+#endif
 	static constexpr int32 GrowthTabIndex = 0;
 	static constexpr int32 OperationsTabIndex = 1;
 	static constexpr int32 BuildingsTabIndex = 2;
@@ -247,8 +275,8 @@ private:
 
 	int32 CachedHQLevel = 1;
 
-	// 빌딩 관리 패널로 인계 중. 닫힘 애니메이션 탓에 이 패널의 비활성화는 후임 패널이 열린 뒤에 오므로,
-	// 그때의 입력 모드/가림 고스트는 이미 후임 것이다 (되돌리면 후임 고스트가 죽는다)
+	// 빌딩 관리 패널로 인계 중. 닫힘 애니메이션이 있으면 이 패널의 비활성화는 후임 패널이 열린 뒤에 오므로,
+	// 그때의 입력 모드/가림 고스트는 이미 후임 것이다 (되돌리면 후임 고스트가 죽는다). 비활성화가 남았을 때만 켜고 비활성화가 소비한다
 	bool bHandingOffToManagePanel = false;
 
 	// RefreshAffordability(경량 경로)용 스냅샷 — 돈 외 조건은 UpdateHQInfo 시점 값 재사용
@@ -260,6 +288,9 @@ private:
 	int64 CachedMarketCap = 0;
 	bool bCanLevelUpNow = false;
 
+	// 버튼 레벨업 중 — 축하음은 축하 창이 내므로 HandleHQLevelUp 이 다시 내지 않는다
+	bool bButtonLevelUpInProgress = false;
+
 	// 장식 VFX 상태 — 이벤트 구동 패널이라 틱은 VFX 전용 (이미지 없으면 즉시 탈출)
 	bool bCTAShineActive = false;
 	float VFXTimer = 0.f;
@@ -269,6 +300,8 @@ private:
 
 	UFUNCTION()
 	void OnTabSelectionChanged(UCommonButtonBase* SelectedButton, int32 ButtonIndex);
+
+	void ApplyRailInks(int32 SelectedIndex);
 
 	UFUNCTION()
 	void OnCloseButtonClicked();
@@ -292,7 +325,7 @@ private:
 	// Money 변동 경량 경로 — OnResourceChanged는 고빈도라 전체 갱신 금지
 	void RefreshAffordability(int64 CurrentMoney);
 
-	// 보상 카드와 축하 화면이 같은 DataTable 해금 문구를 사용한다.
+	// 최고 레벨 해금 기록(HQLevelStep) 문구 = DataTable 해금 문구. 성장 탭 보상 카드와 축하 창 카드는 CollectRewardSlots
 	FText BuildLevelRewardText(int32 Level) const;
 
 	// 보상 칸 — 업종·채용권·랜덤 보상(지급 규칙) / 공장·세계지도(게이트) / 메뉴(DT_MenuUnlock + 메뉴 시트 타일) / 빌딩 종류(DT 크기별)
@@ -305,7 +338,8 @@ private:
 	void UpdateOverallProgress(int64 CurrentMoney);
 	float ComputeOverallProgress(int64 CurrentMoney) const;
 	int32 ComputeUnmetCount(int64 CurrentMoney) const;
-	FText BuildMissingConditionNames(int64 CurrentMoney) const;
+	// Level 의 보상 중 첫 빌딩 칸을 레벨 띠 오른쪽에 싣는다. bUpcoming = 다음 레벨 해금 / false = 만렙의 현재 레벨
+	void UpdateNextBuilding(int32 Level, bool bUpcoming);
 	void UpdateLevelUpButtonState();
 	void UpdateGrowthTabAlert();
 

@@ -309,25 +309,20 @@ void UGoalTrackerWidget::HandleClaimRequested(FName GoalID, int32 ExpectedClaimC
 {
 	if (UGoalBoardSubsystem* Board = GetBoard())
 	{
-		TArray<FGoalBoardEntry> Entries;
-		Board->GetBoardEntries(Entries);
-		const FGoalBoardEntry* ClaimEntry = Entries.FindByPredicate([GoalID, ExpectedClaimCount](const FGoalBoardEntry& Entry)
-		{
-			return Entry.GoalID == GoalID && Entry.ClaimCount == ExpectedClaimCount && Entry.State == EGoalState::ReadyToClaim;
-		});
-		if (!ClaimEntry) { return; }
-		const int64 RewardMoney = ClaimEntry->Row.RewardMoney;
-		if (!Board->ClaimGoal(GoalID, ExpectedClaimCount)) { return; }
+		// 받을 수 있는 다른 목표도 이어서 받는다 ― 트래커는 평소 한 목표만 보여 주므로 나머지를 하나씩 찾아 누르게 하지 않는다.
+		// 보드가 전부를 한 스냅샷·한 저장으로 처리하고, 연출은 합계로 한 번 띄운다.
+		FGoalClaimBatchResult Result;
+		if (!Board->ClaimGoal(GoalID, ExpectedClaimCount, CGRGoalClaimBatch::MaxFollowUpClaims, &Result)) { return; }
 		ExpandedGoalID = NAME_None;
 		CollapsedHintGoalID = NAME_None;
 		RefreshAll();
-		if (RewardMoney > 0)
+		if (Result.RewardMoney > 0)
 		{
 			if (UGameInstance* GI = GetGameInstance())
 			{
 				if (UUIManagerSubsystem* UIMgr = GI->GetSubsystem<UUIManagerSubsystem>())
 				{
-					UIMgr->ShowFundsToast(RewardMoney);
+					UIMgr->ShowFundsToast(Result.RewardMoney);
 				}
 			}
 		}

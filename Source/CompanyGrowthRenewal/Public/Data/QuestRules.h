@@ -55,8 +55,9 @@ struct FQuestRules
 
 	// 주기 롤오버: 완료·미수령 보상을 OutExpired 로 넘기고 그 주기의 상태를 비운다.
 	// 증분형 행만 본다 — 절대값형은 라이브 게터가 필요해 순수 규칙 밖(일일/주간 행은 전부 증분형).
+	// OutExpiredIds = 보상을 넘긴 퀘스트 ID(서버 수령 출처를 만들 때 쓴다).
 	static void Rollover(FQuestSaveData& Save, const TMap<FName, FQuestTable>& Rows,
-		EQuestPeriod Period, const FString& NewKey, TArray<FMissionReward>& OutExpired)
+		EQuestPeriod Period, const FString& NewKey, TArray<FMissionReward>& OutExpired, TArray<FName>* OutExpiredIds = nullptr)
 	{
 		TArray<FName> PeriodIDs;
 		for (const auto& Pair : Rows)
@@ -68,6 +69,7 @@ struct FQuestRules
 			if (Save.Progress.FindRef(Pair.Key) >= Row.Target)
 			{
 				OutExpired.Append(Row.Rewards);
+				if (OutExpiredIds) OutExpiredIds->Add(Pair.Key);
 			}
 		}
 		for (const FName& ID : PeriodIDs) { Save.Progress.Remove(ID); Save.Claimed.Remove(ID); }

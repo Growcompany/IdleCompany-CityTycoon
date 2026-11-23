@@ -144,7 +144,7 @@ private:
 
 	// 보유 건물 1채당 신축비 배율. 부지(Money)가 이미 누진이라 벽돌은 완만하게만 민다.
 	// 밸런스 노브지만 DT 자리가 없어 상수로 둔다 — 바꾸려면 빌드가 필요하다(Balance Studio 의 src 라우트).
-	static constexpr float BuildCostGrowthPerBuilding = 1.12f;
+	static constexpr float BuildCostGrowthPerBuilding = 1.08f;
 
 	// 구매용 카드 목록의 건설비에 보유 채수 누진을 곱한다.
 	// 카드 표시 → 선택 시 차단 → 배치 확정 결제가 모두 같은 구조체 사본을 흘려받으므로,

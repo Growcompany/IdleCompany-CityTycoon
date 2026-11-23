@@ -16,6 +16,7 @@ class UButtonWidget;
 class UEmployeeManager;
 class UItemInventoryManager;
 class UPotentialTierUpOverlayWidget;
+class UMaterialInstanceDynamic;
 struct FEmployeeInstance;
 
 /**
@@ -124,6 +125,21 @@ protected:
 	UPROPERTY(EditDefaultsOnly, Category = "Potential|Style")
 	bool bMuteEmptyCardCount = false;
 
+	// 한 줄 등급 상승판(사무실 변형) — 라벨·사유 문장은 진한 잉크, 확률은 파랑,
+	// 지금 등급은 등급색 글자만, 다음 등급은 등급색을 채운 배지(눈이 「다음」으로 간다)
+	UPROPERTY(EditDefaultsOnly, Category = "Potential|Style")
+	bool bSingleLineOddsRow = false;
+
+	UPROPERTY(EditDefaultsOnly, Category = "Potential|Style", meta = (EditCondition = "bSingleLineOddsRow"))
+	FLinearColor OddsLabelInk = FLinearColor::FromSRGBColor(FColor(0x2B, 0x3A, 0x4E));
+
+	UPROPERTY(EditDefaultsOnly, Category = "Potential|Style", meta = (EditCondition = "bSingleLineOddsRow"))
+	FLinearColor OddsValueInk = FLinearColor::FromSRGBColor(FColor(0x1E, 0x5F, 0xB4));
+
+	// 재설정 연출 B+ — 쓴 명함이 타일에서 날아와 줄을 위에서 아래로 쓸고 돌아간다(사무실 변형). 끄면·움직임 줄이기면 제자리 흐림
+	UPROPERTY(EditDefaultsOnly, Category = "Potential|Reroll Fx")
+	bool bCardSweepRerollFx = false;
+
 	// 재설정 — 라벨과 소비 명함 칩은 버튼 위 오버레이다. 고른 명함이 0장이면 같은 버튼이 그 명함 구매로 바뀐다.
 	UPROPERTY(meta = (BindWidget)) UButtonWidget* ResetButton;
 	UPROPERTY(meta = (BindWidget)) UCommonTextBlock* ResetLabelText;
@@ -138,6 +154,10 @@ protected:
 	// 등급 상승의 큰 연출은 판이 아니라 화면 전체(UPotentialTierUpOverlayWidget)가 맡는다.
 	UPROPERTY(meta = (BindWidgetOptional)) UWidget* RerollFxCanvas;
 	UPROPERTY(meta = (BindWidgetOptional)) UCommonTextBlock* RerollCostFloat;
+	// B+ 날아가는 명함과 잔상 2장 — RerollFxCanvas 의 자식(위치 0,0 · 정렬 0,0). 그림은 쓴 명함 타일 그림을 런타임에 옮겨 받는다
+	UPROPERTY(meta = (BindWidgetOptional)) UImage* FxFlyCard;
+	UPROPERTY(meta = (BindWidgetOptional)) UImage* FxFlyGhost1;
+	UPROPERTY(meta = (BindWidgetOptional)) UImage* FxFlyGhost2;
 
 private:
 	// 줄 하나의 표시값 — 리롤 직전 화면을 들고 있다가 줄이 빠지는 동안 보여 준다
@@ -182,6 +202,14 @@ private:
 	bool LinePlateActive[3] = { true, true, true };
 	bool TilePlateSelected[3] = { false, false, false };
 
+	// 판마다 재질에 마지막으로 넣은 크기 파라미터 ― 크기·규격이 그대로면 매 틱 재질 파라미터를 다시 조회하지 않는다
+	struct FPlateSizeStamp
+	{
+		TWeakObjectPtr<UMaterialInstanceDynamic> Material;
+		float Values[6] = {};
+	};
+	FPlateSizeStamp PlateSizeStamps[7];
+
 	// 줄 값의 WBP 숫자 글꼴 — 값이 문구일 때 이름 글꼴로 바꿨다가 숫자로 돌아올 때 쓴다
 	FSlateFontInfo LineValueNumberFont;
 
@@ -194,7 +222,31 @@ private:
 	TWeakObjectPtr<UImage> LineGlows[3];
 	TWeakObjectPtr<UImage> LineShines[3];
 	TWeakObjectPtr<UImage> LineSparks[3][2];
+	// B+ 좋은 줄 면 번짐(PotLineFace{i}) — 그리는 WBP 만 둔다
+	TWeakObjectPtr<UImage> LineFaces[3];
 	TWeakObjectPtr<UPotentialTierUpOverlayWidget> TierUpOverlay;
+
+	// ===== B+ 명함 쓸기 =====
+	struct FCardSweepKey
+	{
+		float Time = 0.f;
+		FVector2D Position = FVector2D::ZeroVector;
+		float Angle = 0.f;
+		float Scale = 1.f;
+		float Opacity = 1.f;
+	};
+	// 이번 리롤이 B+ 를 타는가 — 시작 순간에 정해 연출 중 설정이 바뀌어도 섞이지 않게 한다
+	bool bRerollCardSweep = false;
+	// 시각표는 줄 수·좋은 줄만으로 정해지고, 위치는 판 지오메트리가 잡힌 뒤 채운다
+	bool bCardSweepPathPlaced = false;
+	TArray<FCardSweepKey> CardSweepKeys;
+	// 명함이 줄 가운데 닿는 시각 · 타일로 돌아가 닿는 시각 (명함 출발 기준, 초)
+	float CardSweepHit[3] = { 0.f, 0.f, 0.f };
+	float CardSweepArrive = 0.f;
+	// 연출 중엔 쓰기 전 장수를 보이다 명함이 돌아온 순간 실제 장수로
+	int32 RerollPreCount = 0;
+	bool bRerollPreCountShown = false;
+	bool RerollCountUpDone[3] = { true, true, true };
 
 	// 리롤은 연타 경로다 — 서버 응답 전 두 번째 요청을 막는다(매니저 pending 이 거절하면 "명함 부족"이 거짓말이 된다)
 	bool bRerollRequestInFlight = false;
@@ -225,6 +277,15 @@ private:
 	// Widget 안의 정규 좌표 Point(0~1) 를 연출 캔버스 좌표로
 	bool GetFxLocalPoint(const UWidget* Widget, const FVector2D& Point, FVector2D& OutLocal) const;
 	float GetRerollFxEnd() const;
+
+	// B+ — 시각표를 세우고(BuildCardSweepPath), 시각 Time 의 명함·줄 모습을 그린다
+	void BuildCardSweepPath();
+	void ApplyCardSweepFx(float Time);
+	void ApplyCardSweepLines(float SweepTime);
+	void ApplyCardSweepFlyer(UImage* Flyer, float SweepTime, float OpacityScale) const;
+	void SetRerollPreCountShown(bool bShown);
+	// bTarget = 오를 다음 등급(한 줄판에서 배지로 채운다)
+	void ApplyOddsChipStyle(UBorder* Chip, UCommonTextBlock* Label, ELootBoxRarity Rarity, bool bTarget);
 
 	void HandleCardClicked(int32 CardIndex);
 	void HandleResetClicked();

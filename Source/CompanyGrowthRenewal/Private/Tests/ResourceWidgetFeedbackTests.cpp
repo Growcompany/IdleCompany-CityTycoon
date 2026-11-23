@@ -38,8 +38,8 @@ bool FCGRResourceWidgetFixedShellFeedbackTest::RunTest(const FString& Parameters
 
 	TestEqual(TEXT("Milestone keeps shell scale fixed"),
 		ResourceWidget->GetRenderTransform().Scale, FVector2D(1.f, 1.f));
-	TestTrue(TEXT("Milestone still punches amount wrapper"),
-		AmountScaleBox->GetRenderTransform().Scale.X > 1.f);
+	TestTrue(TEXT("Milestone still punches amount wrapper below original size (R29)"),
+		AmountScaleBox->GetRenderTransform().Scale.X < 1.f);
 
 	UResourceWidget* DefaultPulseWidget =
 		NewObject<UResourceWidget>(GetTransientPackage(), NAME_None, RF_Transient);
@@ -64,8 +64,8 @@ bool FCGRResourceWidgetFixedShellFeedbackTest::RunTest(const FString& Parameters
 	DefaultPulseWidget->UpdateFeedbackAnim(0.13f);
 
 	const FVector2D DefaultPulseScale = DefaultPulseScaleBox->GetRenderTransform().Scale;
-	TestEqual(TEXT("Default pulse X scale peaks at 1.08"), DefaultPulseScale.X, 1.08, 0.001);
-	TestEqual(TEXT("Default pulse Y scale peaks at 1.08"), DefaultPulseScale.Y, 1.08, 0.001);
+	TestEqual(TEXT("Default pulse X scale dips to 0.92"), DefaultPulseScale.X, 0.92, 0.001);
+	TestEqual(TEXT("Default pulse Y scale dips to 0.92"), DefaultPulseScale.Y, 0.92, 0.001);
 
 	return true;
 }

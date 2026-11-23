@@ -13,6 +13,7 @@
 
 class UButtonWidget;
 class AOfficeInterior;
+enum class EItemType : uint8;
 class UResourceWidget;
 class UIconWithButtonWidget;
 class UOfficeFeatureButtonWidget;
@@ -33,26 +34,24 @@ class UOfficeExpansionContentWidget;
 class UCommonTextBlock;
 class UBorder;
 class UVerticalBox;
-class UIconCardWidget;
-class UProjectInfoBarWidget;
 class UImage;
 class UProgressBar;
-class URadialProgressWidget;
 class UMaterialInstanceDynamic;
 class UOfficeStageProgressManager;
 class UProjectOperationManager;
-class UOfficeProjectCardWidget;
 class UDevelopmentBannerWidget;
 class UWidgetSwitcher;
 class UStatRowWidget;
 class UMissionTrackerWidget;
 class ULaunchConfirmWidget;
 class UProjectReportWidget;
+class UOperationAccelerationWidget;
 class UScoreOrbContainerWidget;
 class UOfficeEventRailWidget;
 struct FProjectData;
 struct FProjectReportData;
 struct FProjectEventData;
+struct FManufacturingResearchContribution;
 
 /**
  * OfficeMap 하단 메인 위젯
@@ -90,10 +89,16 @@ public:
 
 	// 첫 개발 관찰 단계에서 강조할 배속 버튼.
 	UWidget* GetStripSpeedButtonWidget() const;
+	// 2배속 개발을 지켜보는 단계에서 짚는 처리 시간 칸.
+	UWidget* GetProcessTimeColumnWidget() const;
+	float GetDevSpeedMultiplier() const { return DevSpeedMultiplier; }
 	// 개발 요구점수 6칸을 감싸는 행.
 	UWidget* GetStripRequirementRowWidget() const;
 	// 운영 중 「남은 시간」 숫자 ― 다음 기획안을 기다리는 동안 안내가 붙는다.
 	UWidget* GetStripOperationTimeWidget() const;
+	// 튜토리얼 M34 — 운영 카드의 ≫ 가속 진입과 지금 열린 가속 창(없으면 nullptr)
+	UWidget* GetOperationAccelerationButtonWidget() const;
+	UOperationAccelerationWidget* GetOperationAccelerationWindow() const;
 
 	// 좌레일 상단에 배치된 미션 트래커 (없으면 nullptr → MissionManager 가 폴백 생성)
 	UMissionTrackerWidget* GetMissionTracker() const { return MissionTracker; }
@@ -117,8 +122,8 @@ protected:
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
 	UImage* CtaShineImage = nullptr;
 
-	static constexpr float CtaShinePeriod = 3.0f;     // 스윕 주기(이동 + 휴지)
-	static constexpr float CtaShineTravel = 0.65f;    // 횡단 시간
+	static constexpr float CtaShinePeriod = 7.2f;     // 스윕 주기(이동 + 휴지)
+	static constexpr float CtaShineTravel = 0.85f;    // 횡단 시간
 	static constexpr float CtaShineSweepHalf = 250.f; // 횡단 반폭 — 버튼 폭 480 기준, 캡처로 튜닝
 
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
@@ -151,34 +156,12 @@ protected:
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
 	UButtonWidget* CollectionBtn;
 
-	// 피버타임 풀스크린 따뜻한 화염 틴트 (WBP에 풀스크린 Image로 배치 — 없으면 틴트 연출만 생략, 나머지 피버 효과는 작동)
-	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
-	UImage* FeverScreenTint;
-
 	// 남은 시간은 상단 한 자리에서 라벨/단위를 함께 읽는다.
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
 	UCommonTextBlock* ProcessTimeText;
 	UPROPERTY(meta = (BindWidgetOptional))
 	UCommonTextBlock* ProcessTimeLabel = nullptr;
 	void UpdateDevelopmentEffectArea();
-
-	// 카운트다운 링 — 남은시간/전체 비율을 형태로. 스트립의 가로 바 6개와 형태를 갈라 "점수 아님"을 즉시 구분.
-	// required: 데이터 주입 대상이라 조용히 null 이 되면 안 된다 (구 ProgressBar 가 Optional 이라 트리에 없는 채 방치됐던 선례)
-	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
-	URadialProgressWidget* TimerRing;
-
-	// 프로젝트 정보 표시
-	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
-	UCommonTextBlock* ProjectSubName;
-
-	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
-	UIconCardWidget* UI_ProjectImageCard;
-
-	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
-	UProjectInfoBarWidget* UIE_ProjectNameBar;
-
-	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
-	UOfficeProjectCardWidget* UI_OfficeProjectCardCurrent;
 
 	// ========== 진행 줄 페이지 (Index 0: 대기 안내, Index 1: 개발 · 제조) ==========
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
@@ -200,9 +183,6 @@ protected:
 	UPROPERTY(meta = (BindWidgetOptional))
 	UImage* CTAGlow;
 
-	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
-	UStatRowWidget* IdleTierProgress;
-
 	// 미션 트래커 — 좌레일 상단(구 OfficeLayer 배치에서 이사).
 	// InitTracker 는 MissionManagerSubsystem 이 GetMissionTracker 로 가져와 호출 → 자가 갱신.
 	UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
@@ -213,13 +193,12 @@ protected:
 	UPROPERTY(meta = (BindWidgetOptional))
 	TObjectPtr<UWidget> OfficeDockTray = nullptr;
 
-	// 개발 이벤트 레일 — 개발 스트립(StripRoot) 바로 아래 같은 세로 스택(StripRailColumn) 에 레이아웃 배치.
-	// DevEvent 카드 + 상태 토스트가 여기 쌓인다(자체 크롬 0 + SelfHitTestInvisible 은 WBP 에 baked — 비면 사라지고 빈 영역이 입력 안 막음).
-	// Optional 인 이유: WBP 주입/C++ 리빌드 타이밍이 어긋나도 오피스가 안 깨지게(널이면 OnBoostGambleRequestedReceived 가 안전 정산).
+	// 이벤트 레일 — 개발 스트립(StripRoot) 바로 아래 같은 세로 스택(StripRailColumn) 에 레이아웃 배치.
+	// 상태 토스트가 여기 쌓인다(자체 크롬 0 + SelfHitTestInvisible 은 WBP 에 baked — 비면 사라지고 빈 영역이 입력 안 막음).
 	UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
 	TObjectPtr<UOfficeEventRailWidget> EventRail = nullptr;
 
-	// ===== 상단 프로젝트 스트립 (신규 — 은퇴한 UI_OfficeProjectCardCurrent/UIE_ProjectNameBar 역할 흡수) =====
+	// ===== 상단 프로젝트 스트립 =====
 	// 개발 페이지: 이름 + 장르 배지(빈 장르면 Box Collapsed)
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
 	UCommonTextBlock* DevProjectName;
@@ -240,6 +219,8 @@ protected:
 	UCommonTextBlock* TotalRevText;
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
 	UButtonWidget* StripStopButton;
+	UPROPERTY(meta = (BindWidget))
+	TObjectPtr<UButtonWidget> OpAccelerationButton;
 
 	// ===== 개발 배속(디펜스 게임식 ×2) =====
 	// 월드 TimeDilation 하나로 개발 타이머·직원 이동·기여 오브가 함께 빨라진다.
@@ -298,6 +279,10 @@ protected:
 	float MissionAnchorShiftY = 0.0f;
 	static constexpr float MissionAnchorGap = 18.0f;
 	void UpdateMissionAnchorBelowStrip(float DeltaTime);
+	// 16:10 처럼 좁은 화면에서 제조 대기 진행 줄이 오른쪽 위 직무 능력 판에 닿을 때만 판을 줄 아래로, 이벤트 줄은 판 아래로 내린다.
+	UPROPERTY(Transient)
+	TObjectPtr<UWidget> RosterSummaryWidget = nullptr;
+	void UpdateRosterBelowStrip();
 
 	// 진행 줄 칸(StripRailColumn) 위 여백 ― WBP 값 = 회사 블록 아래. 개발 구간에는 회사 블록을 숨기고 그 자리로 올린다
 	// (진행 줄 판은 칸보다 20 위로 붙어 있어 칸 위 70 = 판 위 50 = 회사 블록 위)
@@ -319,6 +304,10 @@ protected:
 	TArray<UProgressBar*> StripStageBars;
 	UPROPERTY(Transient)
 	TObjectPtr<UWidget> StripRequirementRow = nullptr;
+	// 처리 시간 칸·운영 남은 시간 숫자/라벨 — 안내 걸음이 매 프레임 짚으므로 이름 조회는 여기서 1회로 끝낸다
+	TWeakObjectPtr<UWidget> ProcessTimeColumnWidget;
+	TWeakObjectPtr<UWidget> OpModeBadgeWidget;
+	TWeakObjectPtr<UWidget> OpTimeLabelWidget;
 	UPROPERTY(Transient)
 	TArray<UImage*> StripStageDisciplineIcons;
 	UPROPERTY(Transient)
@@ -416,10 +405,6 @@ private:
 	UFUNCTION()
 	void OnCollectionBtnClicked();
 
-	// UI_OfficeProjectCardCurrent의 StartButton 클릭 핸들러
-	UFUNCTION()
-	void OnStartButtonClickedHandler(int32 ProjectIndex);
-
 	// 프로젝트 선택 완료 핸들러 (OfficeStagePanelWidget에서 선택 시)
 	UFUNCTION()
 	void OnProjectSelectedReceived();
@@ -459,18 +444,12 @@ private:
 	void OnScoreOrbRequestedReceived(FVector WorldPos, int32 StepNumber, float Score, bool bIsCritical, int32 OrbCount, bool bPlaySpectacle);
 
 	// ===== 피버타임 연출 (dev-spectacle Phase 2) =====
-	// 매니저 OnFeverChanged 수신 → 진입 시 레전드 번개 버스트 + 화염 틴트 페이드인 + 음, 종료 시 페이드아웃.
+	// 매니저 OnFeverChanged 수신 → 진입 시 레전드 번개 버스트 + 음.
 	UFUNCTION()
 	void OnFeverChangedReceived(bool bActive);
 
 	// 직원들에게 DevFever 레전드 VFX 버스트 (전원 폭주 한 방). MaxWorkers 로 동시 스폰 상한(모바일 헤드룸).
 	void SpawnFeverBurst(int32 MaxWorkers = 5);
-
-	// 화염 틴트 알파를 목표값으로 부드럽게 보간 (timer 구동)
-	void TickFeverOverlay();
-	FTimerHandle FeverOverlayTimerHandle;
-	float FeverOverlayAlpha = 0.0f;
-	float FeverOverlayTargetAlpha = 0.0f;
 
 	// ===== 마일스톤 / escalate / 클라이맥스 (dev-spectacle Phase 3) =====
 	// 직능 칸 목표 첫 달성 시 1회 팝. 스테이지 시작 시 리셋. 활성 직능이 최대 6개라 6칸 전부 대상.
@@ -490,9 +469,6 @@ private:
 
 	UPROPERTY()
 	UScoreOrbContainerWidget* ScoreOrbContainer = nullptr;
-
-	// 프로젝트 카드 스테이지 점수 업데이트
-	void UpdateProjectCardProgress();
 
 
 	// ========== Operation UI ==========
@@ -536,8 +512,10 @@ private:
 	// 운영종료 버튼 클릭 핸들러
 	UFUNCTION()
 	void OnStopOperationClickedHandler();
+	void OpenOperationAcceleration();
+	void CloseOperationAcceleration();
+	TWeakObjectPtr<UOperationAccelerationWidget> OperationAccelerationWindow;
 
-	void UpdateUIForOperationMode(bool bOperating);
 	void UpdateOperationUI(const FOperationData& Data);
 	FOperationData* GetCurrentBuildingOperation();
 	int32 GetCurrentBuildingIDAsInt() const;
@@ -590,10 +568,6 @@ private:
 	UFUNCTION()
 	void OnProjectEventTriggeredReceived(const FProjectEventData& EventData);
 
-	// 부스트 도박 팝업 표시 (타임드 바이너리 모달, 자체 해결)
-	UFUNCTION()
-	void OnBoostGambleRequestedReceived();
-
 	// 직원 상태 토스트 수신 (EmployeeManager::OnEmployeeStatusToast) → 이벤트 레일에 자동만료 토스트.
 	// EmployeeID 를 키로 넘겨 같은 직원의 후속 상태가 쌓이지 않고 교체되게 한다.
 	UFUNCTION()
@@ -610,6 +584,20 @@ private:
 	UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UCommonTextBlock> IdleHintText;
 	void RefreshManufacturingPointsStatus();
 	void OnManufacturingPointsChanged(int32 BuildingID);
+	void OnManufacturingResearchContributions(int32 BuildingID, const TArray<FManufacturingResearchContribution>& Contributions);
+	void ReleaseManufacturingResearchOrbs();
+	struct FPendingResearchOrb
+	{
+		int32 EmployeeId = INDEX_NONE;
+		int32 Field = INDEX_NONE;
+		float Score = 0.f;
+		bool bCritical = false;
+		double ReleaseAt = 0.0;
+	};
+	TArray<FPendingResearchOrb> PendingResearchOrbs;
+	// 막대를 0에서 다시 그릴 개발 — 바뀌면 새 개발로 본다
+	int32 ManufacturingStripResearchIndex = INDEX_NONE;
+	bool bManufacturingResultFailure = false;
 	void TryShowManufacturingResearchResult();
 	void TryOpenManufacturingQuantity();
 	UFUNCTION() void OnManufacturingResearchResultClosed(bool bOpenQuantity);
@@ -659,12 +647,6 @@ private:
 	// 경제 잠금/해제 — 해제 시 서버값으로 정정된 다이아 잔액으로 컨티뉴 슬롯 재계산
 	void HandleEconomyReady(bool bReady);
 
-	// 현재 게임 상태에 맞게 ProjectNameBar 텍스트 재동기화
-	void RefreshProjectNameBar();
-
-	// 대기 CTA 티어 텍스트 갱신
-	void UpdateIdleTierText();
-
 	// ===== 상단 프로젝트 스트립 populate (신규) =====
 	// 스테이지 셀 4개를 이름으로 캐시 (NativeConstruct 1회)
 	void CacheStripStageCells();
@@ -693,6 +675,32 @@ private:
 	ECompanyType AppliedOpGradeCompany = ECompanyType::None;
 	// 운영 카드 제목 크기 단계의 기준 = WBP 크기. 줄인 크기가 다음 이름의 기준이 되지 않게 처음 값을 기억한다
 	float OpTitleBaseFontSize = 0.0f;
+	// 운영 카드 표지(둥근 표지 재질 + 틀 크기 주입). 운영과 재출시가 같이 쓴다.
+	void ApplyOpCover(UTexture2D* IconTex);
+
+	// ===== 재출시 =====
+	// 대기 오른쪽 열 [기획안 보기] 아래 [재출시 · N장]. 출시 기록이 없으면 접는다.
+	UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UButtonWidget> RerunEntryButton;
+	// 본사 레벨이 모자랄 때 [재출시] 옆 자물쇠
+	UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UWidget> RerunEntryLockIcon;
+	// 재출시 중 카드의 행동 두 개(운영 종료 자리 대신)와 「자동」 배지
+	UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UWidget> OpRerunButtons;
+	UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UButtonWidget> OpRerunAddButton;
+	UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UButtonWidget> OpRerunBoardButton;
+	UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UWidget> OpRerunAutoBadge;
+	// 재출시 중이고 사무실이 놀고 있으면 운영 카드를 재출시 카드로 쓴다
+	bool IsRerunCardMode() const;
+	void RefreshRerunCard();
+	void ApplyRerunCardLayout(bool bRerunMode);
+	void UpdateRerunCardValues();
+	void RefreshRerunEntry();
+	void OpenRerunPanel();
+	void HandleRerunChanged(int32 ChangedBuildingID);
+	void HandleRerunItemChanged(EItemType Type, int32 NewCount, int32 Delta);
+	bool bRerunCardMode = false;
+	FTimerHandle RerunCardTimer;
+	TMap<FName, ESlateVisibility> RerunHiddenOriginalVisibility;
+	TOptional<FMargin> RerunTimeColumnPadding;
 	// orb 목표 = 스텝 번호(1-based) → Stage{n}Bar 위젯
 	UWidget* GetStripStepBar(int32 StepNumber) const;
 	// 정적 저작 요소가 없는 빌드에서도 나머지 Office HUD는 유지한다. 누락은 바인딩 시 보고한다.
@@ -730,4 +738,6 @@ private:
 	bool bExpansionPreviewShown = false;
 	bool bExpansionAffordInitialized = false;
 	bool bExpansionCanAfford[2] = {false, false};
+	// 부모 NativeDestruct 가 DeactivateWidget 을 불러 NativeOnDeactivated 가 파괴 도중에 돈다 — 그때 확장 구독을 다시 걸지 않게 한다
+	bool bTearingDown = false;
 };

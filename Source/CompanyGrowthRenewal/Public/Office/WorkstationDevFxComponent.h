@@ -237,6 +237,8 @@ private:
 	void StartTicking();
 
 	void BuildLanes();
+	// 좌석 연출을 전부 거둔다 — 구독 해제, 의자·타자 속도 원복, 연출 메시 파괴 후 좌석 목록을 비운다
+	void ClearLanes();
 	bool ResolveLaneAnchors(FWorkstationDevFxLane& Lane) const;
 	void ResolveLaneDiscipline(FWorkstationDevFxLane& Lane) const;
 	void BindLaneWorker(int32 LaneIndex);

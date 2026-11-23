@@ -10,13 +10,12 @@ class UImage;
 class UHorizontalBox;
 class UCommonTextBlock;
 struct FBuildableCardTable;
-struct FEmployeeCardTable;
 struct FWorkstationCardTable;
 struct FDecorationCardTable;
 enum class ELootBoxRarity : uint8;
 enum class EResourceType : uint8;
 
-UCLASS()
+UCLASS(meta=(DisableNativeTick))
 class COMPANYGROWTHRENEWAL_API UCardInfoWidget : public UUserWidget
 {
 	GENERATED_BODY()
@@ -36,7 +35,6 @@ protected:
 public:
 	// virtual — 빌딩 전용 파생(UBuildCardInfoWidget)이 등급 틴트 무력화 + 멀티코스트 처리를 덧붙임.
 	virtual void SetBuildableInfo(const FBuildableCardTable& buildableInfo);
-	void SetEmployeeInfo(const FEmployeeCardTable& employeeInfo);
 	void SetWorkstationInfo(const FWorkstationCardTable& workstationInfo);
 	void SetDecorationInfo(const FDecorationCardTable& decorationInfo);
 

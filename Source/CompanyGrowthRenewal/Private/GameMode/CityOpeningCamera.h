@@ -5,8 +5,8 @@
 
 namespace CityOpeningCamera
 {
-    constexpr float Duration = 6.f;
-    constexpr float FactoryCut = 4.f;
+    constexpr float Duration = 5.f;
+    constexpr float FactoryCut = 3.f;
 
     inline int32 Section(float Seconds)
     {

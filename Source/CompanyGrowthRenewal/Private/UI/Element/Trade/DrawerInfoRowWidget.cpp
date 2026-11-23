@@ -1,9 +1,15 @@
 #include "UI/Element/Trade/DrawerInfoRowWidget.h"
 #include "UI/Element/Buttons/ButtonWidget.h"
+#include "CommonBorder.h"
 #include "CommonTextBlock.h"
 #include "Components/Image.h"
 #include "Components/SizeBox.h"
 #include "Engine/Texture2D.h"
+
+UWidget* UDrawerInfoRowWidget::GetActionButtonWidget() const
+{
+	return ActionButton;
+}
 
 void UDrawerInfoRowWidget::NativeConstruct()
 {
@@ -34,6 +40,9 @@ void UDrawerInfoRowWidget::NativeDestruct()
 void UDrawerInfoRowWidget::SetRow(UTexture2D* Icon, const FText& Number, const FText& Name, bool bDimName,
 	const FText& Detail, const FText& Value, EDrawerRowTone ValueTone)
 {
+	bLocked = false;
+	bEmpty = false;
+	bLineHeight = false;
 	auto ApplyText = [](UCommonTextBlock* Block, const FText& InText)
 	{
 		if (!Block)
@@ -48,7 +57,7 @@ void UDrawerInfoRowWidget::SetRow(UTexture2D* Icon, const FText& Number, const F
 	{
 		if (Icon)
 		{
-			IconImage->SetBrushFromTexture(Icon);
+			IconImage->SetBrushFromTexture(Icon, true);
 			IconImage->SetVisibility(ESlateVisibility::HitTestInvisible);
 		}
 		else
@@ -60,13 +69,13 @@ void UDrawerInfoRowWidget::SetRow(UTexture2D* Icon, const FText& Number, const F
 	ApplyText(NumberText, Number);
 	ApplyText(NameText, Name);
 	bNameDimmed = bDimName;
-	ApplyNameInk();
 	ApplyText(DetailText, Detail);
 	ApplyText(ValueText, Value);
 	if (ValueText)
 	{
 		ValueText->SetColorAndOpacity(InkForTone(ValueTone));
 	}
+	ApplyAppearance();
 }
 
 void UDrawerInfoRowWidget::SetAction(const FText& Label, bool bEnabled)
@@ -77,6 +86,7 @@ void UDrawerInfoRowWidget::SetAction(const FText& Label, bool bEnabled)
 	}
 	ActionButton->SetButtonText(Label);
 	ActionButton->SetIsEnabled(bEnabled);
+	ApplyActionOutline();
 	bHasAction = !Label.IsEmpty();
 	ApplyActionVisibility();
 }
@@ -84,23 +94,64 @@ void UDrawerInfoRowWidget::SetAction(const FText& Label, bool bEnabled)
 void UDrawerInfoRowWidget::SetLocked(bool bInLocked)
 {
 	bLocked = bInLocked;
+	bLineHeight = true;
+	ApplyAppearance();
+}
+
+void UDrawerInfoRowWidget::SetEmptyPlate(bool bShow)
+{
+	bEmpty = bShow;
+	ApplyAppearance();
+}
+
+void UDrawerInfoRowWidget::ApplyAppearance()
+{
 	if (RowHeight)
 	{
-		RowHeight->SetMinDesiredHeight(bLocked ? LockedRowMinHeight : NormalRowMinHeight);
+		RowHeight->SetMinDesiredHeight(bLocked ? LockedRowMinHeight
+			: bLineHeight ? NormalRowMinHeight : OrderRowMinHeight);
 	}
 	if (LockIcon)
 	{
 		LockIcon->SetVisibility(bLocked ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
 	}
+	if (LockPlate)
+	{
+		LockPlate->SetVisibility(bLocked ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+	}
+	if (PlateCellSize)
+	{
+		PlateCellSize->SetVisibility(bLocked ? ESlateVisibility::Collapsed : ESlateVisibility::SelfHitTestInvisible);
+	}
+	if (EmptyPlate)
+	{
+		EmptyPlate->SetVisibility(bEmpty && !bLocked ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+	}
 	ApplyNameInk();
+	ApplyDetailInk();
+	ApplyFace();
+	ApplyActionOutline();
 	ApplyActionVisibility();
 }
 
-void UDrawerInfoRowWidget::SetEmptyPlate(bool bShow)
+void UDrawerInfoRowWidget::ApplyActionOutline()
 {
-	if (EmptyPlate)
+	if (!ActionButton)
 	{
-		EmptyPlate->SetVisibility(bShow ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+		return;
+	}
+	// 처음 손대기 전의 저작 외곽선을 기억해 두고, 빈 줄에서만 끄며 비지 않은 줄에서는 그 값으로 되돌린다
+	if (!bActionOutlineCaptured)
+	{
+		bActionOutlineCaptured = true;
+		bAuthoredActionOutline = ActionButton->GetTextOutlineEnabled();
+		AuthoredActionOutlineSize = ActionButton->GetTextOutlineSize();
+		AuthoredActionOutlineColor = ActionButton->GetTextOutlineColor();
+	}
+	const bool bWantOutline = bAuthoredActionOutline && !bEmpty;
+	if (ActionButton->GetTextOutlineEnabled() != bWantOutline)
+	{
+		ActionButton->SetTextOutlineEnabled(bWantOutline, AuthoredActionOutlineSize, AuthoredActionOutlineColor);
 	}
 }
 
@@ -108,7 +159,24 @@ void UDrawerInfoRowWidget::ApplyNameInk()
 {
 	if (NameText)
 	{
-		NameText->SetColorAndOpacity(bLocked || bNameDimmed ? NameDimInk : NameInk);
+		NameText->SetColorAndOpacity(bLocked ? LockedNameInk
+			: bEmpty ? EmptyNameInk : bNameDimmed ? NameDimInk : NameInk);
+	}
+}
+
+void UDrawerInfoRowWidget::ApplyDetailInk()
+{
+	if (DetailText)
+	{
+		DetailText->SetColorAndOpacity(bEmpty && !bLocked ? EmptyDetailInk : NormalDetailInk);
+	}
+}
+
+void UDrawerInfoRowWidget::ApplyFace()
+{
+	if (RowFace)
+	{
+		RowFace->SetBrush(bEmpty && !bLocked ? EmptyRowBrush : NormalRowBrush);
 	}
 }
 

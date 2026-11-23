@@ -56,6 +56,10 @@ void USettingSegmentRowWidget::NativeDestruct()
 	if (SegmentGroup)
 	{
 		SegmentGroup->OnSelectedButtonBaseChanged.RemoveAll(this);
+		// 선택 필수인 채로 비우면 엔진이 남은 버튼을 재선택한다 — 재구성 때 새 그룹이 같은 버튼을 받으므로 옛 그룹과 끊는다
+		SegmentGroup->SetSelectionRequired(false);
+		SegmentGroup->RemoveAll();
+		SegmentGroup = nullptr;
 	}
 	Super::NativeDestruct();
 }

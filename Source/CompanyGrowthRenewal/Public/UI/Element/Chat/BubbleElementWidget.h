@@ -32,6 +32,9 @@ public:
 	// 아이콘 텍스처 설정 (null 시 폴백 브러시)
 	void SetIconTexture(UTexture2D* InTexture);
 
+	// 데이터 아이콘 브러시 주입. 리소스가 없으면 아이콘을 접는다.
+	void SetIconBrush(const FSlateBrush& InBrush);
+
 	// 셸 + 글리프 일괄 설정. InShell이 null이면 InBGTexture로 폴백
 	void SetBubbleVisual(UMaterialInterface* InShell, UTexture2D* InBGTexture, UTexture2D* InIconTexture);
 

@@ -74,16 +74,26 @@ void UHelpTablePanelWidget::NativeDestruct()
 	if (PrevButton)  { PrevButton->OnClicked.RemoveDynamic(this, &UHelpTablePanelWidget::HandlePrevClicked); }
 	if (NextButton)  { NextButton->OnClicked.RemoveDynamic(this, &UHelpTablePanelWidget::HandleNextClicked); }
 	if (UIE_CloseButton) { UIE_CloseButton->OnCloseClicked.RemoveDynamic(this, &UHelpTablePanelWidget::HandleCloseClicked); }
-	if (AxisGroup)   { AxisGroup->OnButtonBaseClicked.RemoveAll(this); }
+	// 풀에서 다시 꺼낼 때는 ShowHelpTable 이 Configure 를 다시 불러 그룹을 새로 만든다
+	ReleaseAxisGroup();
 	Super::NativeDestruct();
+}
+
+void UHelpTablePanelWidget::ReleaseAxisGroup()
+{
+	if (!AxisGroup) { return; }
+	AxisGroup->OnButtonBaseClicked.RemoveAll(this);
+	// 선택 필수인 채로 비우면 엔진이 남은 버튼을 다시 선택하려 든다 ― 필수를 먼저 풀고 비운다
+	AxisGroup->SetSelectionRequired(false);
+	AxisGroup->RemoveAll();
+	AxisGroup = nullptr;
 }
 
 void UHelpTablePanelWidget::RebuildAxisTabs()
 {
 	if (!AxisBox) { return; }
+	ReleaseAxisGroup();
 	AxisBox->ClearChildren();
-	if (AxisGroup) { AxisGroup->OnButtonBaseClicked.RemoveAll(this); }
-	AxisGroup = nullptr;
 
 	// 고를 게 하나뿐인 전환기는 자리만 먹는다
 	if (!ShouldShowAxisTabs(Info.AxisLabels.Num()))

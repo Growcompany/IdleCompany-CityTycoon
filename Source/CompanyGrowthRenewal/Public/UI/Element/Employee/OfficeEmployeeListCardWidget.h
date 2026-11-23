@@ -60,7 +60,7 @@ protected:
 	UPROPERTY(Transient, meta = (BindWidgetAnim))
 	UWidgetAnimation* LevelUpFloatAnim;
 
-	// 초상화 표시 크기 (소프트웨어 다운스케일에 사용)
+	// 초상화 표시 크기 (공용 초상 캐시의 다운스케일 예산이자 캐시 키)
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Portrait")
 	FVector2D PortraitDisplaySize = FVector2D(120.f, 160.f);
 
@@ -79,7 +79,7 @@ private:
 	// 부서 아이콘 로드
 	void LoadDepartmentIcon(EEmployeeDepartment Department);
 
-	// 초상화 이미지 로드 (Saved/Portraits/{EmployeeID}.png)
+	// 초상화 표시 ― UEmployeeRosterCardWidget::GetCachedPortrait 경유 (없으면 이미지 숨김)
 	void LoadPortraitImage(int32 EmployeeID);
 
 	// 레벨업 가능 여부에 따라 표시 업데이트

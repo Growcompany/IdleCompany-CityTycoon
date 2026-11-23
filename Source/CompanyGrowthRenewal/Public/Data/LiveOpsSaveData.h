@@ -46,4 +46,10 @@ struct FEntryPopupSaveData
 
 	UPROPERTY(SaveGame)
 	FString LastNoticeDayKey;
+
+	UPROPERTY(SaveGame)
+	bool bLaunchGiftMailboxShown = false;
+
+	UPROPERTY(SaveGame)
+	bool bTutorialEndSequenceDone = false;
 };

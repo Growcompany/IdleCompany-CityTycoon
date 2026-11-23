@@ -8,6 +8,7 @@
 
 struct FGameSaveData;
 class UTableManagerSubsystem;
+class UResourceItemManager;
 
 enum class EGoalState : uint8 { Locked, InProgress, ReadyToClaim, Completed };
 
@@ -23,6 +24,37 @@ struct FGoalBoardEntry
 	bool bPracticed = false;
 	int32 ClaimCount = 0;
 };
+
+// 한 번의 [받기]로 받은 결과 ― 연출(자금 토스트)과 로그용
+struct FGoalClaimBatchResult
+{
+	int32 ClaimedCount = 0;
+	int64 RewardMoney = 0;
+};
+
+// 연속 수령 규칙. [받기] 한 번이 받을 수 있는 목표를 이어 받고, 그 전부를 한 스냅샷·한 저장에 담는다.
+namespace CGRGoalClaimBatch
+{
+	// 눌린 목표 뒤에 이어 받는 최대 건수 ― 반복 목표는 받은 직후 다시 준비될 수 있어 상한을 둔다.
+	constexpr int32 MaxFollowUpClaims = 20;
+
+	// 이어 받을 다음 목표 = 보드 순서상 첫 수령 대기 목표 중 보상 Money 가 있는 것. 없으면 INDEX_NONE.
+	inline int32 FindNextClaim(const TArray<FGoalBoardEntry>& Entries)
+	{
+		return Entries.IndexOfByPredicate([](const FGoalBoardEntry& Entry)
+		{
+			return Entry.State == EGoalState::ReadyToClaim && Entry.Row.RewardMoney > 0;
+		});
+	}
+
+	// 이번 묶음에 이미 쌓인 보상에 Reward 를 더해도 보유 Money 가 int64 를 넘지 않는가
+	inline bool CanAddReward(int64 MoneyBefore, int64 PendingReward, int64 Reward)
+	{
+		return MoneyBefore >= 0 && PendingReward >= 0 && Reward > 0
+			&& PendingReward <= MAX_int64 - MoneyBefore
+			&& Reward <= MAX_int64 - MoneyBefore - PendingReward;
+	}
+}
 
 DECLARE_MULTICAST_DELEGATE(FOnGoalBoardChanged);
 
@@ -56,7 +88,10 @@ public:
 	// 준비된 성장 목표 한 건. 안내 시작 여부와 별개라 임의로 스포트라이트를 켜지 않는다.
 	FName GetRecommendedGoalID() const;
 	bool SetActiveGoal(FName GoalID);
-	bool ClaimGoal(FName GoalID, int32 ExpectedClaimCount);
+	// 눌린 목표(화면에 보인 수령 회차 ExpectedClaimCount)를 받는다. MaxFollowUpClaims 만큼 받을 수 있는 목표를 이어 받아
+	// 보상·회차를 한 스냅샷에 담아 1회 저장하고, 보드·자원 변경을 1회 알린다. 저장이 실패하면 아무것도 적용하지 않고 false.
+	bool ClaimGoal(FName GoalID, int32 ExpectedClaimCount, int32 MaxFollowUpClaims = 0,
+		FGoalClaimBatchResult* OutResult = nullptr);
 	int32 GetGuideBuildingIndex(FName GoalID) const;
 	// 직접 따라가는 부서 채용 안내의 대상 회사에서만 제한한다. Count는 자유 채용이다.
 	EProductionDiscipline GetGuidedRecruitDiscipline(int32 BuildingIndex) const;
@@ -101,8 +136,12 @@ private:
 #endif
 
 	void HandleConditionSignal(EMissionConditionType Type, int64 Amount);
+	// 수령 1건을 보드 상태와 보유 Money 에 적용하고 재평가한다(저장·알림 없음 ― ClaimGoal 의 트랜잭션 안에서만 부른다).
+	void ApplyClaimStep(UResourceItemManager& Resources, FName GoalID, const FGoalTable& Row, int32 Count);
 	void HandleResourceChanged(EResourceType Type, int64 NewValue);
 	void RefreshRecommendation();
+	// 자원·아이템·경험치 변경은 한 프레임에 여러 번(직원 수만큼) 온다 ― 전 목표 재평가는 다음 틱 한 번으로 모은다
+	void QueueRefreshRecommendation();
 	bool TickReadiness(float DeltaTime);
 	bool IsGoalAvailable(const FGoalTable& Row) const;
 	bool IsGoalReady(FName GoalID, const FGoalTable& Row) const;
@@ -139,6 +178,7 @@ private:
 	bool bClaimInProgress = false;
 	TSet<FName> DismissedGoalIDs;
 	FTSTicker::FDelegateHandle ReadinessTickerHandle;
+	FTSTicker::FDelegateHandle QueuedRefreshTickerHandle;
 
 	FName TrackedGoalID = NAME_None;
 	int32 TrackedRecruitBuildingIndex = INDEX_NONE;

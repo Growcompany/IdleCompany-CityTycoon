@@ -64,12 +64,16 @@ void UCostActionButtonWidget::NativePreConstruct()
 
 	// 디자이너에서 편집한 DefaultResourceType / DefaultCost를 내부 CostWidget에 전파.
 	// 디자이너 프리뷰에서도 아이콘과 숫자가 즉시 갱신됨.
+	// 런타임에 이미 받은 비용이 있으면 재구성 때 기본값으로 되돌리지 않는다(비용 칩이 제 값을 그대로 다시 그린다).
 	CacheCostWidget();
 	if (CachedCostWidget)
 	{
 		CachedCostWidget->AmountRoundMode = ENumberRoundMode::Ceil; // 비용은 올림(부족 시 "같은데 왜 못 사" 혼동 방지)
-		CachedCostWidget->SetResourceType(DefaultResourceType, true);
-		CachedCostWidget->SetValue(DefaultCost);
+		if (!bHasRuntimeCost || IsDesignTime())
+		{
+			CachedCostWidget->SetResourceType(DefaultResourceType, true);
+			CachedCostWidget->SetValue(DefaultCost);
+		}
 	}
 
 	// Btn은 UCommonButtonBase 체인 → 직접 SetStyle 호출로 종료.
@@ -83,8 +87,8 @@ void UCostActionButtonWidget::NativeConstruct()
 {
 	Super::NativeConstruct();
 
-	// 기본적으로 Enabled 상태로 시작
-	bIsEnabled = true;
+	// 활성 축은 버튼에 남아 있는 상태를 따른다 — 잠근 채 재구성된 버튼을 켜진 것으로 보면 테두리가 밝게 뜨고 펀치가 난다
+	bIsEnabled = Btn ? Btn->GetIsEnabled() : (UpgradeButton ? UpgradeButton->GetIsEnabled() : true);
 
 	// 재구성 시 펀치 상태 초기화 — 첫 갱신은 항상 silent
 	bAffordInitialized = false;
@@ -93,6 +97,11 @@ void UCostActionButtonWidget::NativeConstruct()
 	SetRenderScale(FVector2D(1.f, 1.f));
 
 	CacheCostWidget();
+	// 비용 칩(ResourceWidget)은 자기 NativeConstruct 에서 스스로 펴진다 — 만렙·비용 없음으로 접혀 있던 상태를 되돌린다
+	if (CostWidget && (bIsMaxLevel || bCostChipHidden))
+	{
+		CostWidget->SetVisibility(ESlateVisibility::Collapsed);
+	}
 	UpdateBorderColor();
 
 	// UButton 기반 (구형 WBP)
@@ -208,6 +217,7 @@ void UCostActionButtonWidget::SetCost(int64 Cost, EResourceType ResourceType, bo
 	CurrentCost = Cost;
 	CurrentResourceType = ResourceType;
 	bCheckCurrentCostAffordability = bCheckAfford;
+	bHasRuntimeCost = true;
 
 	// Cast 는 여기서 1회 캐시 (NativeTick 에서 매 프레임 캐스팅 금지)
 	if (!CachedCostWidget)
@@ -291,8 +301,34 @@ void UCostActionButtonWidget::SetCostLabel(const FText& Label)
 	}
 }
 
+void UCostActionButtonWidget::SetCostItem(UTexture2D* Icon, int64 Count)
+{
+	CurrentCost = Count;
+	CurrentResourceType = EResourceType::None;
+	bCheckCurrentCostAffordability = false;
+	bHasRuntimeCost = true;
+	if (!CachedCostWidget)
+	{
+		CacheCostWidget();
+	}
+	if (CachedCostWidget)
+	{
+		CachedCostWidget->SetItemDisplay(Icon, Count);
+	}
+	SetCanAfford(true);
+}
+
+void UCostActionButtonWidget::SetCostDimmed(bool bDimmed, float DimOpacity)
+{
+	if (CostWidget)
+	{
+		CostWidget->SetRenderOpacity(bDimmed ? DimOpacity : 1.0f);
+	}
+}
+
 void UCostActionButtonWidget::SetCostVisible(bool bVisible)
 {
+	bCostChipHidden = !bVisible;
 	if (CostWidget)
 	{
 		CostWidget->SetVisibility(bVisible ? ESlateVisibility::SelfHitTestInvisible : ESlateVisibility::Collapsed);
@@ -311,6 +347,11 @@ void UCostActionButtonWidget::SetMaxLevelState(bool bInIsMaxLevel)
 	if (CostWidget)
 	{
 		CostWidget->SetVisibility(bIsMaxLevel ? ESlateVisibility::Collapsed : ESlateVisibility::SelfHitTestInvisible);
+	}
+	// 만렙 해제는 칩을 다시 편다 — 재구성 때 되돌릴 접힘 상태도 함께 지운다
+	if (!bIsMaxLevel)
+	{
+		bCostChipHidden = false;
 	}
 
 	if (BtnText)

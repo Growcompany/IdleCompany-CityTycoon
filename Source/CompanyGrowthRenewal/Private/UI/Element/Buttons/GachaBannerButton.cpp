@@ -11,18 +11,29 @@ void UGachaBannerButton::NativePreConstruct()
 {
 	Super::NativePreConstruct();
 	RefreshTierIcon();
-	if (SubText)
-	{
-		SubText->SetText(SubTextValue);
-		SubText->SetVisibility(SubTextValue.IsEmpty()
-			? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
-	}
+	ApplySubText();
 	if (CountPlate)
 	{
 		CountPlate->SetVisibility(ESlateVisibility::Collapsed);
 	}
 	RefreshFace();
 	ApplySelectionVisual();
+}
+
+void UGachaBannerButton::SetSubTextValue(const FText& InText)
+{
+	SubTextValue = InText;
+	ApplySubText();
+}
+
+void UGachaBannerButton::ApplySubText()
+{
+	if (SubText)
+	{
+		SubText->SetText(SubTextValue);
+		SubText->SetVisibility(SubTextValue.IsEmpty()
+			? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
+	}
 }
 
 void UGachaBannerButton::NativeOnSelected(bool bBroadcast)

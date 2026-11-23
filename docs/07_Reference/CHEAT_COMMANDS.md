@@ -51,12 +51,13 @@
 | `SideSelectTripCard [CardSlot]` | 운영 | 열려 있는 출장 창에서 카드를 고른다(선발 좌석·판정 밴드가 보이게) | MainMap |
 | `SideFillCrew [BuildingIndex] [Count]` | 운영 | 다른 건물 소속 직원을 그 건물로 옮겨 팀 파워를 올린다(충족 화면 만들기) | MainMap |
 | `SideSetTraining [BuildingIndex] [CourseBest] [Entries]` | 운영 | 연구·입장권을 직접 세운다(음수=그대로). 최종 연구 화면용 | MainMap |
-| `SideSetSkyline [BestFloor] [Entries]` | 운영 | 스카이라인 최고 층·입장권을 직접 세운다(음수=그대로). 보스 앞·100층 화면용 | MainMap |
-| `SideOpenSkyline` | 운영 | 스카이라인 전용 화면을 메뉴 시트 없이 바로 띄운다 | MainMap |
-| `SideOpenFusion` | 운영 | 콜라보 개발 창을 메뉴 시트 없이 바로 띄운다 | MainMap |
-| `SideSetFusion [FusionKey] [Level] [RemainingSeconds]` | 운영 | 콜라보별 레벨·남은 시간 설정. None=진행 슬롯만 비움 | MainMap |
+| `SideSetSkyline <Tower> [BestFloor] [Entries]` | 운영 | 스카이라인 탑 하나의 최고 층과 공용 입장권을 직접 세운다(음수=그대로). 보스 앞·100층 화면용 | MainMap·SkylineMap |
+| `SideSkylineWeeklyReset` | 운영 | 스카이라인 주간 초기화를 지금 강제한다(모든 탑 0층·첫 돌파 보상 다시 받음, 입장권·마지막 탑 유지) | MainMap·SkylineMap |
+| `SideSkylineStressAce <Tower> <Slot> <Name> [Points]` | 운영 | 산업 탑 분야 슬롯 에이스의 이름·분야 점수를 메모리에서 바꾼다(긴 이름·파워 5자리·빈 슬롯 검수용, 저장 안 함) | SkylineMap |
+| `SideOpenSkyline` | 운영 | SkylineMap 으로 바로 전환한다(메뉴 타일과 같은 와이프, 해금 무시) | MainMap |
 | `Ticket [Amt] [Tier]` | 아이템 | 채용권 지급 | 어디서나 |
 | `TraitTicket [Amt] [Tier]` | 아이템 | 건물 특성 뽑기권 지급 | 어디서나 |
+| `RerunTicket [Amt]` | 아이템 | 재출시권 지급 | 어디서나 |
 | `SkinTicket [Amt] [Tier]` | 아이템 | 건물 스킨 뽑기권 지급 | 어디서나 |
 | `Card [Amt] [Tier]` | 아이템 | 잠재 명함 지급 (직원창 잠재 리롤 테스트용) | 어디서나 |
 | `LootRoll [Key] [Tier] [Count]` | 아이템 | 출시 전리품 드랍 롤 시뮬레이션 (지급 없음, 분포 로그만) | 어디서나 |
@@ -101,13 +102,18 @@
 | `Preset_Verify [Row]` | 진행프리셋 | 현재 상태가 프리셋과 정합한지 단언 + 실패 항목 나열 | 어디서나 |
 | `SkipToMission [Row]` | 튜토리얼 | 임의 미션으로 즉시 점프 | 인세션 |
 | `ResetTutorial` | 튜토리얼 | 세이브 삭제 (다음 Play M1부터) | 어디서나 |
-| `CG_PreviewCityOpening` | 튜토리얼 | 세이브 초기화 없이6초 헬기 야경·오전 벽돌공장 페이드 재생 | MainMap_City |
+| `CG_PreviewCityOpening` | 튜토리얼 | 세이브 초기화 없이5초 헬기 야경·오전 벽돌공장 페이드 재생 | MainMap_City |
 | `UnlockGoalBoard` | 미션판 | 미션판 즉시 언락 + 전수 재평가 + 저장 (체인 완주 없이) | 인세션 |
 | `CompleteGoal [Row]` | 미션판 | 지정 미션 강제 충족 (보상 지급 없음 — 수령은 보드에서) | 인세션 |
 | `ResetGoals` | 미션판 | 미션판 초기화 (언락/충족/수령 전부 리셋) + 저장 | 인세션 |
 | `ResetPanelIntro` | 미션판 | 패널 최초 진입 안내(코치마크)를 안 본 상태로 리셋 + 저장 + 제스처 힌트 졸업 카운트(졸음/폭주) 리셋 | 인세션 |
 | `ClockOffset [Seconds]` | LiveOps | 공용 게임 시계의 서버 시각에 디버그 오프셋을 누적 (하루 넘김 = 86400) | 인세션 |
 | `ClockStatus` | LiveOps | 시계 상태 덤프 (동기 여부 / 서버 now / KST 하루·주 키 / 남은 시간 / 오프셋) | 인세션 |
+| `SessionStatus` | LiveOps | 세션(오프라인 기준) 상태 덤프 (열린 계정 / 진행 중 요청 / 열기 저널 / 미동기 온라인 초 / 마지막 오프라인 구간 끝) | 인세션 |
+| `AuthGoogleProbe` | 인증 | Google 계정 선택 → ID 토큰 → `accounts:signInWithIdp` 로 `localId` 확인. 이번 호출로 생긴 Firebase 사용자만 삭제 (스파이크 3-0) | Android 실기기 (비Shipping) |
+| `AuthStatus` | 인증 | 계정 종류·pid 앞 8자·준비/차단/백오프·토큰 저장 위치·레코드 요약·전환 단계·세이브 주인 덤프(토큰 값 없음) | 인세션 |
+| `AuthForgetToken` | 인증 | 저장 토큰만 지우고 다시 로그인 ― 게스트 토큰 소실 재현(새 게스트 + 세이브 재표식) | 인세션 (비Shipping) |
+| `CloudSaveNow` | 인증 | 클라우드 백업 상태 로그 + 지금 1회 업로드(Google 계정만, 서버 60초 쓰로틀 유지) | 인세션 (비Shipping) |
 | `QuestReport [Counter] [Amount]` | LiveOps | 퀘스트 카운터를 강제로 보고 (EQuestCounter 이름 그대로) | 인세션 |
 | `QuestReset` | LiveOps | 퀘스트 원장(일일/주간/업적) 전체 초기화 + 저장 | 인세션 |
 | `QuestStatus` | LiveOps | 일일/주간/업적 행 상태와 활약도 현황 로그 | 인세션 |
@@ -117,23 +123,23 @@
 | `MailSend [DiamondAmount]` | LiveOps | 테스트 우편 1통 발송 (다이아 N + 일반 채용권 5, 7일 만료) | 인세션 |
 | `MailClear` | LiveOps | 우편함 비우기 (글로벌 메일 수신 이력 포함) + 저장 | 인세션 |
 | `MailStatus` | LiveOps | 우편함 통수 + 각 메일 제목/보상 수/만료 시각 로그 | 인세션 |
-| `LiveOpsRefresh` | LiveOps | 운영 콘텐츠(TitleData) 강제 재요청 ― 10분 스로틀 무시 | 인세션 |
+| `LiveOpsRefresh` | LiveOps | 운영 콘텐츠(`GET /config/liveops`) 강제 재요청 ― 10분 스로틀 무시 | 인세션 |
 | `EventPoints [EventId] [Amount]` | LiveOps | 활성 수집 이벤트의 점수를 직접 가산 | 인세션 |
 | `EventStatus` | LiveOps | 활성 이벤트 유형/진행/마일스톤 + 핫타임 배율 + 공지 미읽음 수 로그 | 인세션 |
 | `Acq_Buy [Key]` | 도시인수 | 지정 Key 회사 인수 시도 (자금 차감 + Milking 전환) | MainMap |
 | `Acq_State [Key]` | 도시인수 | 지정 Key 인수 상태 출력 (0=미인수 1=수익중 2=고갈 3=완료) | MainMap |
+| `Acq_Show [Key]` | 도시인수 | 지정 Key 회사를 눌렀을 때와 같은 창 열기(미인수=인수 창, 인수 후=관리 창) | MainMap |
 | `Acq_Demolish [Key]` | 도시인수 | 지정 Key의 회사 철거 = 캐시아웃 (Milking/Depleted 에서 동작 -> Cleared) | MainMap |
 | `Acq_ClearAll` | 도시인수 | 모든 도시 회사 즉시 인수 완료(Cleared) — 건물 사라지고 부지 구매 가능 (자금/상태 무시) | MainMap |
 | `Acq_FillPot [Key] [Pct]` | 도시인수 | Milking 회사의 회수율을 Pct%(기본 90)까지 즉시 진행 (금고만 참, 지갑 무변동) | MainMap |
 | `Plot_OwnAll` | 도시인수 | 모든 도시 부지 즉시 소유 (인접/자금/결제 게이트 우회) + 저장 | MainMap |
+| `CityMapParity` | 도시인수 | 지도와 로드된 부지·회사의 구매 판정 불일치 검사 | MainMap_City |
 | `Day` | 시간대 | 낮으로 고정 (12:00 + 사이클 정지) | TimeCycle 액터 필요 |
 | `Night` | 시간대 | 밤으로 고정 (00:00 + 사이클 정지) | TimeCycle 액터 필요 |
 | `Dusk` | 시간대 | 석양(노을 정점)으로 고정 — 시각은 맵의 황혼 노브에서 파생 | TimeCycleSky 액터 필요 |
 | `Dawn` | 시간대 | 여명(노을 정점)으로 고정 | TimeCycleSky 액터 필요 |
 | `SetTime [H] [M]` | 시간대 | 임의 시각 고정 (+ 사이클 정지) | TimeCycle 액터 필요 |
 | `TimeResume` | 시간대 | 시간 사이클 재개 (고정 해제) | TimeCycle 액터 필요 |
-| `CG_TestBacklogMath` | 백로그 | 순익 지수감쇠 수학 자가검증 (4샘플 로그) | 어디서나 |
-| `CG_DumpBacklog` | 백로그 | 현재 관리 빌딩 백로그 제품 목록 + 순익 합산 출력 | OfficeMap |
 | `CG_DumpUI` | UI디버그 | UIBase 3스택 내용 + 현재 EInputMode 출력 (입력잠금 진단) | 어디서나 |
 | `CG_UnlockInput` | UI디버그 | 입력모드 UI 잠김 시 강제 Normal 복원 (탈출용) | 어디서나 |
 | `CG_HideMesh <부분이름>` | 렌더격리 | 스태틱메시명·액터명·클래스명 부분일치로 프리미티브 숨김 (실기기 GPU 비용 귀속용) | 어디서나 |
@@ -251,10 +257,10 @@
 | `RevenueMax [Amount]` | 모든 빌딩 금고를 건물당 `Amount`원(기본 5,000,000) **절대액**으로 강제 충전 → 돈 버블 전부 표시. 수거는 안 함 | `RevenueMax` / `RevenueMax 10000000` |
 | `SideFillCrew [BuildingIndex] [Count]` | 다른 건물 소속 직원을 그 건물로 **옮긴다**(`AssignEmployeeToBuilding`). 기술 연구소 팀 파워는 소속 전원의 합이라 이걸로 요구치를 넘겨 **충족(그린) 화면**을 만든다. 실행 후 팀 전원·팀 파워·요구치를 로그로 찍는다. ⚠ 원래 건물에서 빠지므로 되돌리려면 반대로 다시 옮길 것 | `SideFillCrew` / `SideFillCrew 2 5` |
 | `SideSetTraining [BuildingIndex] [CourseBest] [Entries]` | 연구(`CourseBest`)·입장권을 세이브에 직접 세운다. 음수는 「그대로」. **최종 연구 화면은 정상 플레이로 못 만든다**(50 과정까지 도전해야 한다) — 검수 전용 통로다. 상한은 `GetCurrentCourse` 가 잡으므로 큰 값을 넣어도 최종 연구에서 멈춘다 | `SideSetTraining -1 50 3` |
-| `SideOpenSkyline` | 스카이라인 전용 풀스크린을 `PushMenuClass` 로 바로 띄운다(메뉴 시트 경로와 같은 스택 — 프롬프트가 아니다). 로비에서 시작하며 사무실 씬·결과 카드는 화면 안 `[개발하기]` 로 간다. 상태는 `SideSetSkyline` 으로 먼저 만들 것 | `SideOpenSkyline` |
-| `SideSetSkyline [BestFloor] [Entries]` | 스카이라인 최고 층·입장권을 세이브에 직접 세운다. 음수는 「그대로」. **보스 게이트 직전(39층)·100층 화면은 정상 플레이로 못 만든다.** 최고 층을 올리면 그 아래 층의 1회성 보상은 「이미 받음」 으로 기록되어, 치트로 올렸다 내려도 같은 층을 두 번 받지 않는다 | `SideSetSkyline 39 2` |
-| `SideOpenFusion` | 콜라보 개발 창을 `PushPromptClass`로 띄운다. 진행·수령 상태는 기존 세이브를 그대로 표시한다 | `SideOpenFusion` |
-| `SideSetFusion [FusionKey] [Level] [RemainingSeconds]` | 해당 콜라보의 레벨과 타이머 설정. 두 숫자의 음수는 유지, 남은 시간 0은 완료 상태다. **수령 시 서버시각 검증은 계속 적용된다.** `FusionKey=None`은 진행 슬롯만 비우며 다른 콜라보 레벨을 바꾸지 않는다. 디버그 변경은 저장된다. 키: `game_platform`, `fintech`, `console`, `smarthome`, `autodrive`, `autosemi`, `smartcar` | `SideSetFusion game_platform 4 0` / `SideSetFusion None` |
+| `SideOpenSkyline` | `TransitionToLevel("SkylineMap")` 으로 전용 맵에 들어간다(메뉴 타일과 같은 경로, 본사 Lv.2 해금 무시). 맵에선 스카이라인 화면 하나만 뜨고 [뒤로]가 MainMap_City 로 돌아온다. SkylineMap 컨트롤러에도 치트 매니저가 있어 상태는 맵 안에서 `SideSetSkyline` 으로 바꿀 수 있다 | `SideOpenSkyline` |
+| `SideSetSkyline <Tower> [BestFloor] [Entries]` | 스카이라인 탑(`Game`·`IT`·`Electronics`·`Automobile`·`AllStar`) 하나의 최고 층과 모든 탑 공용 입장권을 세이브에 직접 세운다. 음수는 「그대로」. 없는 탑 이름이면 가능한 탑 목록을 경고로 남기고 아무것도 바꾸지 않는다. **보스 게이트 직전(39층)·100층 화면은 정상 플레이로 못 만든다.** 최고 층을 올리면 그 탑의 아래 층 첫 돌파 보상은 「이미 받음」 으로 기록되어, 치트로 올렸다 내려도 같은 층을 두 번 받지 않는다(다른 탑 진행은 그대로) | `SideSetSkyline Game 39 2` |
+| `SideSkylineWeeklyReset` | 주 경계(KST 월요일 0시)를 기다리지 않고 스카이라인 주간 초기화를 강제한다 ― 모든 탑의 최고 층 0·첫 돌파 수령 기록 비움 → 다음 등반에서 1층부터 다시 오르고 첫 돌파 보상도 다시 받는다. **입장권·마지막으로 본 탑은 그대로**, 저장된 주 키는 그대로(실제 주 경계 리셋은 `ClockOffset <초>` 로 월요일 0시를 넘겨 확인). 저장 요청 + `OnSideContentChanged` 를 쏴서 로비는 바로, 등반 재생 중이면 결과 확인 뒤 반영된다 | `SideSkylineWeeklyReset` |
+| `SideSkylineStressAce <Tower> <Slot> <Name> [Points]` | 산업 탑(`Game`·`IT`·`Electronics`·`Automobile`)의 `Slot` 번 분야 에이스(0부터)를 찾아 **메모리에서만** 바꾼다 ― 저장 요청 없음, 격리 세이브 캡처용. `Name` 이 `-` 면 이름은 그대로. `Points` > 0 이면 그 분야 점수를 그 값으로(140 ≈ 파워 5자리), 0 이하이면 그 직원의 분야 점수를 전부 0 으로 만들어 **주 분야가 없어진다 = 빈 슬롯**(다른 후보가 있으면 그 사람이 올라온다). 끝나면 `OnSideContentChanged` 를 쏴 로비가 바로 다시 그린다. 그 슬롯에 에이스가 없으면 경고만 남긴다. 콜라보 타워(`AllStar`)는 칸이 빌딩(Slot = 업종 순번)이라 경고만 남기고 거부한다 ― 빌딩 합산을 바꾸려면 업종 탑에 쓴다(2026-10-28) | `SideSkylineStressAce IT 3 남궁현 140` |
 | `SideOpenTrip [BuildingIndex]` | 그 건물의 출장 창(`UI_BusinessTripPanel`)을 띄운다. 인덱스를 생략하면 세이브의 첫 보유 건물. 카드 3장은 자정마다 뽑히고 슬롯 상태는 **세이브가 정한다** — 진행/수령 화면을 보려면 `USideContentSubsystem::Depart`/`ClaimDispatch` 를 원격 파이썬으로 부를 것(둘 다 `BlueprintCallable` 이라 치트가 따로 없다). | `SideOpenTrip` / `SideOpenTrip 2` |
 | `SideSelectTripCard [CardSlot]` | 열려 있는 출장 창에서 `CardSlot` 번째(0-base, 화면 왼쪽부터) 카드를 고른다. **선발 좌석 슬롯과 요구/보유 판정 밴드는 카드가 선택돼야 나오는데, 클릭 말고는 그 상태로 갈 길이 없어 시각 검수가 막혀 있었다(09-26).** 카드의 공개 델리게이트를 그대로 쏘므로 실제 클릭과 **같은 경로**다 — 패널 API 를 새로 열지 않았다. 먼저 `SideOpenTrip` 으로 창을 띄울 것 | `SideSelectTripCard` / `SideSelectTripCard 2` |
 | `SideOpenTraining [BuildingIndex]` | 그 건물의 기술 연구소(`UI_TrainingCenterPanel`)을 띄운다. 인덱스를 생략하면 세이브의 첫 보유 건물. 연구·입장권 **상태는 세이브가 정한다** — 상태를 바꿔 보려면 `USideContentSubsystem::Challenge`/`SweepTraining` 을 원격 파이썬으로 부를 것(둘 다 `BlueprintCallable` 이라 치트가 따로 없다). 건물 이름은 폴백(`건물 N`) — 카드 해석은 허브가 한다 | `SideOpenTraining` / `SideOpenTraining 2` |
@@ -271,6 +277,7 @@
 |--------|------|------|
 | `Ticket [Amount] [Tier]` | 채용권 지급 (기본: 10장, Normal) | `Ticket 30 2` |
 | `TraitTicket [Amount] [Tier]` | 건물 특성 뽑기권 지급 (가챠 풀 플로우 테스트용, 기본 30장) | `TraitTicket` / `TraitTicket 50 0` |
+| `RerunTicket [Amount]` | 재출시권 지급 (재출시 창·관리 창 확인용, 기본 5장). 사용은 본사 Lv.4(`SetHQLv 4`) 이상 | `RerunTicket` / `RerunTicket 20` |
 | `SkinTicket [Amount] [Tier]` | 건물 스킨 뽑기권 지급 (스킨 가챠 풀 플로우 테스트용, 기본 30장) | `SkinTicket` / `SkinTicket 50 1` |
 | `Card [Amount] [Tier]` | 잠재 명함 지급 — 직원창 잠재 리롤 테스트용 (기본 20장씩 3종 전부) | `Card` / `Card 5 2` |
 | `LootRoll [TableKey] [Tier] [Count]` | 출시 전리품 드랍(`DT_LaunchLoot`) 롤 시뮬레이션 — 지급 없이 분포만 로그 (기본 `High` / Tier 10 / 10회) | `LootRoll` / `LootRoll Mid 5 50` |
@@ -389,7 +396,7 @@
 **Country 이름** (공장국): `Korea` / `China` / `Japan` / `Germany` / `USA`
 
 **Resource 이름** (원자재 10종):
-`IronOre` / `Copper` / `Silicon` / `Lithium` / `Oil` / `RareEarth` / `Aluminum` / `Wood` / `Gold` / `DiamondOre`
+`IronOre` / `Copper` / `Silicon` / `Lithium` / `Oil` / `RareEarth` / `Aluminum` / `Gold` / `DiamondOre`
 
 **출력 예시** (`Prod_Country Korea`):
 ```
@@ -582,7 +589,7 @@ Proj_State         // 확인
 |--------|------|------|
 | `SkipToMission [RowName]` | 임의 미션으로 즉시 점프 (선행 상태 시드 + 자원 듬뿍 + 빌딩 체크 포함) | `SkipToMission M4_EnterOffice` |
 | `ResetTutorial` | 세이브 슬롯 삭제 — Stop 후 다시 Play 하면 깨끗한 M1부터 | `ResetTutorial` |
-| `CG_PreviewCityOpening` | 현재 도시에서6초 헬기 야경4초·오전 공장2초 페이드 재생. 건너뛰기 가능, 종료 후 공장 구도로 복귀 | `CG_PreviewCityOpening` |
+| `CG_PreviewCityOpening` | 현재 도시에서5초 헬기 야경3초·오전 공장2초 페이드 재생. 건너뛰기 가능, 종료 후 공장 구도로 복귀 | `CG_PreviewCityOpening` |
 
 `CG_PreviewCityOpening`은 개발 빌드의 자기 도시에서 패널을 닫은 상태로 실행한다. FullTutorial/M1/최초 열람 조건을 우회해 기존 카메라·자막을 그대로 재생한다. 세이브를 삭제하거나 `CityOpening` 열람 기록을 바꾸지 않고, 종료·건너뛰기로 미션 체인을 재시작하지 않는다. 방문·레벨 전환·다른 오프닝·모달/특수 조작 중에는 경고 후 생략한다. 연출 종료 후 같은 명령으로 다시 확인할 수 있다. 새 C++ 빌드와 에디터 재실행이 필요하며 실제 빌드/재생 검증 상태는 `Tools/CityOpening/README.md`에 기록한다.
 
@@ -613,11 +620,12 @@ Proj_State         // 확인
 | 명령어 | 설명 | 예시 |
 |--------|------|------|
 | `ClockOffset [Seconds]` | 서버 시각에 더하는 디버그 오프셋을 **누적**한다. 하루 넘김 재현 = `86400`, 되돌리기 = 같은 값을 음수로 | `ClockOffset 86400` / `ClockOffset -86400` |
-| `ClockStatus` | 시계 상태 한 줄 덤프 — `valid`(권위 여부) / `synced` / `lastSync` / `now` / KST 하루·주 키 / 다음 롤까지 남은 시간 / 현재 오프셋 | `ClockStatus` |
+| `ClockStatus` | 시계 상태 덤프 — `valid`(권위 여부) / `synced` / `lastSync` / `now` / KST 하루·주 키 / 다음 롤까지 남은 시간 / 현재 오프셋, 둘째 줄 `lastSample` / `src`(채택하지 않은 샘플 포함) | `ClockStatus` |
+| `SessionStatus` | 세션(`UPlayerSessionSubsystem`) 상태 한 줄 — `opened`(이번 실행에서 열기가 성공한 계정, `-` = 아직) / `abandoned`(확정 실패·차단으로 포기한 계정) / `openInFlight`·`retry`·`resumeRequested`·`awaitingResume`·`tickInFlight`·`background` / `journal`(응답을 아직 적용 못 한 열기 = 다음 실행이 같은 opId 로 리플레이, `none` = 없음) / `unsynced`(서버 기준점 이후 이 기기에서 돈 시간 ― 다음 열기가 오프라인 초에서 뺀다) / `intervalEnd`(마지막 오프라인 구간 끝, UTC) | `SessionStatus` |
 
-**게임 하루의 기준은 KST(UTC+9) 자정, 권위는 PlayFab 서버 시간이다.** `UGameClockSubsystem` 이 `OnServerTimeReceived` 를 받아 시각을 붙잡고(이후는 `FPlatformTime` 경과로 외삽), 15초 폴링으로 하루/주 키가 실제로 바뀐 순간에만 `OnDayKeyChanged` / `OnWeekKeyChanged` 를 방송한다. 상점 일일/주간 한도 리셋이 이 키를 본다.
+**게임 하루의 기준은 KST(UTC+9) 자정, 권위는 Firebase 서버 시간이다.** `UGameClockSubsystem` 이 Firebase 응답 봉투의 `serverTime` 을 `FCloudHttp::OnServerTimeObserved` 로 받아 단조 규칙으로 시각을 붙잡고(이후는 `FPlatformTime` 경과로 외삽), 15초 폴링으로 하루/주 키가 실제로 바뀐 순간에만 `OnDayKeyChanged` / `OnWeekKeyChanged` 를 방송한다. 첫 샘플은 로그인 직후 `/auth/exchange` 응답이 준다(`LogGameClock: synced ... src=cloud`). 상점 일일/주간 한도 리셋이 이 키를 본다.
 
-> `valid=0` 은 서버 시간을 한 번도 못 받았거나 마지막 동기가 24시간을 넘긴 상태 — 이때는 로컬 UTC 로 폴백한다(상점 리셋만 허용되는 관대함).
+> `valid=0` 은 서버 시간을 한 번도 못 받았거나 마지막 샘플(채택 여부 무관)이 24시간을 넘긴 상태 — 이때는 로컬 UTC 로 폴백한다(상점 리셋만 허용되는 관대함).
 > `ClockOffset` 은 누적이라 두 번 넣으면 이틀이 간다. `ClockStatus` 의 `offset` 으로 현재 누적치를 확인할 것. Shipping 빌드에서는 오프셋이 무시된다.
 > 오프셋으로 날짜를 넘긴 뒤 상점 패널을 다시 열면 일일 한도가 초기화돼 있다 (`CheckAndPerformResets` 가 패널 오픈/구매 시 키를 대조).
 
@@ -658,7 +666,7 @@ Proj_State         // 확인
 
 | 명령어 | 설명 | 예시 |
 |--------|------|------|
-| `MailSend [DiamondAmount]` | 테스트 우편 1통(다이아 N + 일반 채용권 5, 만료 7일)을 시스템 메일로 넣는다. 인자 생략 시 100 | `MailSend` / `MailSend 500` |
+| `MailSend [DiamondAmount]` | 테스트 우편 1통(다이아 N + 일반 채용권 5, 만료 7일)을 시스템 메일로 넣는다. 인자 생략 시 100. 출처 없는 우편이라 서버 경제에서는 다이아·아이템이 지급되지 않는다(2026-11-17) | `MailSend` / `MailSend 500` |
 | `MailClear` | 우편함을 비우고 글로벌 메일 수신 이력(`ConsumedGlobalMailIds`)까지 지운 뒤 저장한다 | `MailClear` |
 | `MailStatus` | 미수령 통수와 각 메일의 제목/보상 개수/만료 시각을 덤프한다 | `MailStatus` |
 
@@ -673,7 +681,7 @@ Proj_State         // 확인
 
 | 명령어 | 설명 | 예시 |
 |--------|------|------|
-| `LiveOpsRefresh` | PlayFab TitleData(`LiveOps.Events` / `LiveOps.Notices` / `LiveOps.Mails`)를 즉시 다시 읽는다. 10분 스로틀을 무시하는 강제 요청 | `LiveOpsRefresh` |
+| `LiveOpsRefresh` | 운영 콘텐츠를 서버 `GET /config/liveops`(Firestore `config/liveops`)에서 즉시 다시 받는다. 10분 스로틀을 무시하는 강제 요청. 바뀐 응답에서 없는 키·파싱/검증 실패 키는 DT 기본값(2026-11-18 3-F) | `LiveOpsRefresh` |
 | `EventPoints [EventId] [Amount]` | 활성 중인 수집 이벤트의 점수를 가산한다. 인자 생략 시 1 | `EventPoints EV_LaunchRush 5` |
 | `EventStatus` | 활성 이벤트별 유형/점수/마일스톤 상태와 현재 핫타임 배율, 공지 미읽음 수를 덤프한다 | `EventStatus` |
 
@@ -685,33 +693,43 @@ Proj_State         // 확인
 
 ---
 
+### 인증 ― Google ID 토큰 스파이크 (FGoogleSignInBridge · 설계서 3단계 §3.8)
+
+| 명령어 | 설명 | 예시 |
+|--------|------|------|
+| `AuthGoogleProbe` | Android Credential Manager 의 "Sign in with Google" 계정 선택 창을 띄워 Google ID 토큰을 받고, 실프로젝트 `accounts:signInWithIdp`(idToken 없이 = 연결이 아닌 로그인)로 `localId` 가 돌아오는지 확인한다. 게임 흐름(로그인·세이브)은 건드리지 않는다 | `adb shell "am broadcast -a android.intent.action.RUN -p com.funquer.companygrowth -e cmd 'AuthGoogleProbe'"` |
+| `AuthStatus` | Firebase 인증 상태를 로그로 덤프한다: 계정 종류(게스트/Google), pid 앞 8자, 준비·차단·백오프 잠금, 토큰 저장 위치(Android SharedPreferences `cgr_auth` / `Saved/Auth/AuthToken.json`)와 레코드 요약, 계정 전환 단계, 세이브 주인 pid. 토큰·uid 값은 남기지 않는다 | `AuthStatus` |
+| `AuthForgetToken` | 저장된 refreshToken 만 지우고 다시 로그인한다 ― 게스트 토큰 소실을 재현해 새 게스트 생성 + 로컬 세이브 재표식(`save owner rebind`)을 확인한다. 비Shipping 전용 | `AuthForgetToken` |
+| `CloudSaveNow` | 클라우드 백업 상태를 로그로 남기고 지금 1회 업로드를 시도한다(Google 연결 계정만, 주기·커밋 조건 무시, 서버 60초 쓰로틀은 그대로). 기대 로그: `[CloudSave] upload send` → `upload ok reason=cheat accepted=1 generation=N`(게스트면 `upload skip block=not-google`). 비Shipping 전용 | `CloudSaveNow` |
+
+**스파이크 3-0 통과 기준 ①~③ 을 한 번에 본다** ― ① 계정 선택 창이 뜬다 ② `[GoogleProbe] OK id token len=…` ③ `[GoogleProbe] OK signInWithIdp localId=xxxxxxxx… isNewUser=…`. 설정값은 `DefaultGame.ini` `[/Script/CompanyGrowthRenewal.FirebaseAuthSubsystem]` 의 `GoogleServerClientId`(웹 OAuth 클라이언트 ID, 따옴표 필수)와 `WebApiKey` 를 읽는다. `GoogleServerClientId` 가 비어 있으면 `미설정` 오류만 남기고 창을 띄우지 않는다.
+
+**뒷정리 규칙 ― 프로브가 만든 사용자만 지운다.** `isNewUser=1` 이고 반환 idToken 페이로드에 `admin` 클레임이 없을 때만 `accounts:delete` 로 그 사용자를 지운다(`cleanup ok`). `isNewUser=0` 이면 그 Google 계정은 이미 Firebase 사용자(실플레이어·운영자 계정일 수 있다)라 지우지 않고 경고만 남긴다 ― 다음 확인은 처음 쓰는 Google 계정으로 할 것. 페이로드를 읽지 못해도 admin 으로 보고 지우지 않는다.
+
+> 토큰은 로그에 남지 않는다(길이만). `localId` 는 앞 8자만.
+> PC·PIE 에서 실행하면 `[GoogleProbe] FAIL id token kind=Unsupported` 로 끝난다(Android 전용). CG Dev 로컬 모드·CF1 캡처 격리 중에는 아무 요청도 보내지 않는다.
+> 실패 로그의 `hint=` 가 1순위 원인이다 ― `INVALID_IDP_RESPONSE` = 토큰 aud 와 웹 클라이언트 ID 불일치, `OPERATION_NOT_ALLOWED` = Firebase 콘솔 Google 제공자 꺼짐. 계정 선택 창이 아예 안 뜨고 `kind=Other`/`NoCredential` 로 끝나면 Firebase 콘솔 Android 앱(`com.funquer.companygrowth`)에 **그 APK 를 서명한 키의 SHA-1** 이 등록돼 있는지 먼저 볼 것(디버그 키와 배포 키는 SHA-1 이 다르다).
+> ProGuard(R8)는 For Distribution 패키징(`assembleRelease`)에서만 돈다 ― 통과 기준 ④ 는 For Distribution 빌드에서 이 치트를 다시 돌려 확인한다.
+
+---
+
 ### 도시 회사 인수 (UCityAcquisitionManager — MainMap)
 
 | 명령어 | 설명 | 예시 |
 |--------|------|------|
 | `Acq_Buy [Key]` | 지정 BuildingKey의 회사를 인수 시도. 자금 충분하면 차감 + Milking 상태 전환 + 저장 | `Acq_Buy 5` |
 | `Acq_State [Key]` | 지정 Key의 인수 상태 출력 (0=NotAcquired 1=Milking 2=Depleted 3=Cleared) | `Acq_State 5` |
+| `Acq_Show [Key]` | 지정 Key 회사를 눌렀을 때와 같은 창을 연다(`UCityAcquisitionManager::OnCompanyClicked` ― 미인수=인수 창, 인수 후=관리 창, 카메라 이동 포함). 화면 검수용. 다른 창이 떠 있으면 열지 않는다 | `Acq_Show 34` |
 | `Acq_Demolish [Key]` | 지정 Key의 회사 철거 = **캐시아웃**. `Milking`/`Depleted` 어디서든 동작 → 금고(판돈)를 Money 로 지급하고 즉시 `Cleared` | `Acq_Demolish 5` |
 | `Acq_ClearAll` | 모든 도시 회사를 즉시 Cleared 로 (자금/현재 상태 무시). 건물 즉시 숨김(데모 연출 없음) + 옥상 비콘 제거 + 부지 구매 게이트 개방 + 저장 | `Acq_ClearAll` |
 | `Acq_FillPot [Key] [Pct]` | `Milking` 회사의 회수율을 `Pct`%(기본 90)까지 즉시 진행. 금고만 차고 지갑은 무변동. 100 이상이면 `Depleted` 전환 | `Acq_FillPot 5` / `Acq_FillPot 5 100` |
 | `Plot_OwnAll` | 스폰된 모든 도시 부지를 즉시 소유 (인접/자금/결제 게이트 우회) + 저장 + 가격 배지 갱신 | `Plot_OwnAll` |
+| `CityMapParity` | 도시 지도와 로드된 부지의 `CanBePurchasedNow`, 회사의 `CanAcquire`를 비교하고 불일치를 로그·화면에 출력. 언로드 부지는 제외 | `CityMapParity` |
 
 > `Acq_Buy`는 `CanAcquire` 검사(상태+자금)를 통과해야 성공 → 성공 시 `1`, 실패 시 `0` 로그. BuildingKey는 스카이라인 빌딩 `BP_MB###` 번호 (1~40). 자금 부족 시 `GrantRes Rich` 또는 `Money` 로 충전 후 재시도.
 > **금고(판돈) 모델** — 드립은 Money 로 직행하지 않고 회사 금고에만 쌓인다. 지갑 지급 지점은 `Demolish`(캐시아웃) 하나뿐이라 `Acq_FillPot` 은 회수율만 밀어 올리고 잔액을 안 건드린다. 총 회수액은 인수 시점에 `YieldMin~YieldMax` 로 굴려져 확정되며, 그 뒤로는 시간이 지나면 반드시 100% 까지 찬다 (파산 판정은 2026-08-07 폐지).
 > **회수 완주 검증 레시피** = `Acq_Buy K` → `Acq_FillPot K 100`(즉시 `Depleted` 전환) → `Acq_Demolish K`(금고 전액 지급 확인). 티어가 높으면 자연 회수는 수 시간~24시간이 걸리므로 `Acq_FillPot` 이 사실상 필수다.
 > **도시 통째 접수** = `Acq_ClearAll` (회사 다 정리 → 건물 사라짐) 후 `Plot_OwnAll` (땅 다 인수). `Acq_ClearAll`은 `Demolish`(층별 붕괴 연출 + 금고 캐시아웃)와 달리 연출/지급 없이 상태 무관하게 전 회사를 한 번에 즉시 숨김 처리하고, 회사별 `OnCompanyCleared` 를 브로드캐스트해 비콘/부지 게이트를 갱신한다. `Plot_OwnAll`은 `SpawnManager`가 캐시한 모든 부지를 `SetOwnedState(true)` 로 전환하며, 세이브는 `GatherOwnedPlotIds`(현재 `IsOwned()` 부지 수집) 단일 소스를 그대로 탄다.
-
----
-
-### 백로그 수학 검증
-
-| 명령어 | 설명 | 예시 |
-|--------|------|------|
-| `CG_TestBacklogMath` | 백로그 순익 지수감쇠 수학 자가검증 — peak100 cost10 반감기600 기준 4샘플(t=0/60/600/3600) 로그 출력 | `CG_TestBacklogMath` |
-| `CG_DumpBacklog` | 현재 관리 빌딩의 백로그 제품 전체(PID/경과시간/peak/cost/순익) + 빌딩 합산 순익 출력 | `CG_DumpBacklog` |
-
-> 기댓값: t=0 ~90 / t=60 ~78.8 / t=600 ~40 / t=3600 ~0. `ComputeProductNetPerSec` 단위 검증용.
-> `CG_DumpBacklog`는 OfficeMap에서 현재 관리 빌딩(`GetCurrentManagedBuildingIndex`)의 백로그 제품 전체를 순회 — 백로그 자동화 배선 검증용.
 
 ---
 
@@ -818,7 +836,7 @@ Output Log 에서 `BALV` 로 필터하거나 `Saved/Logs/CompanyGrowthRenewal.lo
 - **자동 착석이 전제.** 책상 미배정 직원은 Stage 전환에서 텔레포트에 실패해 Idle 로 되돌아가고 기여 루프가 통째로 안 돈다(점수가 "조용한 0"). 치트가 시작 시 `UOfficeManager::AutoSeatEmployee` 로 미착석 직원만 앉힌다. 배치된 책상이 하나도 없으면 **아무 `[BALV]` 도 안 내고 경고만** 남기고 중단하고, 좌석이 모자라 일부만 앉으면 `⚠ 좌석 부족` 경고를 남긴다.
 - ⚠ **착석 판정은 좌석 역조회(`FindWorkstationByEmployeeID`)로만 한다.** `FEmployeeInstance::bIsAssigned` 는 "이 빌딩에 배치됨" 플래그지 "책상에 앉음" 이 아니다 — 그걸로 판정하면 전원이 '기존 착석' 으로 스킵돼 AutoSeat 가 한 번도 안 돌고, 좌석 없이 30판이 조용히 0점을 낸다(2026-08-02 실측 사고).
 - **`typing=` / `desk=` 가 표본 유효성 지표다.** 각 판에서 (책상 보유 && Stage && Typing) 인 인원의 최대치. `typing=0` 이면 아무도 기여하지 않은 판이라 `pass=0` 은 밸런스가 아니라 셋업 실패다 — 통과율 분모에 넣으면 안 된다(파서가 자동 제외).
-- **모달 자동 해소.** 개발 ~40% 지점의 부스트 도박은 `ResolveBoostGamble(false)`(항상 안전), 트레이트 이벤트는 `HandleEventChoice(0)`(항상 첫 선택지)로 고정 처리한다. 이게 없으면 `SimultaneousTimerTick` 이 카운트다운을 건너뛰어 타이머가 영구 정지한다. **정책을 바꾸면 무탭 기준선이 흔들리므로 고정.**
+- **이벤트 자동 해소.** 프로젝트 선택지 이벤트는 `HandleEventChoice(0)`(항상 첫 선택지)로 고정 처리한다. 선택 대기 중에는 `SimultaneousTimerTick`이 카운트다운을 건너뛴다. **정책을 바꾸면 무탭 기준선이 흔들리므로 고정.**
 - **실행 중 화면을 건드리지 말 것** — 탭 입력이 섞이면 무탭 측정이 아니게 된다. `slomo 10` 으로 가속 가능(폴링이 월드 타임 기준이라 판정 지연이 안 늘어난다).
 - **개발비가 판마다 나간다.** Project001(Game) 기준 700 × N. 부족해지면 착수가 조용히 실패하는데, 치트가 `IsStageInProgress()` 로 잡아 중단 + 사유 로그를 남긴다. 미리 `Money 1000000` 을 권장.
 - `timeout=1` 인 판은 예산(듀레이션×3+30초) 초과로 강제 종료된 판 = **신뢰할 수 없는 표본**. `GateRunDone` 의 `n` 과 `req` 가 다르면 부분 실행이다.

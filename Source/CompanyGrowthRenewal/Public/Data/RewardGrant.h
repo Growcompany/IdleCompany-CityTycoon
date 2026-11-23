@@ -3,28 +3,46 @@
 #include "CoreMinimal.h"
 #include "Engine/GameInstance.h"
 #include "Table/MissionTable.h"
+#include "Data/RewardClaimTransaction.h"
 #include "Manager/ResourceItemManager.h"
 #include "Manager/ItemInventoryManager.h"
 
-// 라이브옵스 보상 지급의 단일 경계 — 출석/퀘스트/우편/이벤트가 전부 이 함수만 부른다
-struct FRewardGrant
+/** 무작위 드랍 출처 1개 = 출처 키 + 그 출처에서 클라가 굴린 보상(고정 몫은 서버가 정하므로 넣지 않는다) */
+struct FRolledRewardSource
 {
-	static void Commit(UGameInstance* GI, const TArray<FMissionReward>& Rewards)
-	{
-		if (!GI) return;
-		for (const FMissionReward& R : Rewards)
-		{
-			// 데이터/호출부 실수를 지급 시점에 크게 알린다 (스펙 §0.5)
-			ensureMsgf(R.ResourceType != EResourceType::Money, TEXT("FRewardGrant::Commit: Money reward is forbidden"));
-		}
+	FString Source;
+	TArray<FMissionReward> Rolled;
+};
 
-		// 지급 경계 — Cloud Function 으로 옮길 때 이 블록만 바뀐다
-		UResourceItemManager* ResMgr = GI->GetSubsystem<UResourceItemManager>();
-		UItemInventoryManager* ItemMgr = GI->GetSubsystem<UItemInventoryManager>();
-		for (const FMissionReward& R : Rewards)
-		{
-			if (ResMgr && R.ResourceType != EResourceType::None && R.Amount > 0) ResMgr->StoreResource(R.ResourceType, R.Amount, /*bShouldSave=*/false);
-			if (ItemMgr && R.ItemType != EItemType::None && R.ItemAmount > 0) ItemMgr->AddItem(R.ItemType, R.ItemAmount, /*bShouldSave=*/false);
-		}
-	}
+/**
+ * 보상 지급의 단일 경계 — 출석/퀘스트/우편/이벤트/출시·인수 전리품/본사 레벨업/채용 정원/출장·연구소·스카이라인이 전부 이 함수만 부른다.
+ * - 로컬 경제: 기기 매니저에 바로 지급한다.
+ * - 서버 경제(`UCGDevSettings::IsServerEconomy`): 서버가 들고 있는 몫(다이아·아이템)은 출처 키만 `POST /reward/claim` 으로
+ *   보내고 응답 state 로 반영된다. 서버가 들고 있지 않은 자원(벽돌·원자재)만 기기에 바로 지급한다.
+ */
+struct COMPANYGROWTHRENEWAL_API FRewardGrant
+{
+	/**
+	 * ServerSources = 이 보상의 출처 키(`CloudRewardSource::*`). 수령 표시를 저장하기 **전에** 불러야 한다 ―
+	 * 서버 저널이 같은 세이브 스냅샷에 실린다.
+	 */
+	static void Commit(UGameInstance* GI, const TArray<FMissionReward>& Rewards, const TArray<FString>& ServerSources);
+
+	/**
+	 * 출처 없는 지급(로컬 경제 쿠폰·치트 우편). 서버 경제에서는 서버 몫을 기기에 넣지 않는다 ―
+	 * 서버 원장에 없는 다이아·아이템은 다음 상태 동기화가 지우는 유령이고, 기기 몫(벽돌·원자재)만 준다.
+	 */
+	static void Commit(UGameInstance* GI, const TArray<FMissionReward>& Rewards);
+
+	/**
+	 * 클라가 굴린 드랍이 있는 지급. Rewards = 지급·표시할 전부, RolledSources = 서버 출처마다 그 출처에서 굴린 몫.
+	 * 서버는 출처의 고정 몫(본사 레벨업 티켓 등)을 스스로 정하고 굴린 몫은 드랍 표 상한으로만 검증한다.
+	 */
+	static void CommitRolled(UGameInstance* GI, const TArray<FMissionReward>& Rewards, const TArray<FRolledRewardSource>& RolledSources);
+
+	/** 서버가 들고 있는 몫(다이아·아이템)이 있는가 ― 없으면 서버에 보낼 출처도 없다(서버 카탈로그에 그 출처가 없다) */
+	static bool HasServerShare(const TArray<FMissionReward>& Rewards);
+
+	/** 서버로 보낼 롤 결과 = 서버 몫만 종류별로 합친다(키 = "Diamond" 또는 EItemType 식별자). 기기 몫·0 수량은 빠진다 */
+	static FRewardClaimRoll ToClaimRoll(const FString& Source, const TArray<FMissionReward>& Rolled);
 };

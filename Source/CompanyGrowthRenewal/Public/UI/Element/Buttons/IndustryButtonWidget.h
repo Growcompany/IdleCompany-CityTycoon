@@ -79,7 +79,5 @@ private:
 	// ApplyCompanyInfo 가 산출한 명도 적용 면색 — 눌림 복귀 기준값.
 	FLinearColor CachedFaceColor = FLinearColor::White;
 
-	FLinearColor GlyphAccentColor = FLinearColor::White;
-
 	bool bIndustryLocked = false;
 };

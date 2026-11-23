@@ -15,7 +15,7 @@ class UEmployeeManager;
 /**
  * 사무실 직원 패널 성장 탭의 능력치 한 행 (UIE_OfficeEmployeeStatRow).
  * 아이콘 웰 · 이름 + 「Lv.N」 배지 → 한 줄 설명 → 「현재 > 다음」 → ★보너스(0이면 접힘) · 오른쪽 SP 투자 버튼(UIE_EmployeeStatInvestButton).
- * 표시 로직은 직원창 RefreshHeroStats / HandleStatPlusClicked 와 같은 헬퍼를 쓴다.
+ * 표시 로직은 직원창 RefreshHeroStats / TryAllocateSelectedStatPoint 와 같은 헬퍼를 쓴다.
  */
 UCLASS()
 class COMPANYGROWTHRENEWAL_API UOfficeEmployeeStatRowWidget : public UCommonUserWidget
@@ -95,5 +95,16 @@ private:
 	void ApplyStaticContent();
 	void StepValueCount();
 	void StopValueCount();
+
+	// 짧게 누르면 뗄 때(OnClicked) 1회, 0.3초 이상 누르면 0.1초 간격 반복 (직원창 능력치 + 버튼과 같은 규칙).
+	// 누름만으로는 투자하지 않아 버튼 위에서 시작한 스크롤 끌기는 캡처 손실로 투자 없이 멈춘다
+	void HandleInvestPressed();
 	void HandleInvestClicked();
+	bool TryInvest();
+	void StopInvestHold();
+	void StepInvestHold();
+	FTimerHandle InvestHoldTimer;
+	FName InvestHoldMissionID = NAME_None;
+	// 이번 누름에서 홀드 타이머가 한 번이라도 터졌는지 ― 손 뗌이 클릭보다 먼저 오므로 멈춤에서 지우지 않는다
+	bool bInvestHoldFired = false;
 };

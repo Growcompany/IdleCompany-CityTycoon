@@ -166,6 +166,10 @@ public:
     UFUNCTION(BlueprintCallable, Category = "Camera")
     virtual void FocusOnLocation(const FVector& TargetLocation, float DesiredDistance = 0.f);
 
+    // FocusOnLocation 의 즉시 정착판 — 로딩 화면이 걷히는 순간 이미 그 구도여야 하는 자리용.
+    UFUNCTION(BlueprintCallable, Category = "Camera")
+    bool SnapFocusOnLocation(const FVector& TargetLocation, float DesiredDistance = 0.f);
+
     // 범용 Actor 포커스 (바운딩 박스 기반 화면 비율 계산)
     // bTrackOcclusion=false 면 가림 고스트를 켜지 않는다(로딩 뒤 초기 포커스용).
     UFUNCTION(BlueprintCallable, Category = "Camera")

@@ -1,7 +1,19 @@
 #include "UI/Element/Buttons/MenuSheetTileWidget.h"
 
+#include "CommonTextBlock.h"
 #include "Components/Image.h"
 #include "Materials/MaterialInterface.h"
+
+void UMenuSheetTileWidget::SetLocked(bool bInLocked, const FText& Reason)
+{
+	Super::SetLocked(bInLocked, Reason);
+
+	// 라벨은 구성 뒤 SetButtonText 로 바뀔 수 있다 ― 잠글 때마다 지금 이름을 옮긴다
+	if (bInLocked && IsValid(LockNameText))
+	{
+		LockNameText->SetText(GetTileLabel());
+	}
+}
 
 void UMenuSheetTileWidget::NativePreConstruct()
 {
@@ -19,5 +31,10 @@ void UMenuSheetTileWidget::NativePreConstruct()
 		UObject* GlyphResource = IsValid(IconImage) ? IconImage->GetBrush().GetResourceObject() : nullptr;
 		LockedIconImage->SetBrushResourceObject(GlyphResource);
 		LockedIconImage->SetVisibility(GlyphResource ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+	}
+
+	if (IsValid(LockNameText))
+	{
+		LockNameText->SetText(GetTileLabel());
 	}
 }

@@ -131,10 +131,6 @@ public:
 	// 튜토리얼 하이라이트용 — 현재 표시 중인 첫 버블 위젯(없으면 null)
 	UWidget* GetFirstBubbleWidget() const;
 
-	// 튜토리얼 하이라이트용 — 특정 앵커 키(책상 UniqueID)의 버블 위젯 반환(없으면 null).
-	// 스포트라이트가 고른 책상과 링을 정합시키기 위해 사용.
-	UWidget* GetBubbleWidgetForAnchor(int32 Key) const;
-
 	// 버블이 아직 없는 건물의 앵커가 화면 안인지 미리 조회 — 동시 표시 상한 경합에서
 	// 화면 밖 건물이 슬롯을 먹지 않게 InGameLayer 가 쓴다.
 	// 컨테이너가 매 틱 가시성을 정할 때 쓰는 것과 같은 투영·같은 여유값이므로 선택과 표시가 갈라질 수 없다.

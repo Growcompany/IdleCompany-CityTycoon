@@ -3,25 +3,21 @@
 #include "Engine/Engine.h"
 #include "Engine/World.h"
 #include "Engine/GameInstance.h"
+#include "Table/GachaOddsTable.h"
+#include "Utils/GachaOddsMath.h"
 
-// 파일 고유 네임스페이스 — 익명 ns 상수는 유니티 빌드 TU 병합 시 타 cpp 와 재정의 충돌한다
+#if WITH_DEV_AUTOMATION_TESTS
+// 파일 고유 네임스페이스 — 익명 ns 는 유니티 빌드 TU 병합 시 타 cpp 와 재정의 충돌한다
 namespace PotentialOdds
 {
-	struct FBaseChance
-	{
-		ELootBoxRarity Rarity;
-		float Percent;
-	};
-
-	// 등급 계산의 기본 확률 (높은 등급부터). 재설정 결과와 실효 상승 확률 계산이 함께 사용한다.
-	static const FBaseChance BaseTable[] = {
-		{ ELootBoxRarity::Legendary,  0.5f },
-		{ ELootBoxRarity::Epic,       2.0f },
-		{ ELootBoxRarity::Rare,       7.5f },
-		{ ELootBoxRarity::Unusual,   20.0f },
-		{ ELootBoxRarity::Common,    70.0f },
-	};
+	static TWeakObjectPtr<UTableManagerSubsystem> TableManagerOverride;
 }
+
+void UEmployeePotentialHelper::SetTableManagerOverride(UTableManagerSubsystem* Tables)
+{
+	PotentialOdds::TableManagerOverride = Tables;
+}
+#endif
 
 namespace
 {
@@ -41,6 +37,12 @@ namespace
 	// BlueprintFunctionLibrary static 함수에서 GameInstance/Subsystem 접근 헬퍼
 	UTableManagerSubsystem* GetTableMgrForPotential()
 	{
+#if WITH_DEV_AUTOMATION_TESTS
+		if (UTableManagerSubsystem* Override = PotentialOdds::TableManagerOverride.Get())
+		{
+			return Override;
+		}
+#endif
 		if (!GEngine) return nullptr;
 		for (const FWorldContext& Ctx : GEngine->GetWorldContexts())
 		{
@@ -57,6 +59,27 @@ namespace
 			}
 		}
 		return nullptr;
+	}
+}
+
+namespace PotentialOdds
+{
+	// 일반 → 레전드 순, 0% 등급 제외. 매니저·행이 없으면 빈 표 + Warning ― 코드 폴백 값 없음
+	TArray<FGachaRarityChance> LoadTable(FName RowId)
+	{
+		const UTableManagerSubsystem* Mgr = GetTableMgrForPotential();
+		if (!Mgr)
+		{
+			UE_LOG(LogTemp, Warning, TEXT("[EmployeePotential] TableManager 없음 ― %s 확률표가 비어 있습니다"), *RowId.ToString());
+			return {};
+		}
+		const FGachaRarityOddsRow* Row = Mgr->FindGachaRarityOdds(RowId);
+		return Row ? GachaOddsMath::ToChanceArray(*Row) : TArray<FGachaRarityChance>();
+	}
+
+	ELootBoxRarity RollMain(const TArray<FGachaRarityChance>& MainTable, ELootBoxRarity MaxAchievedRarity)
+	{
+		return LimitPotentialRarityIncrease(GachaOddsMath::RollFromTable(MainTable, FMath::FRand()), MaxAchievedRarity);
 	}
 }
 
@@ -85,7 +108,14 @@ int32 UEmployeePotentialHelper::GetAdditionalSlotsForRank(EEmployeeRank Rank)
 
 bool UEmployeePotentialHelper::ResetPotentialAbility(FPotentialAbility& InOutPotential, int32 AvailableSlots, ELootBoxRarity MaxCeiling)
 {
-	ELootBoxRarity NewRarity = RollPotentialRarity(InOutPotential.MaxAchievedRarity);
+	const TArray<FGachaRarityChance> MainTable = PotentialOdds::LoadTable(GachaOddsRows::PotentialMain);
+	if (MainTable.IsEmpty())
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[EmployeePotential] 잠재 확률표가 비어 재설정하지 않습니다"));
+		return false;
+	}
+
+	ELootBoxRarity NewRarity = PotentialOdds::RollMain(MainTable, InOutPotential.MaxAchievedRarity);
 
 	// 큐브 등급 상한 클램프 — 단 래칫(MaxAchievedRarity) 아래로는 못 내림: 낮은 큐브는 위로 못 밀 뿐, 달성 등급을 하락시키지 않음
 	const ELootBoxRarity EffectiveCeiling = static_cast<uint8>(MaxCeiling) > static_cast<uint8>(InOutPotential.MaxAchievedRarity)
@@ -113,7 +143,14 @@ bool UEmployeePotentialHelper::ResetPotentialAbility(FPotentialAbility& InOutPot
 
 bool UEmployeePotentialHelper::ResetAdditionalOption(FAdditionalOption& InOutAdditional, int32 AvailableSlots)
 {
-	ELootBoxRarity NewRarity = RollAdditionalRarity();
+	const TArray<FGachaRarityChance> AdditionalTable = PotentialOdds::LoadTable(GachaOddsRows::PotentialAdditional);
+	if (AdditionalTable.IsEmpty())
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[EmployeePotential] 추가 옵션 확률표가 비어 재설정하지 않습니다"));
+		return false;
+	}
+
+	const ELootBoxRarity NewRarity = GachaOddsMath::RollFromTable(AdditionalTable, FMath::FRand());
 	InOutAdditional.CurrentRarity = NewRarity;
 
 	InOutAdditional.Options.Empty();
@@ -127,32 +164,21 @@ bool UEmployeePotentialHelper::ResetAdditionalOption(FAdditionalOption& InOutAdd
 
 ELootBoxRarity UEmployeePotentialHelper::RollPotentialRarity(ELootBoxRarity MaxAchievedRarity)
 {
-	const float Roll = FMath::FRand() * 100.0f;
-
-	ELootBoxRarity NewRarity = ELootBoxRarity::Common;
-	float Cumulative = 0.f;
-	for (const PotentialOdds::FBaseChance& Entry : PotentialOdds::BaseTable)
-	{
-		Cumulative += Entry.Percent;
-		if (Roll < Cumulative)
-		{
-			NewRarity = Entry.Rarity;
-			break;
-		}
-	}
-
-	return LimitPotentialRarityIncrease(NewRarity, MaxAchievedRarity);
+	const TArray<FGachaRarityChance> MainTable = PotentialOdds::LoadTable(GachaOddsRows::PotentialMain);
+	// 표가 없으면 달성 등급 그대로 ― 재설정 경로는 ResetPotentialAbility 가 먼저 막는다
+	return MainTable.IsEmpty() ? MaxAchievedRarity : PotentialOdds::RollMain(MainTable, MaxAchievedRarity);
 }
 
 TArray<FPotentialRarityOdds> UEmployeePotentialHelper::GetBaseRarityOdds()
 {
+	const TArray<FGachaRarityChance> MainTable = PotentialOdds::LoadTable(GachaOddsRows::PotentialMain);
 	TArray<FPotentialRarityOdds> Out;
-	for (const PotentialOdds::FBaseChance& Entry : PotentialOdds::BaseTable)
+	Out.Reserve(MainTable.Num());
+	for (int32 Index = MainTable.Num() - 1; Index >= 0; --Index)
 	{
-		FPotentialRarityOdds Row;
-		Row.Rarity = Entry.Rarity;
-		Row.Percent = Entry.Percent;
-		Out.Add(Row);
+		FPotentialRarityOdds& Row = Out.AddDefaulted_GetRef();
+		Row.Rarity = MainTable[Index].Rarity;
+		Row.Percent = MainTable[Index].Percent;
 	}
 	return Out;
 }
@@ -165,7 +191,7 @@ TArray<FPotentialRarityOdds> UEmployeePotentialHelper::GetEffectiveRarityOdds(EL
 	const uint8 EffectiveCeiling = FMath::Max(static_cast<uint8>(CardCeiling), Achieved);
 
 	TMap<uint8, float> Folded;
-	for (const PotentialOdds::FBaseChance& Entry : PotentialOdds::BaseTable)
+	for (const FGachaRarityChance& Entry : PotentialOdds::LoadTable(GachaOddsRows::PotentialMain))
 	{
 		const uint8 Progressed = static_cast<uint8>(LimitPotentialRarityIncrease(Entry.Rarity, MaxAchievedRarity));
 		Folded.FindOrAdd(FMath::Min(Progressed, EffectiveCeiling)) += Entry.Percent;
@@ -188,13 +214,8 @@ TArray<FPotentialRarityOdds> UEmployeePotentialHelper::GetEffectiveRarityOdds(EL
 
 ELootBoxRarity UEmployeePotentialHelper::RollAdditionalRarity()
 {
-	float Roll = FMath::FRand() * 100.0f;
-
-	if (Roll < 0.3f) return ELootBoxRarity::Legendary;
-	if (Roll < 1.5f) return ELootBoxRarity::Epic;
-	if (Roll < 7.0f) return ELootBoxRarity::Rare;
-	if (Roll < 25.0f) return ELootBoxRarity::Unusual;
-	return ELootBoxRarity::Common;
+	// 빈 표는 일반 등급(RollFromTable) ― 재설정 경로는 ResetAdditionalOption 이 먼저 막는다
+	return GachaOddsMath::RollFromTable(PotentialOdds::LoadTable(GachaOddsRows::PotentialAdditional), FMath::FRand());
 }
 
 void UEmployeePotentialHelper::GetValueRangeForRarity(ELootBoxRarity Rarity, float& OutMin, float& OutMax)
@@ -319,8 +340,15 @@ FText UEmployeePotentialHelper::GetPotentialOptionDescription(const FPotentialOp
 
 float UEmployeePotentialHelper::GetRarityUpgradeChancePercent(ELootBoxRarity CurrentRarity, ELootBoxRarity MaxAchievedRarity, ELootBoxRarity CardCeiling)
 {
+	const TArray<FPotentialRarityOdds> Effective = GetEffectiveRarityOdds(MaxAchievedRarity, CardCeiling);
+	if (Effective.IsEmpty())
+	{
+		// 표가 없을 때 100% 로 보이지 않게 한다
+		return 0.f;
+	}
+
 	float StayOrBelow = 0.f;
-	for (const FPotentialRarityOdds& Row : GetEffectiveRarityOdds(MaxAchievedRarity, CardCeiling))
+	for (const FPotentialRarityOdds& Row : Effective)
 	{
 		if (static_cast<uint8>(Row.Rarity) <= static_cast<uint8>(CurrentRarity))
 		{

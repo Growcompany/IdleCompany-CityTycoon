@@ -1,5 +1,6 @@
 #include "UI/Panel/PitchBoardWidget.h"
 #include "UI/UIBase.h"
+#include "UI/UISoundTags.h"
 #include "UI/Element/Common/ModalFrameWidget.h"
 #include "Manager/PanelIntroSubsystem.h"
 #include "TimerManager.h"
@@ -18,13 +19,15 @@
 #include "Manager/ManufacturingDevelopmentManager.h"
 #include "Manager/ProductionOrderManager.h"
 #include "Manager/SaveLoadManager.h"
+#include "Manager/SoundManagerSubsystem.h"
 #include "Manager/TableManagerSubsystem.h"
 #include "Manager/UIManagerSubsystem.h"
 #include "Table/ProjectGenreTable.h"
 #include "UI/Element/Buttons/CloseButtonWidget.h"
 #include "UI/Element/Buttons/ButtonWidget.h"
 #include "UI/Element/Cards/ItemCardWidget.h"
-#include "UI/Element/Common/LaunchLootOddsWidget.h"
+#include "UI/Panel/ProbabilityInfo/ProbabilityInfoPanelWidget.h"
+#include "UI/Panel/ProbabilityInfo/ProbabilityInfoSpecBuilders.h"
 #include "UI/Element/Office/OfficeRequestCardWidget.h"
 #include "UI/Element/Office/PitchTileWidget.h"
 #include "UI/Element/Office/PitchTierTabWidget.h"
@@ -53,6 +56,10 @@
 #include "Manager/OverseasActions.h"
 #include "Manager/WorldFactoryManager.h"
 #include "Materials/MaterialInstanceDynamic.h"
+
+#if WITH_EDITOR
+#include "TextureCompiler.h"
+#endif
 
 namespace
 {
@@ -100,8 +107,7 @@ void UPitchBoardWidget::NativeConstruct()
 		ManufacturingPlusButton->OnPressed().AddUObject(this, &UPitchBoardWidget::HandleManufacturingPlusPressed);
 		ManufacturingPlusButton->OnReleased().AddUObject(this, &UPitchBoardWidget::HandleManufacturingStepReleased);
 	}
-	if (MfgPresetQuarterButton) MfgPresetQuarterButton->OnClicked().AddUObject(this, &UPitchBoardWidget::HandleManufacturingQuarter);
-	if (MfgPresetHalfButton) MfgPresetHalfButton->OnClicked().AddUObject(this, &UPitchBoardWidget::HandleManufacturingHalf);
+	if (ManufacturingMinButton) ManufacturingMinButton->OnClicked().AddUObject(this, &UPitchBoardWidget::HandleManufacturingMin);
 	if (ManufacturingMaxButton) ManufacturingMaxButton->OnClicked().AddUObject(this, &UPitchBoardWidget::HandleManufacturingMax);
 	if (ManufacturingReserveButton) ManufacturingReserveButton->OnClicked().AddUObject(this, &UPitchBoardWidget::HandleManufacturingReserve);
 	if (MfgFactoryButton) MfgFactoryButton->OnClicked().AddUObject(this, &UPitchBoardWidget::HandleManufacturingFactoryMove);
@@ -123,6 +129,7 @@ void UPitchBoardWidget::NativeDestruct()
 	if (TierButtonGroup)
 	{
 		TierButtonGroup->OnSelectedButtonBaseChanged.RemoveAll(this);
+		TierButtonGroup->SetSelectionRequired(false);
 		TierButtonGroup->RemoveAll();
 		TierButtonGroup = nullptr;
 	}
@@ -136,7 +143,6 @@ void UPitchBoardWidget::NativeDestruct()
 	if (BackgroundBtn) { BackgroundBtn->OnClicked.RemoveDynamic(this, &UPitchBoardWidget::OnBackgroundClicked); }
 	if (RewardOddsButton) { RewardOddsButton->OnClicked().RemoveAll(this); }
 	HideRewardOdds();
-	if (RewardOddsPopup) { RewardOddsPopup->RemoveFromParent(); RewardOddsPopup = nullptr; }
 
 	if (Card)
 	{
@@ -154,8 +160,7 @@ void UPitchBoardWidget::NativeDestruct()
 		ManufacturingPlusButton->OnPressed().RemoveAll(this);
 		ManufacturingPlusButton->OnReleased().RemoveAll(this);
 	}
-	if (MfgPresetQuarterButton) MfgPresetQuarterButton->OnClicked().RemoveAll(this);
-	if (MfgPresetHalfButton) MfgPresetHalfButton->OnClicked().RemoveAll(this);
+	if (ManufacturingMinButton) ManufacturingMinButton->OnClicked().RemoveAll(this);
 	if (ManufacturingMaxButton) ManufacturingMaxButton->OnClicked().RemoveAll(this);
 	if (ManufacturingReserveButton) ManufacturingReserveButton->OnClicked().RemoveAll(this);
 	if (MfgFactoryButton) MfgFactoryButton->OnClicked().RemoveAll(this);
@@ -182,6 +187,16 @@ void UPitchBoardWidget::NativeOnActivated()
 	{
 		GetWorld()->GetTimerManager().SetTimer(
 			PanelIntroTimer, this, &UPitchBoardWidget::TryPlayPanelIntro, 0.5f, false);
+	}
+
+	// 지난번 닫힐 때 끊긴 카드 교체 연출이 재사용 인스턴스에 남으면 새로 그린 카드가 다시 사라졌다 나타나고 그동안 착수가 막힌다
+	bCardTransitioning = false;
+	bCardExiting = false;
+	CardTransElapsed = 0.0f;
+	if (CardOverlay)
+	{
+		CardOverlay->SetRenderOpacity(1.0f);
+		CardOverlay->SetRenderTranslation(FVector2D::ZeroVector);
 	}
 
 	// 열 때마다 현재 착석 로스터로 전부 재계산 — 저장하는 판정은 없다 (스펙 §6.2)
@@ -258,11 +273,12 @@ void UPitchBoardWidget::NativeOnDeactivated()
 
 bool UPitchBoardWidget::NativeOnHandleBackAction()
 {
-	if (!CGBackNav::IsTopWindow(*this))
+	if (!CGBackNav::IsTopWindow(*this)) return CGBackNav::ForwardToTopWindow(*this);
+	if (CGBackNav::IsCloseBlockedByGuide(*this))
 	{
-		return false;
+		return true;
 	}
-	if (RewardOddsPopup && RewardOddsPopup->IsVisible())
+	if (RewardOddsPopup && RewardOddsPopup->IsInViewport())
 	{
 		HideRewardOdds();
 		return true;
@@ -273,6 +289,18 @@ bool UPitchBoardWidget::NativeOnHandleBackAction()
 UWidget* UPitchBoardWidget::GetRecommendCardCtaWidget() const
 {
 	return Card ? Card->GetPrimaryCtaWidget() : nullptr;
+}
+
+UWidget* UPitchBoardWidget::GetExpectationWidget() const
+{
+	return IsActivated() && !IsManufacturingBoard() && !bCardTransitioning && Card
+		? Card->GetWidgetFromName(TEXT("DevPlate")) : nullptr;
+}
+
+UWidget* UPitchBoardWidget::GetOperationEstimateWidget() const
+{
+	return IsActivated() && !IsManufacturingBoard() && !bCardTransitioning && Card
+		? Card->GetWidgetFromName(TEXT("RowsPanel")) : nullptr;
 }
 
 UWidget* UPitchBoardWidget::GetProjectTileWidget(int32 ProjectIndex) const
@@ -301,6 +329,30 @@ bool UPitchBoardWidget::IsProjectCardGateRisk(int32 ProjectIndex) const
 UWidget* UPitchBoardWidget::GetCloseButtonWidget() const
 {
 	return ModalFrame ? ModalFrame->GetCloseButton() : nullptr;
+}
+
+UWidget* UPitchBoardWidget::GetManufacturingRowWidget(int32 ProjectIndex) const
+{
+	return IsManufacturingBoard() ? GetProjectTileWidget(ProjectIndex) : nullptr;
+}
+
+UWidget* UPitchBoardWidget::GetManufacturingCtaWidget(int32 ProjectIndex) const
+{
+	if (!IsManufacturingBoard() || SelectedIndex != ProjectIndex || bCardTransitioning
+		|| !ManufacturingDetailRoot || !ManufacturingDetailRoot->IsVisible())
+	{
+		return nullptr;
+	}
+	// 확보분이 있으면 [더 확보]는 보조로 내려가고 공장 이동이 다음 행동이다.
+	if (MfgFactoryRoot && MfgFactoryRoot->IsVisible() && MfgFactoryButton && MfgFactoryButton->GetIsEnabled())
+	{
+		return MfgFactoryButton.Get();
+	}
+	if (ManufacturingReserveButton && ManufacturingReserveButton->GetIsEnabled())
+	{
+		return ManufacturingReserveButton.Get();
+	}
+	return nullptr;
 }
 
 void UPitchBoardWidget::OpenTier(int32 Tier)
@@ -375,8 +427,8 @@ void UPitchBoardWidget::Rebuild()
 	const FProjectTierProgress& Progress = StageMgr->GetTierProgress();
 	CurrentTier = Progress.CurrentTier;
 	const UMissionManagerSubsystem* MissionMgr = GetGameInstance()->GetSubsystem<UMissionManagerSubsystem>();
-	const int32 RequiredProject = MissionMgr ? MissionMgr->GetRequiredProjectIndex() : 0;
-	if (!IsManufacturingBoard() && RequiredProject > 0) ViewTier = FTierLayout::GetTierForProject(RequiredProject);
+	const int32 RequiredProject = !IsManufacturingBoard() && MissionMgr ? MissionMgr->GetRequiredProjectIndex() : 0;
+	if (RequiredProject > 0) ViewTier = FTierLayout::GetTierForProject(RequiredProject);
 	if (ViewTier <= 0)
 	{
 		ViewTier = CurrentTier;
@@ -437,7 +489,6 @@ void UPitchBoardWidget::Rebuild()
 	DisplayedResearchProjectIndex = INDEX_NONE;
 	for (const FProjectData& Proj : TableMgr->GetProjectsByCompanyType(Industry))
 	{
-		if (!IsManufacturingBoard() && RequiredProject > 0 && Proj.ProjectIndex != RequiredProject) continue;
 		// 현재(보고 있는) 티어의 프로젝트만 — 다음 티어 선착수 인라인 미리보기 폐기(사용자: "현재 티어 타일만")
 		const bool bInView = (ViewEnd >= ViewStart) && (Proj.ProjectIndex >= ViewStart && Proj.ProjectIndex <= ViewEnd);
 		if (!bInView)
@@ -460,15 +511,13 @@ void UPitchBoardWidget::Rebuild()
 			{
 				const FManufacturingResearchStatus Research = ResearchMgr->GetResearchStatus(ManagedBuildingIndex, Proj.ProjectIndex);
 				BoardRow.bResearchInProgress = Research.bInProgress;
-				BoardRow.ResearchFraction = Research.RequiredWorkSeconds > 0.f
-					? FMath::Clamp(Research.CompletedWorkSeconds / Research.RequiredWorkSeconds, 0.f, 1.f) : 0.f;
+				BoardRow.ResearchFraction = Research.DurationSeconds > 0.f
+					? FMath::Clamp(Research.ElapsedSeconds / Research.DurationSeconds, 0.f, 1.f) : 0.f;
 				DisplayedResearchProjectIndex = Research.ActiveProjectIndex;
 			}
 			const int64 Secured = SecuredByProject.FindRef(Proj.ProjectIndex);
 			BoardRow.SecuredQuantity = static_cast<int32>(FMath::Min<int64>(Secured, MAX_int32));
 			BoardRow.bQuantitySecured = Secured > 0;
-			BoardRow.MaxReservable = OrderMgr && ManagedBuildingIndex >= 0 && BoardRow.bDeveloped
-				? OrderMgr->GetMaxReservableQuantity(ManagedBuildingIndex, Proj.ProjectIndex) : 0;
 			BoardRow.Verdict = FTierLayout::GetTierForProject(Proj.ProjectIndex) > CurrentTier
 				? PitchBoardText::ETileVerdict::Locked : PitchBoardText::ETileVerdict::Pass;
 		}
@@ -542,13 +591,18 @@ void UPitchBoardWidget::Rebuild()
 		// 보고 있는 티어가 진행 티어보다 위면(미도달) 그 보드는 통째로 잠금
 		const int32 RowTier = FTierLayout::GetTierForProject(Proj.ProjectIndex);
 		const bool bLockedRow = (RowTier > CurrentTier);
-		BoardRow.Verdict = PitchBoardText::ClassifyTile(BoardRow.Entry, bLockedRow, false);
+		BoardRow.Verdict = PitchBoardText::ClassifyTile(BoardRow.Entry, bLockedRow, false, RequiredProject);
 
 		Rows.Add(BoardRow);
 	}
 
-	// 번호순 고정 = 진행표. 정렬 토글을 두지 않는 이유(색이 이미 정렬 역할)라 여기서 한 번만 정한다
-	Rows.Sort([](const FBoardRow& A, const FBoardRow& B) { return A.Project.ProjectIndex < B.Project.ProjectIndex; });
+	// 튜토리얼 대상은 첫 행에 두고 나머지는 기존 번호순을 유지한다.
+	Rows.Sort([RequiredProject](const FBoardRow& A, const FBoardRow& B)
+	{
+		const bool bARequired = RequiredProject > 0 && A.Project.ProjectIndex == RequiredProject;
+		const bool bBRequired = RequiredProject > 0 && B.Project.ProjectIndex == RequiredProject;
+		return bARequired != bBRequired ? bARequired : A.Project.ProjectIndex < B.Project.ProjectIndex;
+	});
 
 	TArray<PitchBoardText::FPitchBoardEntry> Entries;
 	for (const FBoardRow& BoardRow : Rows)
@@ -560,6 +614,15 @@ void UPitchBoardWidget::Rebuild()
 		Entries.Add(BoardRow.Entry);
 	}
 	RecommendedIndex = IsManufacturingBoard() ? INDEX_NONE : PitchBoardText::ComputeRecommendedIndex(Entries);
+	if (RequiredProject > 0)
+	{
+		const FBoardRow* RequiredRow = FindRow(RequiredProject);
+		if (RequiredRow && RequiredRow->Verdict != PitchBoardText::ETileVerdict::Locked)
+		{
+			RecommendedIndex = RequiredProject;
+			SelectedIndex = RequiredProject;
+		}
+	}
 
 	// 선택은 살아 있으면 유지(같은 보드를 다시 열어도 보던 기획안 그대로) — 없어졌으면 추천 → 가장 가까운 미달 → 첫 행
 	const FBoardRow* KeptRow = FindRow(SelectedIndex);
@@ -646,7 +709,7 @@ void UPitchBoardWidget::RenderTiles()
 		Tile->Configure(BuildTileData(BoardRow));
 		// 매 렌더 새 인스턴스라 해제 쌍이 필요 없다 — 대신 같은 타일에 두 번 바인딩하지 않는다
 		Tile->OnTileClicked.AddDynamic(this, &UPitchBoardWidget::HandleTileClicked);
-		if (UUniformGridSlot* GridSlot = TileGrid->AddChildToUniformGrid(Tile, Index, 0))
+		if (UUniformGridSlot* GridSlot = TileGrid->AddChildToUniformGrid(Tile, IsManufacturingBoard() ? Index / 3 : Index, IsManufacturingBoard() ? Index % 3 : 0))
 		{
 			GridSlot->SetHorizontalAlignment(HAlign_Fill);
 			GridSlot->SetVerticalAlignment(VAlign_Fill);
@@ -686,8 +749,6 @@ FPitchTileData UPitchBoardWidget::BuildTileData(const FBoardRow& BoardRow) const
 	TileData.bManufacturing = IsManufacturingBoard();
 	TileData.bManufacturingResearchInProgress = BoardRow.bResearchInProgress;
 	TileData.bManufacturingQuantitySecured = BoardRow.bQuantitySecured;
-	TileData.ManufacturingSecuredQuantity = BoardRow.SecuredQuantity;
-	TileData.ManufacturingMaxReservable = BoardRow.MaxReservable;
 	TileData.ManufacturingResearchFraction = BoardRow.ResearchFraction;
 	return TileData;
 }
@@ -704,13 +765,11 @@ void UPitchBoardWidget::RefreshManufacturingTiles()
 	}
 	for (FBoardRow& BoardRow : Rows)
 	{
-		BoardRow.MaxReservable = BoardRow.bDeveloped
-			? OrderMgr->GetMaxReservableQuantity(BuildingID, BoardRow.Project.ProjectIndex) : 0;
 		if (ResearchMgr && BoardRow.bResearchInProgress)
 		{
 			const FManufacturingResearchStatus Research = ResearchMgr->GetResearchStatus(BuildingID, BoardRow.Project.ProjectIndex);
-			BoardRow.ResearchFraction = Research.RequiredWorkSeconds > 0.f
-				? FMath::Clamp(Research.CompletedWorkSeconds / Research.RequiredWorkSeconds, 0.f, 1.f) : 0.f;
+			BoardRow.ResearchFraction = Research.DurationSeconds > 0.f
+				? FMath::Clamp(Research.ElapsedSeconds / Research.DurationSeconds, 0.f, 1.f) : 0.f;
 		}
 	}
 	for (UPitchTileWidget* Tile : Tiles)
@@ -852,9 +911,6 @@ void UPitchBoardWidget::RenderCard()
 
 namespace
 {
-	// 분야 행 상태 ― 막대 채움색과 아래 줄 잉크를 고른다.
-	enum class EPitchMfgFieldSeverity : int32 { Normal = 0, Warn = 1, Short = 2 };
-
 	FText PitchMfgWorkTime(float WorkSeconds)
 	{
 		const int32 TotalSeconds = FMath::Max(0, FMath::CeilToInt(FMath::Max(0.0f, WorkSeconds)));
@@ -876,11 +932,6 @@ namespace
 		return FText::AsNumber(Value, &Options);
 	}
 
-	// 오피스 Strip 의 제조 3분야와 같은 아이콘 칸(설계=1, 공정기술=4, 품질검증=5).
-	int32 PitchMfgFieldIconSlot(int32 FieldIndex)
-	{
-		return FieldIndex == 0 ? 1 : FieldIndex == 1 ? 4 : 5;
-	}
 }
 
 void UPitchBoardWidget::CacheManufacturingFieldWidgets()
@@ -899,13 +950,9 @@ void UPitchBoardWidget::CacheManufacturingFieldWidgets()
 		};
 		Widgets.Row = Find(TEXT("MfgFieldRow"));
 		Widgets.Alert = Find(TEXT("MfgFieldAlert"));
-		Widgets.Icon = Cast<UImage>(Find(TEXT("MfgFieldIcon")));
 		Widgets.Name = Cast<UCommonTextBlock>(Find(TEXT("MfgFieldName")));
-		Widgets.Bar = Cast<UProgressBar>(Find(TEXT("MfgFieldBar")));
 		Widgets.Value = Cast<UCommonTextBlock>(Find(TEXT("MfgFieldValue")));
-		Widgets.ValueSmall = Cast<UCommonTextBlock>(Find(TEXT("MfgFieldValueSmall")));
 		Widgets.Sub = Cast<UCommonTextBlock>(Find(TEXT("MfgFieldSub")));
-		Widgets.Check = Find(TEXT("MfgFieldCheck"));
 		if (IsManufacturingBoard() && (!Widgets.Row.IsValid() || !Widgets.Name.IsValid() || !Widgets.Value.IsValid()))
 		{
 			UE_LOG(LogTemp, Warning, TEXT("[PitchBoard] 제조 분야 행 %d 위젯 누락 - UI_PitchBoardPanel 저작 확인"), FieldIndex);
@@ -913,40 +960,23 @@ void UPitchBoardWidget::CacheManufacturingFieldWidgets()
 	}
 }
 
-void UPitchBoardWidget::ApplyManufacturingDetailDensity(bool bCompact)
-{
-	USizeBox* Hero = Cast<USizeBox>(GetWidgetFromName(TEXT("MfgHeroBox")));
-	USizeBox* Cover = Cast<USizeBox>(GetWidgetFromName(TEXT("MfgHeroCoverBox")));
-	USizeBox* FieldRows[3] = {};
-	for (int32 Index = 0; Index < 3; ++Index)
-	{
-		FieldRows[Index] = Cast<USizeBox>(GetWidgetFromName(*FString::Printf(TEXT("MfgFieldRow%d"), Index)));
-	}
-	if (!Hero || !Cover || !FieldRows[0] || !FieldRows[1] || !FieldRows[2]) return;
-	UVerticalBoxSlot* GapSlot = Cast<UVerticalBoxSlot>(FieldRows[1]->Slot);
-	if (!OriginalDetailMetrics.IsSet())
-	{
-		OriginalDetailMetrics = FVector4f(Hero->GetHeightOverride(), Cover->GetHeightOverride(), FieldRows[0]->GetHeightOverride(),
-			GapSlot ? GapSlot->GetPadding().Top : 0.f);
-	}
-	const FVector4f& Base = OriginalDetailMetrics.GetValue();
-	auto Pick = [bCompact](float Compact, float Original) { return bCompact && Compact > 0.f ? Compact : Original; };
-	Hero->SetHeightOverride(Pick(ManufacturingSecuredHeroHeight, Base.X));
-	Cover->SetHeightOverride(Pick(ManufacturingSecuredCoverHeight, Base.Y));
-	for (int32 Index = 0; Index < 3; ++Index)
-	{
-		FieldRows[Index]->SetHeightOverride(Pick(ManufacturingSecuredFieldRowHeight, Base.Z));
-		if (UVerticalBoxSlot* RowSlot = Index > 0 ? Cast<UVerticalBoxSlot>(FieldRows[Index]->Slot) : nullptr)
-		{
-			FMargin Gap = RowSlot->GetPadding();
-			Gap.Top = Pick(ManufacturingSecuredFieldRowGap, Base.W);
-			RowSlot->SetPadding(Gap);
-		}
-	}
-}
-
 void UPitchBoardWidget::ApplyManufacturingLayout()
 {
+	if (UScrollBox* GridScroll = Cast<UScrollBox>(GetWidgetFromName(TEXT("GridScroll"))))
+	{
+		if (!OriginalScrollBarVisibility.IsSet()) OriginalScrollBarVisibility = GridScroll->GetScrollBarVisibility();
+		GridScroll->SetScrollBarVisibility(IsManufacturingBoard() ? ESlateVisibility::Collapsed : OriginalScrollBarVisibility.GetValue());
+		if (UVerticalBoxSlot* GridBoxSlot = Cast<UVerticalBoxSlot>(GridScroll->Slot))
+		{
+			if (!OriginalScrollPadding.IsSet()) OriginalScrollPadding = GridBoxSlot->GetPadding();
+			GridBoxSlot->SetPadding(IsManufacturingBoard() ? ManufacturingScrollPadding : OriginalScrollPadding.GetValue());
+		}
+	}
+	if (TileGrid)
+	{
+		if (!OriginalGridPadding.IsSet()) OriginalGridPadding = TileGrid->GetSlotPadding();
+		TileGrid->SetSlotPadding(IsManufacturingBoard() ? ManufacturingGridPadding : OriginalGridPadding.GetValue());
+	}
 	if (USizeBox* HeaderBox = Cast<USizeBox>(GetWidgetFromName(TEXT("ProjectProgressHeight"))))
 	{
 		if (!OriginalListHeaderHeight.IsSet()) OriginalListHeaderHeight = HeaderBox->GetHeightOverride();
@@ -957,12 +987,25 @@ void UPitchBoardWidget::ApplyManufacturingLayout()
 	if (UBorder* RailFrame = Cast<UBorder>(GetWidgetFromName(TEXT("RailBorder"))))
 	{
 		if (!OriginalRailPadding.IsSet()) OriginalRailPadding = RailFrame->GetPadding();
+		if (!OriginalRailTint.IsSet()) OriginalRailTint = RailFrame->GetBrushColor();
 		RailFrame->SetPadding(bInsets ? ManufacturingRailPadding : OriginalRailPadding.GetValue());
+		RailFrame->SetBrushColor(bInsets ? FLinearColor::Transparent : OriginalRailTint.GetValue());
 	}
 	if (UBorder* Tray = Cast<UBorder>(GetWidgetFromName(TEXT("ProjectSectionTray"))))
 	{
 		if (!OriginalTrayPadding.IsSet()) OriginalTrayPadding = Tray->GetPadding();
+		if (!OriginalTrayTint.IsSet()) OriginalTrayTint = Tray->GetBrushColor();
 		Tray->SetPadding(bInsets ? ManufacturingTrayPadding : OriginalTrayPadding.GetValue());
+		Tray->SetBrushColor(bInsets ? FLinearColor::Transparent : OriginalTrayTint.GetValue());
+	}
+	if (UWidget* Hairline = GetWidgetFromName(TEXT("RailHairline")))
+	{
+		if (!OriginalRailHairlineVisibility.IsSet()) OriginalRailHairlineVisibility = Hairline->GetVisibility();
+		Hairline->SetVisibility(bInsets ? ESlateVisibility::Collapsed : OriginalRailHairlineVisibility.GetValue());
+	}
+	if (UWidget* ListWell = GetWidgetFromName(TEXT("MfgListWell")))
+	{
+		ListWell->SetVisibility(IsManufacturingBoard() ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
 	}
 	USizeBox* RailBox = Cast<USizeBox>(GetWidgetFromName(TEXT("RailSizer")));
 	USizeBox* ListBox = Cast<USizeBox>(GetWidgetFromName(TEXT("ProjectColumnWidth")));
@@ -986,8 +1029,8 @@ void UPitchBoardWidget::ApplyManufacturingLayout()
 	const float Detail = OriginalDetailWidth.GetValue();
 	const bool bResize = IsManufacturingBoard() && ManufacturingRailWidth > 0.f && ManufacturingListWidth > 0.f
 		&& Rail > 0.f && List > 0.f && Detail > 0.f;
-	// 세 열의 합을 그대로 두어 보드 바깥 크기가 변하지 않게 한다 ― 줄인 만큼 상세 열이 받는다.
-	const float NewDetail = bResize ? Rail + List + Detail - ManufacturingRailWidth - ManufacturingListWidth : Detail;
+	const float NewDetail = bResize ? (ManufacturingDetailWidth > 0.f ? ManufacturingDetailWidth
+		: Rail + List + Detail - ManufacturingRailWidth - ManufacturingListWidth) : Detail;
 	if (bResize && NewDetail <= 0.f)
 	{
 		UE_LOG(LogTemp, Warning, TEXT("[PitchBoard] 제조 열 폭 합이 원래보다 큼 - 원래 폭 유지"));
@@ -998,71 +1041,52 @@ void UPitchBoardWidget::ApplyManufacturingLayout()
 	DetailBox->SetWidthOverride(NewDetail);
 }
 
-void UPitchBoardWidget::SetManufacturingFieldRow(int32 FieldIndex, bool bVisible, const FText& Value, const FText& ValueSmall,
-	const FText& Sub, float BarFraction, int32 Severity, bool bShowCheck)
+void UPitchBoardWidget::SetManufacturingFieldRow(int32 FieldIndex, bool bVisible, const FText& Value, const FText& Sub, bool bShort)
 {
-	if (FieldIndex < 0 || FieldIndex >= 3)
-	{
-		return;
-	}
+	if (FieldIndex < 0 || FieldIndex >= 3) return;
 	FManufacturingFieldWidgets& Widgets = ManufacturingFieldWidgets[FieldIndex];
-	if (UWidget* Row = Widgets.Row.Get())
-	{
-		Row->SetVisibility(bVisible ? ESlateVisibility::SelfHitTestInvisible : ESlateVisibility::Collapsed);
-	}
-	if (!bVisible)
-	{
-		return;
-	}
-	const EPitchMfgFieldSeverity Level = static_cast<EPitchMfgFieldSeverity>(Severity);
+	if (UWidget* FieldRow = Widgets.Row.Get())
+		FieldRow->SetVisibility(bVisible ? ESlateVisibility::SelfHitTestInvisible : ESlateVisibility::Collapsed);
+	if (!bVisible) return;
 	if (UWidget* Alert = Widgets.Alert.Get())
-	{
-		Alert->SetVisibility(Level == EPitchMfgFieldSeverity::Short ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Hidden);
-	}
+		Alert->SetVisibility(bShort ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Hidden);
 	if (UCommonTextBlock* ValueText = Widgets.Value.Get())
 	{
 		ValueText->SetText(Value);
-	}
-	if (UCommonTextBlock* SmallText = Widgets.ValueSmall.Get())
-	{
-		SmallText->SetText(ValueSmall);
-		SmallText->SetVisibility(ValueSmall.IsEmpty() ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
+		ValueText->SetColorAndOpacity(FSlateColor(bShort ? ManufacturingSubShortInk : ManufacturingValueInk));
 	}
 	if (UCommonTextBlock* SubText = Widgets.Sub.Get())
 	{
 		SubText->SetText(Sub);
-		SubText->SetVisibility(Sub.IsEmpty() ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
-		SubText->SetColorAndOpacity(FSlateColor(Level == EPitchMfgFieldSeverity::Short ? ManufacturingSubShortInk
-			: Level == EPitchMfgFieldSeverity::Warn ? ManufacturingSubWarnInk : ManufacturingSubInk));
-	}
-	if (UProgressBar* Bar = Widgets.Bar.Get())
-	{
-		Bar->SetPercent(FMath::Clamp(BarFraction, 0.f, 1.f));
-		Bar->SetFillColorAndOpacity(Level == EPitchMfgFieldSeverity::Short ? ManufacturingBarShort
-			: Level == EPitchMfgFieldSeverity::Warn ? ManufacturingBarWarn : ManufacturingBarNormal);
-	}
-	if (UWidget* Check = Widgets.Check.Get())
-	{
-		Check->SetVisibility(bShowCheck ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+		SubText->SetColorAndOpacity(FSlateColor(bShort ? ManufacturingSubShortInk : ManufacturingSubInk));
 	}
 }
 
-void UPitchBoardWidget::SetManufacturingCta(const FText& Label, const FText& Sub, bool bEnabled)
+void UPitchBoardWidget::SetManufacturingCta(const FText& Label, bool bEnabled, bool bMore)
 {
 	if (ManufacturingReserveButton)
 	{
+		if (const TSubclassOf<UCommonButtonStyle> ActionStyle = bMore ? ManufacturingSecondaryButtonStyle : ManufacturingPrimaryButtonStyle)
+		{
+			ManufacturingReserveButton->SetStyle(ActionStyle);
+		}
 		ManufacturingReserveButton->SetIsEnabled(bEnabled);
-		// 새 트리는 버튼 위에 얹은 두 줄 글자가 라벨을 맡는다 ― 버튼 자체 글자는 비운다.
 		ManufacturingReserveButton->SetButtonText(MfgReserveLabel ? FText::GetEmpty() : Label);
 	}
+	const FSlateColor LabelInk = bEnabled && ManufacturingReserveButton
+		? ManufacturingReserveButton->GetTextColor()
+		: FSlateColor(bEnabled ? ManufacturingValueInk : ManufacturingDisabledInk);
 	if (MfgReserveLabel)
 	{
 		MfgReserveLabel->SetText(Label);
+		MfgReserveLabel->SetColorAndOpacity(LabelInk);
+		MfgReserveLabel->SetVisibility(bMore ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
 	}
-	if (MfgReserveSub)
+	if (MfgReserveMoreLabel)
 	{
-		MfgReserveSub->SetText(Sub);
-		MfgReserveSub->SetVisibility(Sub.IsEmpty() ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
+		MfgReserveMoreLabel->SetText(Label);
+		MfgReserveMoreLabel->SetColorAndOpacity(LabelInk);
+		MfgReserveMoreLabel->SetVisibility(bMore ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
 	}
 }
 
@@ -1073,6 +1097,15 @@ void UPitchBoardWidget::RenderManufacturingDetail()
 		GetWorld()->GetTimerManager().SetTimer(PanelIntroTimer, this, &UPitchBoardWidget::TryPlayPanelIntro, 0.5f, false);
 	}
 	CacheManufacturingFieldWidgets();
+	for (int32 FieldIndex = 0; FieldIndex < 3; ++FieldIndex)
+	{
+		if (UImage* FieldIcon = Cast<UImage>(GetWidgetFromName(*FString::Printf(TEXT("MfgFieldIcon%d"), FieldIndex))))
+		{
+			UTexture2D* FieldTexture = UGlobalUtilFunctions::GetDisciplineIcon(FieldIndex, 3);
+			FieldIcon->SetBrushFromTexture(FieldTexture, false);
+			FieldIcon->SetVisibility(FieldTexture ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+		}
+	}
 	const FBoardRow* BoardRow = FindRow(SelectedIndex);
 	UCGGameInstance* GI = Cast<UCGGameInstance>(GetGameInstance());
 	UManufacturingDevelopmentManager* PointsMgr = GI ? GI->GetSubsystem<UManufacturingDevelopmentManager>() : nullptr;
@@ -1080,9 +1113,8 @@ void UPitchBoardWidget::RenderManufacturingDetail()
 	const bool bLocked = BoardRow && BoardRow->Verdict == PitchBoardText::ETileVerdict::Locked;
 	const FManufacturingResearchStatus Research = BoardRow && PointsMgr && BuildingID >= 0
 		? PointsMgr->GetResearchStatus(BuildingID, BoardRow->Project.ProjectIndex) : FManufacturingResearchStatus();
-	ApplyManufacturingDetailDensity(Research.bResearched && BoardRow && BoardRow->bQuantitySecured);
 
-	// 그림 무대 ― 이름 · 부제 · 단계
+	// 제품 이름과 부제는 데이터 테이블에서 가져온다.
 	if (ManufacturingProductName) ManufacturingProductName->SetText(BoardRow ? BoardRow->BoardSlot.ProjectName : FText::GetEmpty());
 	if (MfgSubName)
 	{
@@ -1090,18 +1122,15 @@ void UPitchBoardWidget::RenderManufacturingDetail()
 		MfgSubName->SetText(SubName);
 		MfgSubName->SetVisibility(SubName.IsEmpty() ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
 	}
-	if (MfgStepText)
-	{
-		MfgStepText->SetText(BoardRow
-			? FText::Format(NSLOCTEXT("PitchBoard", "MfgStepText", "{0}단계 제품"), FTierLayout::GetTierForProject(BoardRow->Project.ProjectIndex))
-			: FText::GetEmpty());
-	}
 	if (ManufacturingCoverImage && DisplayedManufacturingCoverProject != SelectedIndex)
 	{
 		DisplayedManufacturingCoverProject = SelectedIndex;
 		UTexture2D* Cover = BoardRow && !BoardRow->Project.Icon.IsNull() ? BoardRow->Project.Icon.LoadSynchronous() : nullptr;
 		if (Cover)
 		{
+#if WITH_EDITOR
+			FTextureCompilingManager::Get().FinishCompilation({ Cover });
+#endif
 			if (!ManufacturingCoverMID)
 			{
 				ManufacturingCoverMID = UPitchTileWidget::CreateProductCoverMID(this);
@@ -1115,6 +1144,9 @@ void UPitchBoardWidget::RenderManufacturingDetail()
 			{
 				ManufacturingCoverImage->SetBrushFromTexture(Cover);
 			}
+			FSlateBrush ProductBrush = ManufacturingCoverImage->GetBrush();
+			ProductBrush.SetImageSize(FVector2D(Cover->GetSizeX(), Cover->GetSizeY()));
+			ManufacturingCoverImage->SetBrush(ProductBrush);
 		}
 		ManufacturingCoverImage->SetVisibility(Cover ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
 	}
@@ -1135,11 +1167,6 @@ void UPitchBoardWidget::RenderManufacturingDetail()
 		{
 			NameText->SetText(Name);
 		}
-		if (UImage* Icon = Widgets.Icon.Get())
-		{
-			Icon->SetBrushFromTexture(UGlobalUtilFunctions::GetDisciplineIcon(PitchMfgFieldIconSlot(FieldIndex)), false);
-			Icon->SetColorAndOpacity(UGlobalUtilFunctions::GetStepColor(FieldIndex + 1));
-		}
 	}
 
 	if (!Research.bResearched)
@@ -1155,89 +1182,46 @@ void UPitchBoardWidget::RenderManufacturingDetail()
 
 void UPitchBoardWidget::RenderManufacturingResearch(const FManufacturingResearchStatus& Research, bool bLocked, bool bLabelsValid)
 {
-	const bool bCapabilitiesValid = Research.bValid
-		&& Research.TeamCapability.Num() == 3 && Research.RequiredCapability.Num() == 3;
-	const float Fraction = Research.RequiredWorkSeconds > 0.0f
-		? FMath::Clamp(Research.CompletedWorkSeconds / Research.RequiredWorkSeconds, 0.0f, 1.0f) : 0.0f;
-	const int32 Percent = FMath::FloorToInt(100.0f * Fraction);
-	const bool bOtherActive = !Research.bInProgress && Research.ActiveProjectIndex > 0;
-
+	const bool bCapabilitiesValid = Research.bValid && Research.TeamCapability.Num() == 3 && Research.RequiredCapability.Num() == 3;
+	const float Fraction = Research.DurationSeconds > 0.f
+		? FMath::Clamp(Research.ElapsedSeconds / Research.DurationSeconds, 0.f, 1.f) : 0.f;
 	if (MfgStatusSwitcher) MfgStatusSwitcher->SetActiveWidgetIndex(Research.bInProgress ? 1 : 0);
+	if (MfgStageProgress) MfgStageProgress->SetVisibility(Research.bInProgress ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
 	if (MfgStatusProgressBar) MfgStatusProgressBar->SetPercent(Fraction);
-	if (MfgStatusProgressText)
-	{
-		MfgStatusProgressText->SetText(FText::Format(NSLOCTEXT("PitchBoard", "MfgPercent", "{0}%"), FText::AsNumber(Percent)));
-	}
-	if (MfgStatusNoneRight)
-	{
-		MfgStatusNoneRight->SetText(bLocked ? NSLOCTEXT("PitchBoard", "MfgNoneLocked", "단계 해금 후 개발")
-			: bOtherActive ? NSLOCTEXT("PitchBoard", "MfgNoneOtherActive", "다른 제품 개발 중")
-			: NSLOCTEXT("PitchBoard", "MfgNoneReady", "개발하면 수량 확보 가능"));
-	}
-
-	// 수량·부족·공장 이동은 개발을 마친 뒤에만 보인다.
+	if (MfgStatusProgressText) MfgStatusProgressText->SetText(FText::Format(NSLOCTEXT("PitchBoard", "MfgPercent", "{0}%"), FText::AsNumber(FMath::FloorToInt(Fraction * 100.f))));
 	if (MfgQuantitySection) MfgQuantitySection->SetVisibility(ESlateVisibility::Collapsed);
-	if (MfgShortageNotice) MfgShortageNotice->SetVisibility(ESlateVisibility::Collapsed);
 	if (MfgFactoryRoot) MfgFactoryRoot->SetVisibility(ESlateVisibility::Collapsed);
-
 	if (MfgPointsSection) MfgPointsSection->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
 	if (MfgPointsHeading) MfgPointsHeading->SetText(NSLOCTEXT("PitchBoard", "ResearchCapabilityHeading", "필요한 팀 능력"));
-	if (MfgPointsHint) MfgPointsHint->SetText(NSLOCTEXT("PitchBoard", "ResearchCapabilityHint", "현재 / 필요"));
+
+	// 시작할 수 없으면 이유를 버튼 바로 위 안내 줄(수량 단계의 포인트 부족 줄)에 쓴다 ― 회색 버튼만 남기지 않는다.
+	// 이유는 매니저가 정하고, 매니저가 비워 둔 경우(조회 불가·표시명 누락·잠금)만 여기서 채운다
+	const bool bCanStart = !Research.bInProgress && !bLocked && bCapabilitiesValid && bLabelsValid && Research.bCanStart;
+	FText StartBlockReason = Research.BlockReason;
+	if (StartBlockReason.IsEmpty() && !bCanStart && !Research.bInProgress)
+	{
+		StartBlockReason = bLocked
+			? NSLOCTEXT("PitchBoard", "ResearchLockedReason", "이전 단계의 제품 개발을 완료하세요")
+			: NSLOCTEXT("PitchBoard", "ResearchUnavailableReason", "개발 정보를 확인할 수 없습니다");
+	}
+	const bool bShowBlockReason = !bCanStart && !Research.bInProgress && !StartBlockReason.IsEmpty();
+	if (MfgShortageTitle && bShowBlockReason) MfgShortageTitle->SetText(StartBlockReason);
+	if (MfgShortageNotice) MfgShortageNotice->SetVisibility(bShowBlockReason ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+
 	for (int32 FieldIndex = 0; FieldIndex < 3; ++FieldIndex)
 	{
 		const int32 Need = bCapabilitiesValid ? Research.RequiredCapability[FieldIndex] : 0;
-		if (!bCapabilitiesValid || Need <= 0)
-		{
-			SetManufacturingFieldRow(FieldIndex, false, FText::GetEmpty(), FText::GetEmpty(), FText::GetEmpty(), 0.f, 0, false);
-			continue;
-		}
-		const int32 Team = Research.TeamCapability[FieldIndex];
-		const bool bEnough = Team >= Need;
-		SetManufacturingFieldRow(FieldIndex, true, FText::AsNumber(Team),
-			FText::Format(NSLOCTEXT("PitchBoard", "ResearchCapabilityNeed", "/ {0}"), FText::AsNumber(Need)),
-			FText::GetEmpty(), static_cast<float>(Team) / Need,
-			static_cast<int32>(bEnough ? EPitchMfgFieldSeverity::Normal : EPitchMfgFieldSeverity::Short), bEnough);
+		const int32 Team = bCapabilitiesValid ? Research.TeamCapability[FieldIndex] : 0;
+		SetManufacturingFieldRow(FieldIndex, bCapabilitiesValid && Need > 0, FText::AsNumber(Need),
+			FText::Format(NSLOCTEXT("PitchBoard", "ResearchTeam", "팀 {0}"), FText::AsNumber(Team)), Team < Need);
 	}
-
 	if (MfgTimeSection) MfgTimeSection->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
-	if (Research.bInProgress)
-	{
-		if (MfgTimeHeading) MfgTimeHeading->SetText(NSLOCTEXT("PitchBoard", "ResearchProgressHeading", "개발 진행"));
-		if (MfgTimeHint)
-		{
-			MfgTimeHint->SetText(FText::Format(NSLOCTEXT("PitchBoard", "ResearchRemaining", "남은 근무 {0}"),
-				PitchMfgWorkTime(Research.RequiredWorkSeconds - Research.CompletedWorkSeconds)));
-		}
-		if (MfgTimeSwitcher) MfgTimeSwitcher->SetActiveWidgetIndex(1);
-		if (MfgTimeProgressBar) MfgTimeProgressBar->SetPercent(Fraction);
-		if (MfgTimePercent)
-		{
-			MfgTimePercent->SetText(FText::Format(NSLOCTEXT("PitchBoard", "MfgPercent", "{0}%"), FText::AsNumber(Percent)));
-		}
-		SetManufacturingCta(NSLOCTEXT("PitchBoard", "ResearchInProgressCta", "개발 진행 중"),
-			NSLOCTEXT("PitchBoard", "ResearchWorking", "직원 근무에 따라 진행됩니다"), false);
-		return;
-	}
-
-	if (MfgTimeHeading) MfgTimeHeading->SetText(NSLOCTEXT("PitchBoard", "ResearchTimeHeading", "개발 시간"));
-	if (MfgTimeHint)
-	{
-		MfgTimeHint->SetText(Research.bValid ? FText::GetEmpty()
-			: NSLOCTEXT("PitchBoard", "ResearchDataMissing", "제품 개발 정보 없음"));
-	}
-	if (MfgTimeSwitcher) MfgTimeSwitcher->SetActiveWidgetIndex(0);
-	if (MfgTimeValue)
-	{
-		MfgTimeValue->SetText(FText::Format(NSLOCTEXT("PitchBoard", "ResearchDuration", "근무 {0}"),
-			PitchMfgWorkTime(Research.RequiredWorkSeconds)));
-	}
-	const FText Reason = bLocked ? NSLOCTEXT("PitchBoard", "ResearchTierLocked", "단계 해금 후 개발할 수 있습니다")
-		: !Research.BlockReason.IsEmpty() ? Research.BlockReason
-		: bOtherActive ? NSLOCTEXT("PitchBoard", "OtherResearchActive", "다른 제품을 개발 중입니다")
-		: Research.bCanStart ? NSLOCTEXT("PitchBoard", "ResearchStartReady", "개발을 마치면 수량을 확보할 수 있습니다")
-		: NSLOCTEXT("PitchBoard", "ResearchStartUnavailable", "개발 조건을 확인해주세요");
-	SetManufacturingCta(NSLOCTEXT("PitchBoard", "ResearchStartCta", "제품 개발 시작"), Reason,
-		!bLocked && bCapabilitiesValid && bLabelsValid && Research.bCanStart);
+	if (MfgTimeHeading) MfgTimeHeading->SetText(Research.bInProgress
+		? NSLOCTEXT("PitchBoard", "ResearchRemainingHeading", "남은 시간") : NSLOCTEXT("PitchBoard", "ResearchTimeHeading", "개발 시간"));
+	if (MfgTimeValue) MfgTimeValue->SetText(
+		PitchMfgWorkTime(Research.bInProgress ? Research.DurationSeconds - Research.ElapsedSeconds : Research.DurationSeconds));
+	SetManufacturingCta(Research.bInProgress ? NSLOCTEXT("PitchBoard", "ResearchProgressCtaV2", "개발 중")
+		: NSLOCTEXT("PitchBoard", "ResearchStartCtaV2", "개발 시작"), bCanStart);
 }
 
 void UPitchBoardWidget::RenderManufacturingQuantity(const FBoardRow& BoardRow, bool bLocked, bool bLabelsValid)
@@ -1245,7 +1229,6 @@ void UPitchBoardWidget::RenderManufacturingQuantity(const FBoardRow& BoardRow, b
 	UCGGameInstance* GI = Cast<UCGGameInstance>(GetGameInstance());
 	UProductionOrderManager* OrderMgr = GI ? GI->GetSubsystem<UProductionOrderManager>() : nullptr;
 	UManufacturingDevelopmentManager* PointsMgr = GI ? GI->GetSubsystem<UManufacturingDevelopmentManager>() : nullptr;
-	UTableManagerSubsystem* TableMgr = GetTableMgr();
 	const int32 BuildingID = GI ? GI->GetCurrentManagedBuildingIndex() : INDEX_NONE;
 	const int32 ProjectIndex = BoardRow.Project.ProjectIndex;
 	const TArray<double> Balances = PointsMgr && BuildingID >= 0 ? PointsMgr->GetDisciplinePoints(BuildingID) : TArray<double>();
@@ -1276,143 +1259,52 @@ void UPitchBoardWidget::RenderManufacturingQuantity(const FBoardRow& BoardRow, b
 		MfgStatusSecuredText->SetText(FText::Format(NSLOCTEXT("PitchBoard", "MfgCount", "{0}개"), FText::AsNumber(Secured)));
 	}
 	if (MfgTimeSection) MfgTimeSection->SetVisibility(ESlateVisibility::Collapsed);
-	if (MfgQuantitySection)
-	{
-		MfgQuantitySection->SetVisibility(bCostReady && !bLocked
-			? ESlateVisibility::SelfHitTestInvisible : ESlateVisibility::Collapsed);
-	}
-	// 부족하면 제목만 남기고 조절 줄 자리에 안내판을 보인다.
-	for (const TCHAR* RowName : {TEXT("MfgStepRowBox"), TEXT("MfgPresetRowBox")})
-	{
-		if (UWidget* QuantityRow = GetWidgetFromName(RowName))
-		{
-			QuantityRow->SetVisibility(bShort ? ESlateVisibility::Collapsed : ESlateVisibility::SelfHitTestInvisible);
-		}
-	}
-	if (MfgQuantityHint) MfgQuantityHint->SetVisibility(bShort ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
-	if (MfgShortageNotice)
-	{
-		MfgShortageNotice->SetVisibility(bShort && !bLocked ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
-	}
-	if (MfgQuantityHeading)
-	{
-		MfgQuantityHeading->SetText(Secured > 0 ? NSLOCTEXT("PitchBoard", "MfgQuantityMore", "더 확보할 수량")
-			: NSLOCTEXT("PitchBoard", "MfgQuantityHeading", "확보할 수량"));
-	}
-	if (MfgQuantityHint)
-	{
-		MfgQuantityHint->SetText(!bManufacturingQuantityAtMax
-			? FText::Format(NSLOCTEXT("PitchBoard", "MfgQuantityMaxHint", "최대 {0}개"), FText::AsNumber(MaxQuantity))
-			: Secured > 0 ? NSLOCTEXT("PitchBoard", "MfgQuantityAtMaxMore", "최대로 채워 둡니다")
-			: NSLOCTEXT("PitchBoard", "MfgQuantityAtMax", "처음엔 최대로 채워 둡니다"));
-	}
+	if (MfgStageProgress) MfgStageProgress->SetVisibility(ESlateVisibility::Collapsed);
+	if (MfgQuantitySection) MfgQuantitySection->SetVisibility(bCostReady && !bShort && !bLocked
+		? ESlateVisibility::SelfHitTestInvisible : ESlateVisibility::Collapsed);
+	// 포인트 부족은 모자란 분야 칸의 빨간 「N 부족」과 「포인트 부족」 버튼이 말하므로 같은 말을 하는 안내 줄은 띄우지 않는다
+	if (MfgShortageNotice) MfgShortageNotice->SetVisibility(ESlateVisibility::Collapsed);
 	if (ManufacturingQuantityText) ManufacturingQuantityText->SetText(FText::AsNumber(ManufacturingQuantity));
-	if (ManufacturingMinusButton) ManufacturingMinusButton->SetIsEnabled(MaxQuantity > 0 && ManufacturingQuantity > 1);
-	if (ManufacturingPlusButton) ManufacturingPlusButton->SetIsEnabled(ManufacturingQuantity < MaxQuantity);
-
-	const int32 QuarterQuantity = FMath::Max(1, MaxQuantity / 4);
-	const int32 HalfQuantity = FMath::Max(1, MaxQuantity / 2);
-	const auto SetPreset = [MaxQuantity](UButtonWidget* Button, UCommonTextBlock* CountText, int32 Quantity)
+	const auto SetQuantityButton = [](UButtonWidget* Button, bool bEnabled)
 	{
-		if (Button) Button->SetIsEnabled(MaxQuantity > 0);
-		if (CountText)
-		{
-			CountText->SetText(FText::Format(NSLOCTEXT("PitchBoard", "MfgCount", "{0}개"), FText::AsNumber(Quantity)));
-		}
+		if (!Button) return;
+		Button->SetIsEnabled(bEnabled);
+		// 버튼과 라벨·그림자를 담은 제조 전용 시각 묶음을 함께 흐리게 한다.
+		if (UPanelWidget* Visual = Button->GetParent()) Visual->SetRenderOpacity(bEnabled ? 1.f : 0.38f);
 	};
-	SetPreset(MfgPresetQuarterButton, MfgPresetQuarterCount, QuarterQuantity);
-	SetPreset(MfgPresetHalfButton, MfgPresetHalfCount, HalfQuantity);
-	SetPreset(ManufacturingMaxButton, MfgPresetMaxCount, MaxQuantity);
-	// 값이 겹치면(최대가 아주 작을 때) 큰 쪽 버튼 하나만 링을 받는다.
-	const bool bMaxRing = MaxQuantity > 0 && ManufacturingQuantity == MaxQuantity;
-	const bool bHalfRing = !bMaxRing && ManufacturingQuantity == HalfQuantity;
-	const bool bQuarterRing = !bMaxRing && !bHalfRing && ManufacturingQuantity == QuarterQuantity;
-	if (MfgPresetMaxRing) MfgPresetMaxRing->SetVisibility(bMaxRing ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Hidden);
-	if (MfgPresetHalfRing) MfgPresetHalfRing->SetVisibility(bHalfRing ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Hidden);
-	if (MfgPresetQuarterRing) MfgPresetQuarterRing->SetVisibility(bQuarterRing ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Hidden);
-
+	SetQuantityButton(ManufacturingMinButton, MaxQuantity > 0 && ManufacturingQuantity > 1);
+	SetQuantityButton(ManufacturingMinusButton, MaxQuantity > 0 && ManufacturingQuantity > 1);
+	SetQuantityButton(ManufacturingPlusButton, ManufacturingQuantity < MaxQuantity);
+	SetQuantityButton(ManufacturingMaxButton, ManufacturingQuantity < MaxQuantity);
 	if (MfgPointsSection) MfgPointsSection->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
-	if (MfgPointsHeading) MfgPointsHeading->SetText(NSLOCTEXT("PitchBoard", "ManufacturingFieldHeading", "필요한 개발 포인트"));
-	if (MfgPointsHint)
-	{
-		MfgPointsHint->SetText(bShort ? NSLOCTEXT("PitchBoard", "ManufacturingFieldPerUnit", "1개 기준")
-			: NSLOCTEXT("PitchBoard", "ManufacturingFieldRemainHint", "확보하면 남는 양"));
-	}
+	if (MfgPointsHeading) MfgPointsHeading->SetText(bShort
+		? NSLOCTEXT("PitchBoard", "MfgPointsPerUnitV2", "1개에 필요한 포인트") : NSLOCTEXT("PitchBoard", "MfgPointsHeadingV2", "필요 포인트"));
 	// 1개분도 못 사면 1개 기준으로 무엇이 얼마나 모자란지 보여 준다.
 	const double CalcQuantity = bShort ? 1.0 : static_cast<double>(ManufacturingQuantity);
-	int32 ShortCount = 0;
-	FText FirstShortName;
-	double FirstDeficit = 0.0;
 	for (int32 FieldIndex = 0; FieldIndex < 3; ++FieldIndex)
 	{
 		const double Cost = bCostReady ? UnitCosts[FieldIndex] : 0.0;
 		if (!bCostReady || Cost <= 0.0)
 		{
-			SetManufacturingFieldRow(FieldIndex, false, FText::GetEmpty(), FText::GetEmpty(), FText::GetEmpty(), 0.f, 0, false);
+			SetManufacturingFieldRow(FieldIndex, false, FText::GetEmpty(), FText::GetEmpty(), false);
 			continue;
 		}
 		const double Balance = Balances[FieldIndex];
 		const double Need = Cost * CalcQuantity;
 		const double Remaining = Balance - Need;
-		// 주황 = 이번 확보로 이 분야가 1개분도 안 남는다(= 지금 최대를 정하는 분야).
-		const EPitchMfgFieldSeverity Level = Remaining < 0.0 ? EPitchMfgFieldSeverity::Short
-			: Remaining < Cost ? EPitchMfgFieldSeverity::Warn : EPitchMfgFieldSeverity::Normal;
 		const FText Sub = Remaining >= 0.0
 			? FText::Format(NSLOCTEXT("PitchBoard", "ManufacturingFieldRemain", "남음 {0}"), PitchMfgFormatPoints(Remaining, false))
-			: FText::Format(NSLOCTEXT("PitchBoard", "ManufacturingFieldShort", "부족 {0}"), PitchMfgFormatPoints(-Remaining, true));
-		SetManufacturingFieldRow(FieldIndex, true, PitchMfgFormatPoints(Need, true), FText::GetEmpty(), Sub,
-			Balance > 0.0 ? static_cast<float>(Need / Balance) : 1.f, static_cast<int32>(Level), false);
-		if (Level == EPitchMfgFieldSeverity::Short)
-		{
-			if (ShortCount == 0)
-			{
-				FirstShortName = TableMgr ? TableMgr->GetDisciplineDisplayName(Industry, FieldIndex) : FText::GetEmpty();
-				FirstDeficit = -Remaining;
-			}
-			++ShortCount;
-		}
-	}
-	if (MfgShortageTitle)
-	{
-		MfgShortageTitle->SetText(ShortCount == 1
-			? FText::Format(NSLOCTEXT("PitchBoard", "MfgShortageOne", "{0} 포인트가 {1} 모자랍니다"),
-				FirstShortName, PitchMfgFormatPoints(FirstDeficit, true))
-			: ShortCount > 1
-				? FText::Format(NSLOCTEXT("PitchBoard", "MfgShortageMany", "{0} 외 {1}개 분야 포인트가 모자랍니다"),
-					FirstShortName, FText::AsNumber(ShortCount - 1))
-				: NSLOCTEXT("PitchBoard", "MfgShortageGeneric", "포인트가 모자랍니다"));
+			: FText::Format(NSLOCTEXT("PitchBoard", "ManufacturingFieldShortV2", "{0} 부족"), PitchMfgFormatPoints(-Remaining, true));
+		SetManufacturingFieldRow(FieldIndex, true, PitchMfgFormatPoints(Need, true), Sub, Remaining < 0.0);
 	}
 
-	if (bLocked)
-	{
-		SetManufacturingCta(NSLOCTEXT("PitchBoard", "MfgReserveLockedCta", "수량 확보"),
-			NSLOCTEXT("PitchBoard", "ManufacturingLocked", "잠금 해제 후 수량 확보 가능"), false);
-	}
-	else if (!bCostReady)
-	{
-		SetManufacturingCta(NSLOCTEXT("PitchBoard", "MfgReserveLockedCta", "수량 확보"),
-			NSLOCTEXT("PitchBoard", "ManufacturingMissingCost", "제품 포인트 정보를 확인해주세요"), false);
-	}
-	else if (bShort)
-	{
-		// 공장 이동 버튼과 반씩 나누면 긴 안내가 넘친다 ― 그때는 짧은 안내.
-		SetManufacturingCta(NSLOCTEXT("PitchBoard", "MfgShortCta", "포인트 부족"),
-			Secured > 0 ? NSLOCTEXT("PitchBoard", "MfgShortCtaSubCompact", "포인트가 쌓이면 확보")
-				: NSLOCTEXT("PitchBoard", "MfgShortCtaSub", "포인트가 쌓이면 다시 확보할 수 있습니다"), false);
-	}
-	else
-	{
-		SetManufacturingCta(Secured > 0
-				? FText::Format(NSLOCTEXT("PitchBoard", "MfgReserveMore", "{0}개 더 확보"), FText::AsNumber(ManufacturingQuantity))
-				: FText::Format(NSLOCTEXT("PitchBoard", "ManufacturingReserve", "{0}개 확보"), FText::AsNumber(ManufacturingQuantity)),
-			Secured > 0 ? NSLOCTEXT("PitchBoard", "MfgReserveMoreSub", "지금 바로 확보")
-				: NSLOCTEXT("PitchBoard", "ManufacturingReservationHint", "세계지도 공장에서 생산합니다"),
-			true);
-	}
-	if (MfgFactoryRoot)
-	{
-		MfgFactoryRoot->SetVisibility(Secured > 0 && !bLocked ? ESlateVisibility::SelfHitTestInvisible : ESlateVisibility::Collapsed);
-	}
+	// 최대 수량을 확보해 포인트가 소진되어도 확보된 제품의 공장 이동은 유지한다.
+	const bool bMore = Secured > 0 && !bLocked;
+	const FText Label = bShort ? NSLOCTEXT("PitchBoard", "MfgShortCta", "포인트 부족")
+		: bMore ? FText::Format(NSLOCTEXT("PitchBoard", "MfgReserveMore", "{0}개 더 확보"), FText::AsNumber(ManufacturingQuantity))
+		: FText::Format(NSLOCTEXT("PitchBoard", "ManufacturingReserve", "{0}개 확보"), FText::AsNumber(ManufacturingQuantity));
+	SetManufacturingCta(Label, !bLocked && bCostReady && !bShort, bMore);
+	if (MfgFactoryRoot) MfgFactoryRoot->SetVisibility(bMore ? ESlateVisibility::SelfHitTestInvisible : ESlateVisibility::Collapsed);
 }
 
 int32 UPitchBoardWidget::GetManufacturingMaxQuantity() const
@@ -1458,8 +1350,7 @@ void UPitchBoardWidget::HandleManufacturingPlus()
 	SetManufacturingQuantity(ManufacturingQuantity < MAX_int32 ? ManufacturingQuantity + 1 : MAX_int32);
 }
 
-void UPitchBoardWidget::HandleManufacturingQuarter() { SetManufacturingQuantity(FMath::Max(1, GetManufacturingMaxQuantity() / 4)); }
-void UPitchBoardWidget::HandleManufacturingHalf() { SetManufacturingQuantity(FMath::Max(1, GetManufacturingMaxQuantity() / 2)); }
+void UPitchBoardWidget::HandleManufacturingMin() { SetManufacturingQuantity(1); }
 void UPitchBoardWidget::HandleManufacturingMax() { SetManufacturingQuantity(MAX_int32); }
 
 void UPitchBoardWidget::HandleManufacturingMinusPressed()
@@ -1603,7 +1494,8 @@ void UPitchBoardWidget::HandleManufacturingPointsChanged(int32 BuildingID)
 
 void UPitchBoardWidget::HandleManufacturingReserve()
 {
-	if (!IsManufacturingBoard()) return;
+	// 나가는 연출 동안 상세는 이전 제품을 보인다 — 새로 고른 제품으로 착수되지 않게 막는다
+	if (!IsManufacturingBoard() || bCardExiting) return;
 	const FBoardRow* BoardRow = FindRow(SelectedIndex);
 	UCGGameInstance* GI = Cast<UCGGameInstance>(GetGameInstance());
 	UManufacturingDevelopmentManager* ResearchMgr = GI ? GI->GetSubsystem<UManufacturingDevelopmentManager>() : nullptr;
@@ -1734,7 +1626,7 @@ void UPitchBoardWidget::RenderTierRail()
 				if (UVerticalBoxSlot* VBSlot = Cast<UVerticalBoxSlot>(PanelSlot))
 				{
 					VBSlot->SetHorizontalAlignment(HAlign_Fill);
-					VBSlot->SetPadding(FMargin(0.f, 0.f, 0.f, 8.f));
+					VBSlot->SetPadding(FMargin(0.f, 0.f, 0.f, IsManufacturingBoard() ? ManufacturingTierGap : 8.f));
 				}
 			}
 			TierTabs.Add(Tab);
@@ -1772,7 +1664,7 @@ void UPitchBoardWidget::RenderGridHeader()
 	const bool bFinalTier = ViewTier >= FTierLayout::MaxTier();
 	const bool bNextTierUnlocked = !bFinalTier && Progress.IsTierUnlocked(ViewTier + 1);
 
-	// 제조 모드 = 「N단계 제품 · 다음 단계 눈금 · n / m」. 프로젝트 머리는 접는다.
+	// 제조 머리는 제품 목록 제목만 표시한다. 단계 진행은 레일이 맡는다.
 	const bool bManufacturingHeader = IsManufacturingBoard() && MfgListHeader;
 	if (MfgListHeader)
 	{
@@ -1788,38 +1680,6 @@ void UPitchBoardWidget::RenderGridHeader()
 		if (MfgListTitle)
 		{
 			MfgListTitle->SetText(FText::Format(NSLOCTEXT("PitchBoard", "MfgListTitle", "{0}단계 제품"), ViewTier));
-		}
-		const bool bAllDone = bFinalTier || bNextTierUnlocked;
-		if (MfgUnlockCaption)
-		{
-			MfgUnlockCaption->SetText(bFinalTier ? NSLOCTEXT("PitchBoard", "MfgUnlockAll", "모든 단계 해금")
-				: bNextTierUnlocked ? NSLOCTEXT("PitchBoard", "MfgUnlockOpen", "다음 단계 열림")
-				: NSLOCTEXT("PitchBoard", "MfgUnlockNext", "다음 단계"));
-		}
-		if (MfgUnlockCount)
-		{
-			MfgUnlockCount->SetText(FText::Format(NSLOCTEXT("PitchBoard", "MfgUnlockCount", "{0} / {1}"),
-				FMath::Min(Cleared, Threshold), Threshold));
-			MfgUnlockCount->SetVisibility(bAllDone ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
-		}
-		// 눈금 칸 수 = 해금에 필요한 개수. 저작된 칸보다 많으면 그만큼만 보이고 경고한다.
-		int32 AuthoredSegments = 0;
-		for (int32 SegmentIndex = 0; SegmentIndex < 10; ++SegmentIndex)
-		{
-			UWidget* Segment = GetWidgetFromName(*FString::Printf(TEXT("MfgUnlockSeg%d"), SegmentIndex));
-			UWidget* SegmentOn = GetWidgetFromName(*FString::Printf(TEXT("MfgUnlockSegOn%d"), SegmentIndex));
-			if (!Segment) continue;
-			++AuthoredSegments;
-			const bool bShown = SegmentIndex < Threshold && !bAllDone;
-			Segment->SetVisibility(bShown ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
-			if (SegmentOn)
-			{
-				SegmentOn->SetVisibility(bShown && SegmentIndex < Cleared ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Hidden);
-			}
-		}
-		if (AuthoredSegments < Threshold)
-		{
-			UE_LOG(LogTemp, Warning, TEXT("[PitchBoard] 해금 눈금 칸 부족 - 필요 %d, 저작 %d"), Threshold, AuthoredSegments);
 		}
 		return;
 	}
@@ -1921,20 +1781,22 @@ void UPitchBoardWidget::RenderRewardPreview()
 
 void UPitchBoardWidget::HandleRewardOddsClicked()
 {
-	if (RewardPreviewEntries.IsEmpty() || !BackgroundBtn) return;
-	if (!RewardOddsPopup)
-	{
-		RewardOddsPopup = CreateWidget<ULaunchLootOddsWidget>(this, ULaunchLootOddsWidget::StaticClass());
-	}
-	if (RewardOddsPopup)
-	{
-		RewardOddsPopup->Show(RewardPreviewEntries, BackgroundBtn->GetStyle());
-	}
+	if (RewardPreviewEntries.IsEmpty()) return;
+	HideRewardOdds();
+	// 티어 0 이면 모든 행이 잠겨 실제 굴림(프로젝트 티어 1 이상)과 어긋난다 · 보드는 예상 평점을 계산하지 않아 기본 탭 = 무난
+	UProbabilityInfoPanelWidget* Popup = UProbabilityInfoPanelWidget::Open(GetOwningPlayer(),
+		ProbabilityInfoSpec::BuildLaunchLoot(this, FMath::Max(1, ViewTier), NAME_None), 101);
+	if (!Popup) return;
+	RewardOddsPopup = Popup;
+	Popup->OnClosed.AddWeakLambda(this, [this, Popup]() { if (RewardOddsPopup == Popup) RewardOddsPopup = nullptr; });
 }
 
 void UPitchBoardWidget::HideRewardOdds()
 {
-	if (RewardOddsPopup) RewardOddsPopup->Hide();
+	// Close 의 OnClosed 가 포인터를 비우므로 먼저 떼어 둔다
+	UProbabilityInfoPanelWidget* Popup = RewardOddsPopup;
+	RewardOddsPopup = nullptr;
+	if (Popup) Popup->Close();
 }
 
 const UPitchBoardWidget::FBoardRow* UPitchBoardWidget::FindRow(int32 ProjectIndex) const
@@ -1994,12 +1856,27 @@ void UPitchBoardWidget::HandleTileClicked(int32 ProjectIndex)
 	if (IsManufacturingBoard()) bManufacturingQuantityAtMax = true;
 	UpdateTileSelection();
 	BeginCardChangeTransition();
+
+	if (UGameInstance* GI = GetGameInstance())
+	{
+		if (USoundManagerSubsystem* SoundMgr = GI->GetSubsystem<USoundManagerSubsystem>())
+		{
+			SoundMgr->PlayUISound(CGUISoundTags::PitchBoardSelect);
+		}
+	}
 }
 
 void UPitchBoardWidget::HandleCardAccepted(int32 SlotIndex)
 {
 	// 보드의 카드는 1장(슬롯 0)뿐 — 착수 대상은 슬롯 번호가 아니라 지금 선택된 타일이다
 	UE_LOG(LogTemp, Verbose, TEXT("[PitchBoard] 카드 CTA - 슬롯 %d / 선택 #%d"), SlotIndex, SelectedIndex);
+
+	// 나가는 연출 동안 카드는 이전 기획안을 보이는데 SelectedIndex 는 이미 새 타일이다 — 보이지 않는 기획안이 착수되지 않게 막는다
+	// 착수 뒤 닫히는 전이 중의 두 번째 탭은 이미 개발 중이라 거절되며 「개발을 시작할 수 없습니다」 안내만 남긴다
+	if (bCardExiting || !IsActivated())
+	{
+		return;
+	}
 
 	const FBoardRow* BoardRow = FindRow(SelectedIndex);
 	UOfficeStageProgressManager* StageMgr = GetStageMgr();

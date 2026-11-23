@@ -367,8 +367,9 @@ void UOfficeEmployeePanelWidget::BindEquipmentControls()
 	}
 
 	if (EquipGachaButton) EquipGachaButton->OnClicked().AddUObject(this, &ThisClass::HandleEquipGachaClicked);
-	// 틀은 CardHost 안에 저작돼 있다 — 카드가 뜰 때만 붙인다(★ 카드와 한 자리)
-	if (EquipDetailFrame && !IsEquipDetailShown()) EquipDetailFrame->RemoveFromParent();
+	// 틀은 CardHost 안에 저작돼 있다 — 카드가 뜰 때만 붙인다(★ 카드와 한 자리).
+	// 저작 상태에서도 부모가 CardHost 라 IsEquipDetailShown() 은 참이다 — 실제로 띄운 상세(인스턴스 ID)가 없으면 뗀다
+	if (EquipDetailFrame && !EquipDetailInstanceId.IsValid()) EquipDetailFrame->RemoveFromParent();
 	if (EquipDetailCloseButton) EquipDetailCloseButton->OnCloseClicked.AddUniqueDynamic(this, &ThisClass::HandleEquipDetailCloseClicked);
 	if (EquipmentList)
 	{
@@ -842,7 +843,12 @@ bool UOfficeEmployeePanelWidget::GetWorkerVisualTop(APlayerController* PC, const
 			continue;
 		}
 		PartTop = TNumericLimits<float>::Max();
-		FString PartDetail = TEXT("\"static\":true");
+		// 부품 진단 문자열은 측정 요청(OutParts)이 있을 때만 만든다 ― 셰브론은 매 틱 이 함수를 부른다
+		FString PartDetail;
+		if (OutParts)
+		{
+			PartDetail = TEXT("\"static\":true");
+		}
 		if (const USkinnedMeshComponent* Skinned = Cast<USkinnedMeshComponent>(Mesh))
 		{
 			// 리더 포즈 부품은 몸 경계를 빌려 쓰고 몸 경계는 컬링용이라 느슨하다(p4 실측: 머리 위 170 단위) —
@@ -880,9 +886,12 @@ bool UOfficeEmployeePanelWidget::GetWorkerVisualTop(APlayerController* PC, const
 				BottomCenter.Z = Local.Min.Z;
 				ConsiderRing(HeadWorld + Xform.TransformVector(BottomCenter - RefHeadPos), FootprintRadius);
 			}
-			PartDetail = FString::Printf(TEXT("\"asset\":\"%s\",\"head_part\":%s,\"min_z\":%.1f,\"max_z\":%.1f,\"ext\":[%.1f,%.1f]"),
-				*Asset->GetName(), bHeadPart ? TEXT("true") : TEXT("false"), Local.Min.Z - RefHeadPos.Z, Local.Max.Z - RefHeadPos.Z,
-				Extent.X, Extent.Y);
+			if (OutParts)
+			{
+				PartDetail = FString::Printf(TEXT("\"asset\":\"%s\",\"head_part\":%s,\"min_z\":%.1f,\"max_z\":%.1f,\"ext\":[%.1f,%.1f]"),
+					*Asset->GetName(), bHeadPart ? TEXT("true") : TEXT("false"), Local.Min.Z - RefHeadPos.Z, Local.Max.Z - RefHeadPos.Z,
+					Extent.X, Extent.Y);
+			}
 		}
 		else
 		{
@@ -1647,7 +1656,7 @@ void UOfficeEmployeePanelWidget::SyncEquipDetailHeight()
 		return;
 	}
 	// 카드 루트가 캔버스라 카드 자체의 desired 는 0 이다 — 안쪽 DetailDock 의 desired 높이로 상자를 맞춘다
-	const UWidget* Dock = EquipDetailCard->GetWidgetFromName(TEXT("DetailDock"));
+	const UWidget* Dock = EquipDetailCard->GetDetailDock();
 	float Height = Dock ? Dock->GetDesiredSize().Y : 0.f;
 	if (Height < 1.f)
 	{
@@ -1912,15 +1921,22 @@ void UOfficeEmployeePanelWidget::ExecuteEquipEnhance()
 		return;
 	}
 	EquipDialog->SetPrimaryEnabled(false);
-	const FEmployeeEquipmentResult Result = Equipment->Execute(EquipPendingRequest);
-	if (!Result.bCommitted)
-	{
-		UE_LOG(LogTemp, Warning, TEXT("[OfficeEmployeePanel] 장비 강화 실패 Error=%s"), *Result.ErrorCode.ToString());
-		EquipDialog->SetNotice(LOCTEXT("EnhanceFailed", "장비·재화 상태 또는 이용 조건이 변경되어 실행하지 못했습니다. 창을 닫고 다시 확인하십시오."));
-		return;
-	}
-	// 목록·상세 카드·칸은 OnEquipmentChanged 가 이미 새 강화 단계로 다시 그렸다
-	CloseEquipDialog();
+	// 서버 경제의 코어 강화는 서버 소모 응답 뒤에 결과가 온다
+	Equipment->RequestExecute(EquipPendingRequest, UEmployeeEquipmentManagerSubsystem::FOnEquipmentExecuted::CreateWeakLambda(this,
+		[this](const FEmployeeEquipmentResult& Result)
+		{
+			if (!Result.bCommitted)
+			{
+				UE_LOG(LogTemp, Warning, TEXT("[OfficeEmployeePanel] 장비 강화 실패 Error=%s"), *Result.ErrorCode.ToString());
+				if (EquipDialog)
+				{
+					EquipDialog->SetNotice(LOCTEXT("EnhanceFailed", "장비, 재화 또는 이용 조건이 바뀌어 처리할 수 없습니다. 창을 닫고 다시 확인해 주세요."));
+				}
+				return;
+			}
+			// 목록·상세 카드·칸은 OnEquipmentChanged 가 이미 새 강화 단계로 다시 그렸다
+			CloseEquipDialog();
+		}));
 }
 
 bool UOfficeEmployeePanelWidget::CloseEquipDialog()

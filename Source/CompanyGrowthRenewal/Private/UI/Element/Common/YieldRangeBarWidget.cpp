@@ -28,7 +28,8 @@ namespace
 
 		const FSlateBrush* WhiteBrush = FCoreStyle::Get().GetBrush("WhiteBrush");
 		const FSlateResourceHandle Handle = FSlateApplication::Get().GetRenderer()->GetResourceHandle(*WhiteBrush);
-		const FSlateRenderTransform& RT = Geo.ToPaintGeometry().GetAccumulatedRenderTransform();
+		// 값으로 받는다 — 임시 FPaintGeometry 멤버를 참조로 잡으면 다음 줄부터 소멸한 객체를 읽는다
+		const FSlateRenderTransform RT = Geo.ToPaintGeometry().GetAccumulatedRenderTransform();
 		const FColor VertColor = Color.ToFColor(true);
 
 		TArray<FSlateVertex> Verts;
@@ -356,8 +357,8 @@ int32 UYieldRangeBarWidget::NativePaint(const FPaintArgs& Args, const FGeometry&
 		const float RightX = static_cast<float>(Size.X - RightSize.X);
 		const float CenterX = TickX - static_cast<float>(CenterSize.X) * 0.5f;
 
-		// 파라미터명이 InkColor 면 유니티 빌드에서 이웃 파일(LaunchLootOddsWidget)의 익명 네임스페이스 InkColor 를
-		// 셰도잉해 C4459 → -WarningsAsErrors 로 빌드가 깨진다.
+		// 파라미터명을 InkColor 로 두면 유니티 빌드에서 같은 묶음 파일의 익명 네임스페이스 InkColor 를
+		// 셰도잉해 C4459 → -WarningsAsErrors 로 빌드가 깨질 수 있다.
 		auto DrawLabel = [&](const FString& Label, const FVector2D& TextSize, float PosX, const FLinearColor& LabelInk)
 		{
 			FSlateDrawElement::MakeText(OutDrawElements, Layer,

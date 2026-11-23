@@ -11,9 +11,10 @@ namespace TutorialDerivedLatch
 	constexpr const TCHAR* StarEnhanceAttempted = TEXT("StarEnhanceAttempted");
 	constexpr const TCHAR* SkinApplied = TEXT("SkinApplied");
 	constexpr const TCHAR* PaintingPlaced = TEXT("PaintingPlaced");
-	constexpr const TCHAR* PlotDialogSeen = TEXT("PlotDialogSeen");
-	constexpr const TCHAR* HQIntroDone = TEXT("HQIntroDone");
-	constexpr const TCHAR* MenuIntroDone = TEXT("MenuIntroDone");
+	// 부지 구매 미션 중 아무 부지나 샀다 ― 대체 부지를 산 경우도 재접속 뒤 완료로 남긴다
+	constexpr const TCHAR* PlotPurchased = TEXT("PlotPurchased");
+	constexpr const TCHAR* CityMapCompanyLocated = TEXT("CityMapCompanyLocated");
+	constexpr const TCHAR* MenuSeen = TEXT("MenuSeen");
 	// 장비 미션 시작 때 끼고 있던 장비 기록 ― 표시 + 장비마다 EquipHad_<InstanceId>
 	constexpr const TCHAR* EquipBaseline = TEXT("EquipBase");
 	constexpr const TCHAR* EquipHadPrefix = TEXT("EquipHad_");
@@ -24,7 +25,7 @@ struct FTutorialDerivedMissionRules
 {
 	static constexpr double FloorRaiseWatchSeconds = 2.0;
 	static constexpr double DemolishWatchSeconds = 4.0;
-	static constexpr double PlotExplainMinSeconds = 2.5;
+	static constexpr double PlotOwnedWatchSeconds = 2.0;
 	static constexpr double HQLevelUpWatchSeconds = 2.0;
 
 	// 레벨형=목표 레벨, 개수형=목표 개수. 0(상태·래치형)도 「하나 이상」으로 읽는다
@@ -94,33 +95,44 @@ struct FTutorialDerivedMissionRules
 		return bAnyCleared && HasPresentationElapsed(SignalAt, Now, DemolishWatchSeconds);
 	}
 
-	static bool ShouldLatchPlotExplain(double OpenedAt, double Now)
+	// 산 땅이 내 것으로 바뀌는 모습을 보고 끝낸다. 살 수 있는 땅이 하나도 없으면 기다리지 않는다
+	static bool IsPlotPurchaseDone(bool bTargetOwned, bool bPurchasedInMission, bool bNothingToBuy, double SignalAt, double Now)
 	{
-		return OpenedAt >= 0.0 && Now - OpenedAt >= PlotExplainMinSeconds;
+		return (bTargetOwned || bPurchasedInMission || bNothingToBuy) && HasPresentationElapsed(SignalAt, Now, PlotOwnedWatchSeconds);
 	}
 
-	static bool IsPlotExplainDone(bool bDialogSeen, bool bDialogOpen)
+	static bool IsMenuTourDone(bool bMenuSeen, bool bPromptOpen)
 	{
-		return bDialogSeen && !bDialogOpen;
+		return bMenuSeen && !bPromptOpen;
 	}
 
-	static bool IsMenuTourDone(bool bMenuIntroDone, bool bPromptOpen)
+	// M34 — 가속했는지는 묻지 않는다. 운영이 끝났고 그 결산을 아직 보는 중이 아니면 끝
+	static bool IsOperationWrapUpDone(bool bStillOperating, bool bReportPending)
 	{
-		return bMenuIntroDone && !bPromptOpen;
+		return !bStillOperating && !bReportPending;
 	}
 
-	// 설명 패널 키 → 그 미션이 기다리는 래치. 다른 미션의 설명은 래치하지 않는다
-	static const TCHAR* ResolveIntroLatch(EMissionConditionType Condition, FName PanelKey)
+	static bool IsBrickTargetReached(int64 Bricks, int64 ConditionAmount)
 	{
-		if (Condition == EMissionConditionType::ReachHQLevel && PanelKey == FName(TEXT("HQManage")))
-		{
-			return TutorialDerivedLatch::HQIntroDone;
-		}
-		if (Condition == EMissionConditionType::MenuTour && PanelKey == FName(TEXT("MenuPanel")))
-		{
-			return TutorialDerivedLatch::MenuIntroDone;
-		}
-		return nullptr;
+		return Bricks >= FMath::Max<int64>(1, ConditionAmount);
+	}
+
+	// 채용 미션이 미리 놓을 빈자리 수 ― 이번 남은 인원과 바로 다음 채용 미션 인원을 합치되 정원 여유를 넘지 않는다
+	static int32 ResolveTutorialSeatsToPrepare(int32 ThisNeed, int32 NextNeed, int32 CapacityRoom)
+	{
+		return FMath::Max(1, FMath::Min(FMath::Max(0, ThisNeed) + FMath::Max(0, NextNeed), CapacityRoom));
+	}
+
+	// 패널까지 닫혀야 다음 미션의 회사 지목이 보인다
+	static bool IsFactoryReinvested(int64 Bricks, int64 ConditionAmount, bool bFactoryPanelOpen)
+	{
+		return IsBrickTargetReached(Bricks, ConditionAmount) && !bFactoryPanelOpen;
+	}
+
+	// 축하 창처럼 화면 아무 데나 눌러 닫는 걸음 ― 대상은 강조만 하고 입력은 막지 않는다
+	static bool IsTapAnywhereStep(EMissionConditionType Condition, int32 StepIndex)
+	{
+		return Condition == EMissionConditionType::ReachHQLevel && StepIndex == HQLevelUpGuide::WatchLevelUp;
 	}
 
 	// 월드로 끌어 놓고 [배치]를 누르는 걸음 — M2/M4 처럼 게이트·딤을 끄고 손은 프리뷰 위 드래그
@@ -134,6 +146,28 @@ struct FTutorialDerivedMissionRules
 				&& StepIndex == SecondBuildingGuide::PlaceBuilding);
 	}
 
+	// 결과를 보여 주는 창의 [확인]·[출시]·[폐기] 걸음 ― 딤을 걸면 받은 결과가 가려진다. 강조 테두리만 남긴다
+	static bool IsResultConfirmStep(EMissionConditionType Condition, int32 StepIndex)
+	{
+		switch (Condition)
+		{
+		case EMissionConditionType::EquipFirstTrait:
+			return StepIndex == TraitGuide::ConfirmReveal;
+		case EMissionConditionType::EquipFirstSkin:
+			return StepIndex == SkinGuide::ConfirmReveal;
+		case EMissionConditionType::EquipFirstEquipment:
+			return StepIndex == EquipmentGuide::ConfirmReveal;
+		case EMissionConditionType::LaunchGoalProject:
+			return StepIndex == LaunchGoalGuide::PressLaunch || StepIndex == LaunchGoalGuide::DiscardFailed;
+		case EMissionConditionType::SkipCompanyRecovery:
+			return StepIndex == SkipRecoveryGuide::ConfirmResult;
+		case EMissionConditionType::AccelerateOperation:
+			return StepIndex == AccelerateOperationGuide::ConfirmReport;
+		default:
+			return false;
+		}
+	}
+
 	// 재화를 써서 누르는 걸음 — 여기서 대상이 없거나 비활성이면 부족 안내(ShortfallLine)로 바꾼다
 	static bool IsPurchaseStep(EMissionConditionType Condition, int32 StepIndex)
 	{
@@ -143,6 +177,8 @@ struct FTutorialDerivedMissionRules
 			return StepIndex == FactoryStatGuide::UpgradeSpeed || StepIndex == FactoryStatGuide::UpgradeCapacity;
 		case EMissionConditionType::RaiseBuildingFloor:
 			return StepIndex == RaiseFloorGuide::PressBuildUp;
+		case EMissionConditionType::RecruitGoalDiscipline:
+			return StepIndex == RecruitDisciplineGuide::PressBuildUp;
 		case EMissionConditionType::EnhanceBuildingStat:
 			return StepIndex == EnhanceStatGuide::PressEnhance;
 		case EMissionConditionType::EnhanceFirstEmployee:
@@ -158,8 +194,15 @@ struct FTutorialDerivedMissionRules
 			return StepIndex == HQLevelUpGuide::PressLevelUp;
 		case EMissionConditionType::AcquireFirstCompany:
 			return StepIndex == AcquireGuide::PressAcquire;
+		case EMissionConditionType::AcquireFirstPlot:
+			return StepIndex == PlotPurchaseGuide::PressPurchase;
 		case EMissionConditionType::SkipCompanyRecovery:
 			return StepIndex == SkipRecoveryGuide::PressSkip || StepIndex == SkipRecoveryGuide::Confirm;
+		case EMissionConditionType::AccelerateOperation:
+			return StepIndex == AccelerateOperationGuide::UseTickets;
+		case EMissionConditionType::ReinvestFactory:
+			// 강화 선택은 자유라 평소에는 패널 전체를 짚는다. 살 수 있는 강화가 하나도 없을 때만 꺼진 강화 버튼을 짚어 부족 문구가 된다
+			return StepIndex == ReinvestFactoryGuide::ChooseUpgrade;
 		default:
 			return false;
 		}

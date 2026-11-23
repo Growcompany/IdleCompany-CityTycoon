@@ -6,16 +6,16 @@
 #include "RankingData.generated.h"
 
 /**
- * 리더보드 항목 (PlayFab 조회 결과 → UI 표시용)
+ * 리더보드 항목 (서버 `GET /ranking/top` · `/ranking/around` 결과 → UI 표시용)
  */
 USTRUCT(BlueprintType)
 struct FRankingEntry
 {
 	GENERATED_BODY()
 
-	// PlayFab 유저 ID (도시 방문 시 키로 사용)
+	// 플레이어 pid (서버가 만든 16자리 hex, 도시 방문 시 키로 사용)
 	UPROPERTY(BlueprintReadOnly)
-	FString PlayFabId;
+	FString Pid;
 
 	// 표시 이름
 	UPROPERTY(BlueprintReadOnly)
@@ -91,7 +91,7 @@ struct FCitySnapshotBuilding
 };
 
 /**
- * 도시 스냅샷 전체 (PlayFab에 JSON으로 업로드)
+ * 도시 스냅샷 전체 (서버 `POST /city/snapshot` 업로드 · `GET /city/{pid}` 방문 조회)
  */
 USTRUCT(BlueprintType)
 struct FCitySnapshot
@@ -110,6 +110,10 @@ struct FCitySnapshot
 
 	UPROPERTY()
 	TArray<FCitySnapshotBuilding> Buildings;
+
+	// 방문 때 이 키의 입주 회사만 숨긴다 ― 방문자 자신의 철거 상태로 그리면 철거 뒤 지은 건물과 겹친다
+	UPROPERTY()
+	TArray<int32> ClearedCompanyKeys;
 
 	// 표시용 통계
 	UPROPERTY()

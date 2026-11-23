@@ -20,7 +20,8 @@ namespace
 		const auto* Tables = Instance->GetSubsystem<UTableManagerSubsystem>();
 		const auto* Employees = Instance->GetSubsystem<UEmployeeManager>();
 		if (!Game || !Equipment || !Tables || !Employees || !Tables->GetEmployeeEquipmentEconomy()) return Result;
-		for (const auto& Employee : Employees->GetAllEmployees())
+		// 순회 중 로스터를 바꾸지 않으므로 전체 직원 사본 대신 참조로 돈다(장비가 바뀔 때마다 불린다)
+		for (const auto& Employee : Employees->GetAllEmployeesRef())
 		{
 			if (Employee.AssignedBuildingIndex != Game->GetCurrentManagedBuildingIndex()) continue;
 			const auto Effects = FEmployeeEquipmentEffectEvaluator::BuildLoadout(Equipment->GetState(), Employee.EmployeeID, Tables->GetEmployeeEquipmentDefinitions(), Tables->GetEmployeeEquipmentEffects(), *Tables->GetEmployeeEquipmentEconomy());
@@ -69,7 +70,7 @@ void UOfficeMainWidget::ShowEquipmentManualEmployees()
 		auto* Entry = NewObject<UEmployeeEquipmentItemObject>(this);
 		Entry->SelectionValue = Id;
 		Entry->ChoiceLabel = FText::FromString(Employees->GetEmployeeFullName(Id) + TEXT("\n직접 지시 가능"));
-		Entry->Icon = UEmployeeRosterCardWidget::LoadPortraitTexture(Id, FVector2D(160.f, 200.f));
+		Entry->Icon = UEmployeeRosterCardWidget::GetCachedPortrait(Id, FVector2D(160.f, 200.f));
 		EquipmentManualEntries.Add(Entry); List.Add(Entry);
 	}
 	EquipmentManualDialog->ShowItems(List);
@@ -84,7 +85,7 @@ void UOfficeMainWidget::HandleEquipmentManualEmployee(UObject* Item)
 	EquipmentManualEmployeeId = Entry->SelectionValue;
 	FEmployeeEquipmentDialogView View;
 	View.Title = FText::FromString(TEXT("집중할 직능 선택"));
-	View.Notice = FText::FromString(TEXT("직능을 선택하면 직접 지시를 실행합니다."));
+	View.Notice = FText::FromString(TEXT("직능을 선택하면 직원에게 직접 지시합니다."));
 	View.Primary = FText::FromString(TEXT("취소"));
 	EquipmentManualDialog->Configure(View);
 	EquipmentManualDialog->OnItemClicked.BindUObject(this, &ThisClass::HandleEquipmentManualDiscipline);

@@ -31,4 +31,7 @@ struct FGameSettings
 
 	UPROPERTY(SaveGame, BlueprintReadWrite, Category = "Settings")
 	bool bHandOpenBox = false;
+
+	UPROPERTY(SaveGame, BlueprintReadWrite, Category = "Settings")
+	bool bCityMinimapFolded = false;
 };

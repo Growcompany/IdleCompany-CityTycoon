@@ -1,6 +1,7 @@
 // Fill out your copyright notice in the Description page of Project Settings.
 
 #include "UI/Element/Office/PitchTierTabWidget.h"
+#include "UI/Element/Office/PitchTileWidget.h"
 #include "CommonTextBlock.h"
 #include "Components/Border.h"
 #include "Components/Image.h"
@@ -46,7 +47,7 @@ void UPitchTierTabWidget::Configure(const FPitchTierTabData& InData)
 	if (Text_Tier)
 	{
 		Text_Tier->SetText(FText::Format(NSLOCTEXT("PitchBoard", "TierTabName", "{0}단계"), InData.Tier));
-		Text_Tier->SetColorAndOpacity(FSlateColor(TextColor));
+		Text_Tier->SetColorAndOpacity(FSlateColor(bUseProductCoverMaterial && InData.bLocked ? LockedTextColor : TextColor));
 	}
 
 	if (TierCoverImage)
@@ -62,7 +63,11 @@ void UPitchTierTabWidget::Configure(const FPitchTierTabData& InData)
 		TierCoverImage->SetBrushFromTexture(CoverTexture, false);
 		FSlateBrush CoverBrush = TierCoverImage->GetBrush();
 		CoverBrush.SetUVRegion(FBox2f(ForceInit));
-		if (CoverTexture && CoverTexture->GetSizeX() > 0 && CoverTexture->GetSizeY() > 0
+		if (bUseProductCoverMaterial && CoverTexture)
+		{
+			CoverBrush.SetImageSize(FVector2D(CoverTexture->GetSizeX(), CoverTexture->GetSizeY()));
+		}
+		if (!bUseProductCoverMaterial && CoverTexture && CoverTexture->GetSizeX() > 0 && CoverTexture->GetSizeY() > 0
 			&& (CoverSurfaceAspect > 0.f || (CoverBrush.ImageSize.X > 0.f && CoverBrush.ImageSize.Y > 0.f)))
 		{
 			// 최종 버튼 기하에서 이미지를 크롭해 둥근 모서리의 반경을 유지한다.
@@ -78,7 +83,9 @@ void UPitchTierTabWidget::Configure(const FPitchTierTabData& InData)
 			if (!CoverMID)
 			{
 				UMaterialInterface* MosaicMaterial = TSoftObjectPtr<UMaterialInterface>(
-					FSoftObjectPath(TEXT("/Game/CompanyGrowth/UI/Materials/M_UI_CoverMosaic.M_UI_CoverMosaic"))).LoadSynchronous();
+					FSoftObjectPath(bUseProductCoverMaterial
+						? TEXT("/Game/CompanyGrowth/UI/Materials/M_UI_ProductCoverMosaic.M_UI_ProductCoverMosaic")
+						: TEXT("/Game/CompanyGrowth/UI/Materials/M_UI_CoverMosaic.M_UI_CoverMosaic"))).LoadSynchronous();
 				if (MosaicMaterial)
 				{
 					CoverMID = UMaterialInstanceDynamic::Create(MosaicMaterial, this);
@@ -93,9 +100,29 @@ void UPitchTierTabWidget::Configure(const FPitchTierTabData& InData)
 				CoverBrush.SetResourceObject(CoverMID);
 			}
 		}
+		else if (CoverTexture && bUseProductCoverMaterial)
+		{
+			if (!ProductCoverMID)
+			{
+				ProductCoverMID = UPitchTileWidget::CreateProductCoverMID(this);
+			}
+			if (ProductCoverMID)
+			{
+				ProductCoverMID->SetTextureParameterValue(TEXT("Cover"), CoverTexture);
+				CoverBrush.SetResourceObject(ProductCoverMID);
+			}
+		}
 		TierCoverImage->SetBrush(CoverBrush);
 		TierCoverImage->SetVisibility(CoverTexture ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
 		TierCoverImage->SetRenderOpacity(InData.bLocked ? LockedCoverOpacity : 1.0f);
+	}
+	if (UWidget* LockedSurface = GetWidgetFromName(TEXT("TierLockedSurface")))
+	{
+		LockedSurface->SetVisibility(InData.bLocked && InData.Cover.IsNull() ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+	}
+	if (UWidget* CoverStage = GetWidgetFromName(TEXT("TierStage")))
+	{
+		CoverStage->SetVisibility(ESlateVisibility::HitTestInvisible);
 	}
 	if (TierProgressBar)
 	{
@@ -111,6 +138,10 @@ void UPitchTierTabWidget::Configure(const FPitchTierTabData& InData)
 	if (LockIcon)
 	{
 		LockIcon->SetVisibility(InData.bLocked ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+		if (bUseProductCoverMaterial && LockIcon->GetParent())
+		{
+			LockIcon->GetParent()->SetVisibility(LockIcon->GetVisibility());
+		}
 	}
 	if (Check)
 	{

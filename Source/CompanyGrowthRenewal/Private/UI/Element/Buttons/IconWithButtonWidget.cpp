@@ -3,6 +3,7 @@
 #include "UI/Element/Buttons/IconWithButtonWidget.h"
 #include "UI/Element/Common/AlertMarkWidget.h"
 #include "UI/UISoundTags.h"
+#include "UI/Element/Gacha/GachaPullLabels.h"
 #include "Components/Image.h"
 #include "UI/Element/Common/IconBrushUtils.h"
 #include "Components/PanelSlot.h"
@@ -10,6 +11,7 @@
 #include "Components/OverlaySlot.h"
 #include "Components/HorizontalBoxSlot.h"
 #include "Components/VerticalBoxSlot.h"
+#include "Components/SizeBoxSlot.h"
 #include "Engine/Texture2D.h"
 #include "CommonTextBlock.h"
 
@@ -19,8 +21,16 @@ void UIconWithButtonWidget::NativePreConstruct()
 
 	ApplyIconSettings();
 
-	// 수량 텍스트 기본값 적용
-	SetCount(Count);
+	// 수량 텍스트 — 자유 문구가 주입돼 있으면 그 문구를, 아니면 수량 값을 다시 적용한다.
+	// 값 주입 뒤에 Slate 가 세워지면(AddChild 전 주입, 제거 후 재부착) 여기가 다시 돌기 때문이다
+	if (bCountTextOverridden)
+	{
+		SetCountText(CountTextOverride);
+	}
+	else
+	{
+		SetCount(Count);
+	}
 
 	// 위젯 풀 재사용/리빌드로 PreConstruct 가 다시 돌 때 주입된 웰 색이 증발하지 않게 복원한다.
 	// 주입된 적 없으면 손대지 않는다 ― WBP 가 구운 웰 색이 정답이다.
@@ -106,6 +116,10 @@ void UIconWithButtonWidget::SetIconPadding(FMargin NewPadding)
 			{
 				VBoxSlot->SetPadding(NewPadding);
 			}
+			else if (USizeBoxSlot* SizeSlot = Cast<USizeBoxSlot>(PanelSlot))
+			{
+				SizeSlot->SetPadding(NewPadding);
+			}
 		}
 	}
 }
@@ -144,6 +158,7 @@ void UIconWithButtonWidget::SetIconWellColor(FLinearColor NewColor)
 void UIconWithButtonWidget::SetCount(int32 InCount)
 {
 	Count = InCount;
+	bCountTextOverridden = false;
 
 	if (IsValid(CountText))
 	{
@@ -162,6 +177,9 @@ void UIconWithButtonWidget::SetCount(int32 InCount)
 
 void UIconWithButtonWidget::SetCountText(const FText& InText)
 {
+	CountTextOverride = InText;
+	bCountTextOverridden = true;
+
 	if (IsValid(CountText))
 	{
 		CountText->SetText(InText);
@@ -187,9 +205,7 @@ void UIconWithButtonWidget::SetCountVisibility(ESlateVisibility InVisibility)
 void UIconWithButtonWidget::SetItemCost(int32 Have, int32 Need)
 {
 	const bool bShort = Have < Need;
-	SetCountText(bShort
-		? FText::Format(NSLOCTEXT("IconWithButton", "ItemCostShort", "{0}/{1}"), FText::AsNumber(Have), FText::AsNumber(Need))
-		: FText::Format(NSLOCTEXT("IconWithButton", "ItemCost", "×{0}"), FText::AsNumber(Need)));
+	SetCountText(GachaPullLabels::OwnedText(Have, Need));
 	if (!ShortageStyle) return;
 	if (!RegularStyle && GetStyle()) RegularStyle = GetStyle()->GetClass();
 	const TSubclassOf<UCommonButtonStyle> Wanted = bShort ? ShortageStyle : RegularStyle;

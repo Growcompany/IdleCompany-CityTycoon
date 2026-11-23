@@ -11,6 +11,7 @@
 #include "Manager/PanelIntroSubsystem.h"
 #include "Manager/TableManagerSubsystem.h"
 #include "Manager/UIManagerSubsystem.h"
+#include "Manager/SoundManagerSubsystem.h"
 #include "Player/MainMapPlayerController.h"
 #include "Player/PlayerCamera.h"
 #include "UI/HUD/CityOpeningOverlayWidget.h"
@@ -24,6 +25,7 @@
 namespace
 {
     const FName CityOpeningSeenKey(TEXT("CityOpening"));
+    constexpr int32 CityOpeningNightHour = 20;
 }
 
 bool ACGGameModeBase::TryPrepareCityOpening()
@@ -134,6 +136,10 @@ bool ACGGameModeBase::PrepareCityOpeningPresentation(bool bPreview)
     bCityOpeningFramingReady = false;
     bCityOpeningPreview = bPreview;
     bCityOpeningActive = true;
+    if (USoundManagerSubsystem* SoundManager = GetGameInstance()->GetSubsystem<USoundManagerSubsystem>())
+    {
+        SoundManager->StopMusic(0.f);
+    }
     SetActorTickEnabled(true);
 
     CityOpeningOverlay->OnSkip.AddUObject(this, &ACGGameModeBase::FinishCityOpening);
@@ -175,9 +181,9 @@ bool ACGGameModeBase::PrepareCityOpeningViews()
     if (!Sequence->Start(Landing)) return false;
     CityOpeningSequence = Sequence;
     CityOpeningClock = Clock;
-    FTimeCycleCode Dusk;
-    Dusk.Hours = 19;
-    bCityOpeningClockOverride = Clock->SetVisualTimeOverride(Dusk);
+    FTimeCycleCode Night;
+    Night.Hours = CityOpeningNightHour;
+    bCityOpeningClockOverride = Clock->SetVisualTimeOverride(Night);
     CityOpeningView = Sequence->Evaluate(0.f);
     bCityOpeningViewReady = true;
     if (Controller->PlayerCameraManager) Controller->PlayerCameraManager->SetManualCameraFade(1.f, FLinearColor::Black, false);
@@ -270,6 +276,10 @@ void ACGGameModeBase::Tick(float DeltaSeconds)
             return;
         }
         CityOpeningStartedAt = Now;
+        if (USoundManagerSubsystem* SoundManager = GetGameInstance()->GetSubsystem<USoundManagerSubsystem>())
+        {
+            CityOpeningHelicopterAudio = SoundManager->PlayActionSound(TEXT("Opening_Helicopter"));
+        }
         UE_LOG(LogTemp, Log, TEXT("[CityOpening] %.1f초 연출 시작"), CityOpeningCamera::Duration);
     }
 
@@ -289,8 +299,17 @@ void ACGGameModeBase::Tick(float DeltaSeconds)
     const bool bCameraCut = Section != CityOpeningSection;
     if (bCameraCut)
     {
+        if (Section != 0)
+        {
+            if (UAudioComponent* HelicopterAudio = CityOpeningHelicopterAudio.Get())
+            {
+                HelicopterAudio->Stop();
+                if (IsValid(HelicopterAudio)) HelicopterAudio->DestroyComponent();
+            }
+            CityOpeningHelicopterAudio.Reset();
+        }
         FTimeCycleCode ShotTime;
-        ShotTime.Hours = Section == 0 ? 19 : 10;
+        ShotTime.Hours = Section == 0 ? CityOpeningNightHour : 10;
         CityOpeningClock->SetVisualTimeOverride(ShotTime);
     }
     CityOpeningView = CityOpeningSequence->Evaluate(Elapsed);
@@ -322,9 +341,15 @@ void ACGGameModeBase::FinishCityOpening()
     UE_LOG(LogTemp, Log, TEXT("[CityOpening] 종료 %.2fs — 공장 조작 안내로 전환"), Elapsed);
 }
 
-void ACGGameModeBase::ClearCityOpeningPresentation()
+void ACGGameModeBase::ClearCityOpeningPresentation(bool bResumeMusic)
 {
     if (!bCityOpeningActive) return;
+    if (UAudioComponent* HelicopterAudio = CityOpeningHelicopterAudio.Get())
+    {
+        HelicopterAudio->Stop();
+        if (IsValid(HelicopterAudio)) HelicopterAudio->DestroyComponent();
+    }
+    CityOpeningHelicopterAudio.Reset();
     bCityOpeningActive = false;
     bCityOpeningPreview = false;
     bCityOpeningViewReady = false;
@@ -374,11 +399,18 @@ void ACGGameModeBase::ClearCityOpeningPresentation()
         PlayingInput.SetHideCursorDuringCapture(false);
         Controller->SetInputMode(PlayingInput);
     }
+    if (bResumeMusic)
+    {
+        if (UCGGameInstance* Instance = Cast<UCGGameInstance>(GetGameInstance()))
+        {
+            Instance->RefreshMusicForCurrentMap();
+        }
+    }
 }
 
 void ACGGameModeBase::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
     // 도중 맵 이탈/PIE 종료는 본 것으로 저장하지 않는다.
-    ClearCityOpeningPresentation();
+    ClearCityOpeningPresentation(false);
     Super::EndPlay(EndPlayReason);
 }

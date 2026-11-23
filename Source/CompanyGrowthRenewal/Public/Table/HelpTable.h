@@ -23,7 +23,7 @@ struct FHelpTable : public FTableRowBase
 	UPROPERTY(EditAnywhere, BlueprintReadOnly)
 	FText Eyebrow;
 
-	// 안내문 ("~습니다" 안내체). 표가 있는 화면에서는 표 위 캡션으로 같이 보인다
+	// 사용자 안내문. 표가 있는 화면에서는 표 위 캡션으로 같이 보인다
 	UPROPERTY(EditAnywhere, BlueprintReadOnly)
 	FText Body;
 

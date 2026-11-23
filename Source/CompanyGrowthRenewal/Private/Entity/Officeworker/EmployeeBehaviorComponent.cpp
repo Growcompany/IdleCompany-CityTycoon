@@ -14,7 +14,6 @@
 #include "GameFramework/CharacterMovementComponent.h"
 #include "NavigationSystem.h"
 #include "NiagaraFunctionLibrary.h"
-#include "Table/MoneyVFXTable.h"
 #include "Manager/TableManagerSubsystem.h"
 #include "Manager/ResourceItemManager.h"
 #include "Manager/ProjectOperationManager.h"
@@ -64,9 +63,10 @@ void UEmployeeBehaviorComponent::BeginPlay()
 	if (UWorld* World = GetWorld())
 	{
 		FTimerHandle InitTimerHandle;
+		// 타이머 매니저는 게임 인스턴스 소유라 액터 파괴·맵 전환 뒤에도 남는다 — 약참조 람다로 소멸한 컴포넌트 호출을 막는다
 		World->GetTimerManager().SetTimer(
 			InitTimerHandle,
-			[this]()
+			FTimerDelegate::CreateWeakLambda(this, [this]()
 			{
 				if (bSkipAutoInit || bRecruitmentArrivalActive) return;
 				ApplyMoveSpeed();
@@ -106,7 +106,7 @@ void UEmployeeBehaviorComponent::BeginPlay()
 				}
 
 				UE_LOG(LogTemp, Log, TEXT("[EmployeeBehaviorComponent] Initialized with mode: %d"), (int32)CurrentBehaviorMode);
-			},
+			}),
 			0.1f,
 			false
 		);
@@ -293,7 +293,7 @@ void UEmployeeBehaviorComponent::TickFatigue(float DeltaTime)
 		AOfficeworker* Worker = Cast<AOfficeworker>(GetOwner());
 		if (auto* Attempt = EquipmentStage->FindEquipmentAttempt())
 			Fatigue = BeforeFatigue + FEmployeeEquipmentEffectEvaluator::ResolveFatigueDelta(*Attempt, Worker->GetEmployeeID(),
-				Fatigue - BeforeFatigue, BeforeFatigue, FatigueConfig->TiredThreshold, EquipmentStage->GetEquipmentLoadout(Worker->GetEmployeeID()));
+				Fatigue - BeforeFatigue, BeforeFatigue, FatigueConfig->TiredThreshold, *EquipmentStage->GetEquipmentLoadout(Worker->GetEmployeeID()));
 	}
 	Fatigue = FMath::Clamp(Fatigue, 0.0f, 100.0f);
 }
@@ -323,7 +323,7 @@ void UEmployeeBehaviorComponent::RecordEquipmentRecovery(EEquipmentRecoverySourc
 	auto* Stage = GetWorld() ? GetWorld()->GetSubsystem<UOfficeStageProgressManager>() : nullptr;
 	auto* Attempt = Stage ? Stage->FindEquipmentAttempt() : nullptr;
 	if (Attempt && Worker) FEmployeeEquipmentEffectEvaluator::RecordRecovery(*Attempt, Worker->GetEmployeeID(), Source,
-		Stage->GetEquipmentLoadout(Worker->GetEmployeeID()));
+		*Stage->GetEquipmentLoadout(Worker->GetEmployeeID()));
 	CurrentEquipmentDownId.Invalidate();
 }
 
@@ -347,14 +347,16 @@ bool UEmployeeBehaviorComponent::TryBeginEquipmentDown(bool bBolted)
 	{
 		if (!Runtime.bDrowsyArmed)
 		{
-			const auto& CurrentLoadout = Stage->GetEquipmentLoadout(Worker->GetEmployeeID());
+			const TSharedRef<const FEquipmentEffectLoadout> CurrentLoadout = Stage->GetEquipmentLoadout(Worker->GetEmployeeID());
 			const auto* Shield = Runtime.Effects.Find(TEXT("EQF_RECOVERY_SHIELD"));
-			if (CurrentLoadout.Has(TEXT("EQF_DROWSY_IMMUNE")) ||
-				(CurrentLoadout.Has(TEXT("EQF_RECOVERY_SHIELD")) && Shield && Shield->ExpiresAt > Attempt->ActiveTime)) return false;
+			if (CurrentLoadout->Has(TEXT("EQF_DROWSY_IMMUNE")) ||
+				(CurrentLoadout->Has(TEXT("EQF_RECOVERY_SHIELD")) && Shield && Shield->ExpiresAt > Attempt->ActiveTime)) return false;
 		}
 		Runtime.bDrowsyArmed = false;
 	}
-	const auto Loadout = Stage->GetEquipmentLoadout(Worker->GetEmployeeID());
+	// 아래 참가자 조회가 다른 직원의 묶음을 캐시에 채워도 이 직원의 묶음은 소유권으로 붙든다
+	const TSharedRef<const FEquipmentEffectLoadout> LoadoutRef = Stage->GetEquipmentLoadout(Worker->GetEmployeeID());
+	const FEquipmentEffectLoadout& Loadout = *LoadoutRef;
 	FEmployeeEquipmentEffectEvaluator::SyncLoadout(Runtime, Loadout, false);
 	const auto Participants = Stage->GetEquipmentParticipants();
 	float Relief = 0;
@@ -379,7 +381,9 @@ bool UEmployeeBehaviorComponent::TickEquipmentActivities()
 	if (!Stage || !Worker) return false;
 	auto* Attempt = Stage->FindEquipmentAttempt();
 	auto& Runtime = Attempt->Employees.FindChecked(Worker->GetEmployeeID());
-	const auto Loadout = Stage->GetEquipmentLoadout(Worker->GetEmployeeID());
+	// 매 틱(10Hz×직원 수) 도는 경로라 캐시된 묶음을 복사하지 않고 소유권만 받는다 — 캐시가 비워져도 함수 끝까지 유효
+	const TSharedRef<const FEquipmentEffectLoadout> LoadoutRef = Stage->GetEquipmentLoadout(Worker->GetEmployeeID());
+	const FEquipmentEffectLoadout& Loadout = *LoadoutRef;
 	FEmployeeEquipmentEffectEvaluator::SyncLoadout(Runtime, Loadout, false);
 	if (!Worker->WasRecentlyRendered(0.5f) && FatigueSlackPhase == EFatigueSlackPhase::None && Runtime.RestUntil <= 0) return false;
 	if (EmployeeState == EEmployeeState::Typing)
@@ -449,7 +453,8 @@ bool UEmployeeBehaviorComponent::TryManualCatch()
 	auto* Worker = Cast<AOfficeworker>(GetOwner());
 	if (!Stage || !Worker) return false;
 	auto* Attempt = Stage->FindEquipmentAttempt();
-	const auto Loadout = Stage->GetEquipmentLoadout(Worker->GetEmployeeID());
+	const TSharedRef<const FEquipmentEffectLoadout> LoadoutRef = Stage->GetEquipmentLoadout(Worker->GetEmployeeID());
+	const FEquipmentEffectLoadout& Loadout = *LoadoutRef;
 	FEmployeeEquipmentEffectEvaluator::SyncLoadout(Attempt->Employees.FindChecked(Worker->GetEmployeeID()), Loadout, false);
 	float SelfRelief = 0; TArray<FEquipmentReliefAction> TeamRelief;
 	if (!FEmployeeEquipmentEffectEvaluator::RecordManualCatch(*Attempt, Worker->GetEmployeeID(), CurrentEquipmentDownId,
@@ -481,7 +486,7 @@ float UEmployeeBehaviorComponent::GetFatigueOutputFactor() const
 	float Loss = FatigueConfig->MaxFatiguePenalty * T;
 	if (const auto* Stage = GetEquipmentStage())
 		if (const auto* Worker = Cast<AOfficeworker>(GetOwner()))
-			Loss *= 1.f - Stage->GetEquipmentLoadout(Worker->GetEmployeeID()).Basic(TEXT("EQF_FATIGUE_PENALTY")) / 100.f;
+			Loss *= 1.f - Stage->GetEquipmentLoadout(Worker->GetEmployeeID())->Basic(TEXT("EQF_FATIGUE_PENALTY")) / 100.f;
 	return 1.0f - Loss;
 }
 
@@ -615,7 +620,7 @@ void UEmployeeBehaviorComponent::EnterSlackSlump()
 			const auto* Tables = GetWorld()->GetGameInstance()->GetSubsystem<UTableManagerSubsystem>();
 			const auto* Definition = Tables ? Tables->FindEmployeeEquipmentEffect(TEXT("EQF_DROWSY_RECOVERY")) : nullptr;
 			EquipmentSlumpDuration = FMath::Max(Definition ? Definition->ScalarParameters.FindRef(TEXT("MinimumDuration")) : 0.f,
-				EquipmentSlumpDuration * (1.f - Stage->GetEquipmentLoadout(Worker->GetEmployeeID()).Basic(TEXT("EQF_DROWSY_RECOVERY")) / 100.f));
+				EquipmentSlumpDuration * (1.f - Stage->GetEquipmentLoadout(Worker->GetEmployeeID())->Basic(TEXT("EQF_DROWSY_RECOVERY")) / 100.f));
 		}
 	const EFatigueSlackPhase OldPhase = FatigueSlackPhase;
 	FatigueSlackPhase = EFatigueSlackPhase::Slumping;
@@ -636,7 +641,7 @@ void UEmployeeBehaviorComponent::EnterSlackBolt()
 			const auto* Tables = GetWorld()->GetGameInstance()->GetSubsystem<UTableManagerSubsystem>();
 			const auto* Definition = Tables ? Tables->FindEmployeeEquipmentEffect(TEXT("EQF_BOLT_RETURN")) : nullptr;
 			EquipmentBoltDuration = FMath::Max(Definition ? Definition->ScalarParameters.FindRef(TEXT("MinimumDuration")) : 0.f,
-				EquipmentBoltDuration * (1.f - Stage->GetEquipmentLoadout(Worker->GetEmployeeID()).Basic(TEXT("EQF_BOLT_RETURN")) / 100.f));
+				EquipmentBoltDuration * (1.f - Stage->GetEquipmentLoadout(Worker->GetEmployeeID())->Basic(TEXT("EQF_BOLT_RETURN")) / 100.f));
 		}
 	const EFatigueSlackPhase OldPhase = FatigueSlackPhase;
 	FatigueSlackPhase = EFatigueSlackPhase::Bolting;
@@ -889,19 +894,30 @@ void UEmployeeBehaviorComponent::TickWander(float DeltaTime)
 	GenerateIncome(DeltaTime);
 }
 
+const FEmployeeInstance* UEmployeeBehaviorComponent::FindOwnerEmployee() const
+{
+	const AOfficeworker* OwnerWorker = Cast<AOfficeworker>(GetOwner());
+	const UGameInstance* GI = GetWorld() ? GetWorld()->GetGameInstance() : nullptr;
+	const UEmployeeManager* EmpMgr = GI ? GI->GetSubsystem<UEmployeeManager>() : nullptr;
+	if (!OwnerWorker || !EmpMgr) return nullptr;
+
+	// 피로 틱(10Hz × 직원 수)마다 전체 직원 선형 탐색을 하지 않는다. 배열이 바뀌어도 ID 확인으로 어긋남을 잡는다.
+	const int32 OwnerEmployeeID = OwnerWorker->GetEmployeeID();
+	const TArray<FEmployeeInstance>& Employees = EmpMgr->GetAllEmployeesRef();
+	if (!Employees.IsValidIndex(OwnerEmployeeIndexHint) || Employees[OwnerEmployeeIndexHint].EmployeeID != OwnerEmployeeID)
+	{
+		OwnerEmployeeIndexHint = Employees.IndexOfByPredicate([OwnerEmployeeID](const FEmployeeInstance& Candidate)
+		{
+			return Candidate.EmployeeID == OwnerEmployeeID;
+		});
+	}
+	return Employees.IsValidIndex(OwnerEmployeeIndexHint) ? &Employees[OwnerEmployeeIndexHint] : nullptr;
+}
+
 int32 UEmployeeBehaviorComponent::GetOwnerStamina() const
 {
-	AOfficeworker* OwnerWorker = Cast<AOfficeworker>(GetOwner());
-	if (!OwnerWorker) return 0;
-
-	UGameInstance* GI = GetWorld() ? GetWorld()->GetGameInstance() : nullptr;
-	if (!GI) return 0;
-
-	UEmployeeManager* EmpMgr = GI->GetSubsystem<UEmployeeManager>();
-	if (!EmpMgr) return 0;
-
 	// 강화(★) 이득은 스탯 파생 경로 단일 원칙 — 저장값만 반환하면 강화가 피로/근무·휴식 지속에 반영 안 됨.
-	FEmployeeInstance* Employee = EmpMgr->FindEmployee(OwnerWorker->GetEmployeeID());
+	const FEmployeeInstance* Employee = FindOwnerEmployee();
 	return Employee ? Employee->Stats.Stamina + UEmployeeTypeHelper::GetEnhanceStatBonus(Employee->EnhancementLevel) : 0;
 }
 
@@ -909,10 +925,7 @@ float UEmployeeBehaviorComponent::GetEffectiveBoltChance() const
 {
 	if (!FatigueConfig) { return 0.0f; }
 
-	AOfficeworker* OwnerWorker = Cast<AOfficeworker>(GetOwner());
-	UGameInstance* GI = GetWorld() ? GetWorld()->GetGameInstance() : nullptr;
-	UEmployeeManager* EmpMgr = GI ? GI->GetSubsystem<UEmployeeManager>() : nullptr;
-	FEmployeeInstance* Employee = (OwnerWorker && EmpMgr) ? EmpMgr->FindEmployee(OwnerWorker->GetEmployeeID()) : nullptr;
+	const FEmployeeInstance* Employee = FindOwnerEmployee();
 	// 조회 실패는 데이터 이상 — 감쇠 없는 최대 확률을 반환하면 폴백이 "더 난장판" 방향이 된다
 	if (!Employee) { return 0.0f; }
 
@@ -924,7 +937,7 @@ float UEmployeeBehaviorComponent::GetEffectiveBoltChance() const
 	const float Reduction = FatigueConfig->MaxBoltReduction * (Effective / (Effective + HalfPoint));
 	float Chance = FatigueConfig->BoltChancePerSec * (1.0f - Reduction);
 	if (const auto* Stage = GetEquipmentStage())
-		Chance *= 1.f - Stage->GetEquipmentLoadout(OwnerWorker->GetEmployeeID()).Basic(TEXT("EQF_BOLT_RESIST")) / 100.f;
+		Chance *= 1.f - Stage->GetEquipmentLoadout(Employee->EmployeeID)->Basic(TEXT("EQF_BOLT_RESIST")) / 100.f;
 	return Chance;
 }
 
@@ -1033,6 +1046,11 @@ void UEmployeeBehaviorComponent::SetBehaviorMode(EEmployeeBehaviorMode NewMode)
 			SlackTelegraphTimer = 0.0f;
 			SlackBoltTimer = 0.0f;
 			ApplyMoveSpeed();  // 배회(Bolting) 중 강제 착석이면 Bolt 속도가 남으므로 원복
+			// ExitSlackToWork 를 타지 않는 종료 경로라 레일 알림도 직접 걷는다
+			if (ResetFromPhase != EFatigueSlackPhase::None)
+			{
+				NotifyRailRecovered();
+			}
 			BroadcastSlackPhaseChanged(ResetFromPhase);
 
 			AOfficeworker* Owner = Cast<AOfficeworker>(GetOwner());
@@ -1078,6 +1096,11 @@ void UEmployeeBehaviorComponent::SetBehaviorMode(EEmployeeBehaviorMode NewMode)
 	SlackTelegraphTimer = 0.0f;
 	SlackBoltTimer = 0.0f;
 	ApplyMoveSpeed();  // 페이즈를 지웠으니 걷기 속도로 원복 (Bolting 중 모드 전환 시 450 고착 방지)
+	// 다운 중 개발 판이 끝나는 흔한 종료 경로 — 여기서 걷지 않으면 판이 끝난 뒤에도 레일 알림이 남는다
+	if (ModeResetFromPhase != EFatigueSlackPhase::None)
+	{
+		NotifyRailRecovered();
+	}
 	BroadcastSlackPhaseChanged(ModeResetFromPhase);
 
 	// Stage/Operation 모드에서 벗어나면 FloatingText 타이머 중지
@@ -1133,8 +1156,13 @@ void UEmployeeBehaviorComponent::SetBehaviorMode(EEmployeeBehaviorMode NewMode)
 			}
 			else
 			{
-				// 텔레포트 실패: Workstation이 없는 직원 - Idle 모드로 유지
+				// 텔레포트 실패: Workstation이 없는 직원 - Idle 모드로 유지.
+				// 위에서 배회를 멈췄으므로 다시 걸어 다니게 한다 — 판이 끝나 Idle 로 돌아와도 같은 모드라 재시작 기회가 없다
 				CurrentBehaviorMode = EEmployeeBehaviorMode::Idle;
+				if (!bRecruitmentArrivalActive)
+				{
+					StartIdleWander();
+				}
 				UE_LOG(LogTemp, Warning, TEXT("[EmployeeBehaviorComponent] Stage mode: Teleport FAILED! No workstation assigned. Keeping Idle mode."));
 			}
 		}
@@ -1377,15 +1405,9 @@ void UEmployeeBehaviorComponent::StartCheerStandUp()
 	UE_LOG(LogTemp, Log, TEXT("[EmployeeBehaviorComponent] CheerStandUp started"));
 }
 
-void UEmployeeBehaviorComponent::StartGreeting()
-{
-	SetState(EEmployeeState::Greeting);
-	UE_LOG(LogTemp, Log, TEXT("[EmployeeBehaviorComponent] Greeting started"));
-}
-
 void UEmployeeBehaviorComponent::OnGreetingComplete()
 {
-	// 노티파이 + 폴백 타이머 이중 발화 방지 — 이미 인사 상태를 벗어났으면 무시(중복 채용 차단).
+	// 노티파이 + 폴백 타이머 이중 발화 방지 — 이미 인사 상태를 벗어났으면 무시.
 	if (EmployeeState != EEmployeeState::Greeting)
 	{
 		return;
@@ -1399,7 +1421,6 @@ void UEmployeeBehaviorComponent::OnGreetingComplete()
 
 	UE_LOG(LogTemp, Log, TEXT("[EmployeeBehaviorComponent] Greeting complete"));
 	SetState(EEmployeeState::Wander);
-	OnGreetingFinished.Broadcast();
 }
 
 void UEmployeeBehaviorComponent::BeginRecruitmentArrival()
@@ -1612,7 +1633,9 @@ void UEmployeeBehaviorComponent::SpawnScoreFloatingText()
 			StartFloatingTextTimer();
 			return;
 		}
-		const FEquipmentEffectLoadout EquipmentLoadout = StageMgr->GetEquipmentLoadout(Employee->EmployeeID);
+		// 기여 1회마다 도는 경로 — 묶음은 복사하지 않고 소유권만 받아 아래 참가자 조회·확정까지 붙든다
+		const TSharedRef<const FEquipmentEffectLoadout> EquipmentLoadoutRef = StageMgr->GetEquipmentLoadout(Employee->EmployeeID);
+		const FEquipmentEffectLoadout& EquipmentLoadout = *EquipmentLoadoutRef;
 		FEmployeeEquipmentEffectEvaluator::SyncLoadout(EquipmentAttempt->Employees.FindChecked(Employee->EmployeeID), EquipmentLoadout, false);
 		FEquipmentContributionContext EquipmentContext;
 		EquipmentContext.RootEventId = FGuid::NewGuid(); EquipmentContext.AttemptId = EquipmentAttempt->AttemptId;
@@ -1625,7 +1648,7 @@ void UEmployeeBehaviorComponent::SpawnScoreFloatingText()
 		// 기여 간격 (이 직원의 WorkInterval)
 		float WorkInterval = CalculateWorkInterval();
 
-		// 활성 직능 스텝 목록 (프로젝트 weight>0 직능) — 직원 직능 어피니티로 가중 랜덤 선택 (특화 = 부서효율 대체)
+		// 활성 직능 스텝 목록 (프로젝트 weight>0 직능) — 기본 업무는 주 직능 하나, 나머지는 장비 경로 효과의 후보
 		const TArray<FStepRoundData>& ActiveSteps = StageMgr->GetProgressData().Steps;
 		TArray<int32> CandStepNo;   // 1-based Steps 인덱스 (orb/strip 라우팅용)
 		TArray<int32> CandSlot;     // EProductionDiscipline 슬롯
@@ -1642,7 +1665,12 @@ void UEmployeeBehaviorComponent::SpawnScoreFloatingText()
 			CandWeight.Add(W);
 			TotalW += W;
 		}
-		if (CandStepNo.Num() == 0) { return; }  // 활성 직능 없음 (착수 전 / 직능 미설정)
+		// 활성 직능 없음 (착수 전 / 직능 미설정) — 기여는 건너뛰되 다음 간격에 다시 판정한다
+		if (CandStepNo.Num() == 0)
+		{
+			StartFloatingTextTimer();
+			return;
+		}
 
 		int32 ForcedRoute = FEmployeeEquipmentEffectEvaluator::SelectRoute(*EquipmentAttempt, Employee->EmployeeID, EquipmentLoadout,
 			EquipmentContext.Disciplines, 1.f, EquipmentContext.RouteEffect);
@@ -1650,6 +1678,7 @@ void UEmployeeBehaviorComponent::SpawnScoreFloatingText()
 			ForcedRoute = FEmployeeEquipmentEffectEvaluator::SelectRoute(*EquipmentAttempt, Employee->EmployeeID, EquipmentLoadout,
 				EquipmentContext.Disciplines, FMath::FRand(), EquipmentContext.RouteEffect);
 		int32 Pick = CandSlot.IndexOfByKey(ForcedRoute);
+		// 순환 업무 장비만 주 직능 밖을 고른다 — 직전 직능을 빼고 직능 포인트 가중 랜덤
 		if (Pick == INDEX_NONE && CandSlot.Num() > 1 && EquipmentLoadout.Has(TEXT("EQF_ROUND_ROBIN")))
 		{
 			const int32 Previous = EquipmentAttempt->Employees.FindChecked(Employee->EmployeeID).LastNativeTarget;
@@ -1658,10 +1687,6 @@ void UEmployeeBehaviorComponent::SpawnScoreFloatingText()
 			{
 				TotalW -= CandWeight[Excluded]; CandSlot.RemoveAt(Excluded); CandStepNo.RemoveAt(Excluded); CandWeight.RemoveAt(Excluded);
 			}
-		}
-		// 가중 랜덤 — 직능 포인트 높은 직능일수록 자주 선택
-		if (Pick == INDEX_NONE)
-		{
 			Pick = CandWeight.Num() - 1;
 			float Roll = FMath::FRandRange(0.f, TotalW);
 			float Acc = 0.f;
@@ -1670,6 +1695,16 @@ void UEmployeeBehaviorComponent::SpawnScoreFloatingText()
 				Acc += CandWeight[k];
 				if (Roll < Acc) { Pick = k; break; }
 			}
+		}
+		if (Pick == INDEX_NONE)
+		{
+			Pick = CandSlot.IndexOfByKey(EquipmentContext.PrimarySlot);
+		}
+		// 주 직능이 이번 프로젝트에 없으면 쉰다 — 장비 경로가 다음 간격에 열릴 수 있어 타이머는 유지
+		if (Pick == INDEX_NONE)
+		{
+			StartFloatingTextTimer();
+			return;
 		}
 		const int32 ChosenSlot = CandSlot[Pick];
 		const float ChosenAffinity = CandWeight[Pick];
@@ -1778,7 +1813,7 @@ void UEmployeeBehaviorComponent::SpawnScoreFloatingText()
 			{
 				if (USoundManagerSubsystem* SoundMgr = GI->GetSubsystem<USoundManagerSubsystem>())
 				{
-					SoundMgr->PlaySound(FName("Event_ScoreSweep"));
+					SoundMgr->PlaySoundWithVolume(FName("Event_ScoreSweep"), 0.7f);
 				}
 			}
 		}
@@ -1789,7 +1824,7 @@ void UEmployeeBehaviorComponent::SpawnScoreFloatingText()
 	else if (CurrentBehaviorMode == EEmployeeBehaviorMode::Operation)
 	{
 		// Operation 모드: 직원별 "+N" 자금 플로팅(귀속 표시) + 조용한 적립 + 코인 연출용 pending.
-		// MoneyVFX(나이아가라 파티클)만 제거 — 수집 시각화는 오피스 코인 플라이아웃이 담당(난잡 방지).
+		// 수집 시각화는 오피스 코인 플라이아웃이 담당한다(난잡 방지).
 		UCGGameInstance* GameInst = UCGGameInstance::GetInstance();
 		if (GameInst)
 		{
@@ -1806,7 +1841,7 @@ void UEmployeeBehaviorComponent::SpawnScoreFloatingText()
 				}
 				if (PayoutAmount > 0)
 				{
-					ResourceMgr->StoreResource(EResourceType::Money, PayoutAmount, false);
+					ResourceMgr->StoreRevenue(PayoutAmount, false);
 					AccumulatedIncome = RemainingIncome;
 
 					if (UProjectOperationManager* OpMgr = GameInst->GetSubsystem<UProjectOperationManager>())
@@ -1897,7 +1932,7 @@ float UEmployeeBehaviorComponent::GetSpeedFactor() const
 	if (const auto* Stage = GetEquipmentStage())
 		if (const auto* Attempt = Stage->FindEquipmentAttempt())
 			if (const auto* Worker = Cast<AOfficeworker>(GetOwner()))
-				Result *= 1.f + FEmployeeEquipmentEffectEvaluator::SpeedPercent(*Attempt, Worker->GetEmployeeID(), Stage->GetEquipmentLoadout(Worker->GetEmployeeID())) / 100.f;
+				Result *= 1.f + FEmployeeEquipmentEffectEvaluator::SpeedPercent(*Attempt, Worker->GetEmployeeID(), *Stage->GetEquipmentLoadout(Worker->GetEmployeeID())) / 100.f;
 	return Result;
 }
 

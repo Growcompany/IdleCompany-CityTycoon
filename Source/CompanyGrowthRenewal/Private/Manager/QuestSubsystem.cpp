@@ -11,6 +11,7 @@
 #include "Manager/BuildingSkinManagerSubsystem.h"
 #include "Data/GameSaveData.h"
 #include "Data/RewardGrant.h"
+#include "Data/CloudEconomyData.h"
 #include "Data/GachaRecruitmentData.h"
 #include "Data/BuildingTraitSaveData.h"
 #include "Data/BuildingSkinGachaSaveData.h"
@@ -83,8 +84,8 @@ void UQuestSubsystem::HandleWeekKeyChanged(const FString&) { RolloverIfNeeded(tr
 void UQuestSubsystem::HandleServerTimeValidityChanged(bool bValid) { if (bValid) RolloverIfNeeded(/*bShouldSave=*/false); }
 void UQuestSubsystem::HandleRecruitGacha(const FGachaResultData&) { ReportCounter(EQuestCounter::GachaPull, 1); }
 // 마일리지 상자 교환은 뽑기가 아니다 — 같은 델리게이트로 오므로 여기서 가른다
-void UQuestSubsystem::HandleTraitGacha(const FBuildingTraitGachaResult& Result) { if (!Result.bFromMileageBox) ReportCounter(EQuestCounter::GachaPull, 1); }
-void UQuestSubsystem::HandleSkinGacha(const FBuildingSkinGachaResult& Result) { if (!Result.bFromMileageBox) ReportCounter(EQuestCounter::GachaPull, 1); }
+void UQuestSubsystem::HandleTraitGacha(const FBuildingTraitGachaResult&) { ReportCounter(EQuestCounter::GachaPull, 1); }
+void UQuestSubsystem::HandleSkinGacha(const FBuildingSkinGachaResult&) { ReportCounter(EQuestCounter::GachaPull, 1); }
 
 bool UQuestSubsystem::RolloverIfNeeded(bool bShouldSave)
 {
@@ -101,11 +102,13 @@ bool UQuestSubsystem::RolloverIfNeeded(bool bShouldSave)
 	if (Save.DayKey != DayKey)
 	{
 		TArray<FMissionReward> Expired;
+		TArray<FName> ExpiredIds;
 		// 첫 실행(빈 키)은 만료 보상 없이 키만 잡는다
 		if (!Save.DayKey.IsEmpty())
 		{
-			FQuestRules::Rollover(Save, TableMgr->GetAllQuestData(), EQuestPeriod::Daily, DayKey, Expired);
-			EmitExpired(FText::FromString(TEXT("어제 완료한 일일 미션 보상")), Expired);
+			const FString ExpiredDayKey = Save.DayKey;
+			FQuestRules::Rollover(Save, TableMgr->GetAllQuestData(), EQuestPeriod::Daily, DayKey, Expired, &ExpiredIds);
+			EmitExpired(FText::FromString(TEXT("어제 완료한 일일 미션 보상")), Expired, ExpiredIds, ExpiredDayKey);
 		}
 		else
 		{
@@ -116,10 +119,12 @@ bool UQuestSubsystem::RolloverIfNeeded(bool bShouldSave)
 	if (Save.WeekKey != WeekKey)
 	{
 		TArray<FMissionReward> Expired;
+		TArray<FName> ExpiredIds;
 		if (!Save.WeekKey.IsEmpty())
 		{
-			FQuestRules::Rollover(Save, TableMgr->GetAllQuestData(), EQuestPeriod::Weekly, WeekKey, Expired);
-			EmitExpired(FText::FromString(TEXT("지난주 완료한 주간 미션 보상")), Expired);
+			const FString ExpiredWeekKey = Save.WeekKey;
+			FQuestRules::Rollover(Save, TableMgr->GetAllQuestData(), EQuestPeriod::Weekly, WeekKey, Expired, &ExpiredIds);
+			EmitExpired(FText::FromString(TEXT("지난주 완료한 주간 미션 보상")), Expired, ExpiredIds, ExpiredWeekKey);
 		}
 		else
 		{
@@ -142,14 +147,54 @@ bool UQuestSubsystem::RolloverIfNeeded(bool bShouldSave)
 		else if (USaveLoadManager* SaveMgr = GetGameInstance()->GetSubsystem<USaveLoadManager>()) SaveMgr->RequestDeferredSave();
 		OnQuestBoardChanged.Broadcast();
 	}
+	// 키가 권위 시각으로 맞춰진 뒤에야 시각 없이 모은 증분을 원장에 싣는다(지연 저장으로 나간다)
+	FlushCountersWithoutClock();
 	return bChanged;
 }
 
-void UQuestSubsystem::EmitExpired(const FText& Title, const TArray<FMissionReward>& Rewards)
+void UQuestSubsystem::FlushCountersWithoutClock()
+{
+	UTableManagerSubsystem* TableMgr = GetGameInstance()->GetSubsystem<UTableManagerSubsystem>();
+	if (CountersWithoutClock.IsEmpty() || !TableMgr)
+	{
+		return;
+	}
+	// 업적 몫은 보고 때 이미 실었다 ― 여기서는 일일·주간 몫과 재방송만 한다
+	const TMap<EQuestCounter, int64> Pending = MoveTemp(CountersWithoutClock);
+	CountersWithoutClock.Reset();
+	bool bChanged = false;
+	for (const TPair<EQuestCounter, int64>& Pair : Pending)
+	{
+		UE_LOG(LogQuest, Log, TEXT("clock arrived: deferred counter=%d amount=%lld -> day=%s week=%s"),
+			static_cast<int32>(Pair.Key), Pair.Value, *Save.DayKey, *Save.WeekKey);
+		bChanged |= AddPeriodicProgress(*TableMgr, Pair.Key, Pair.Value);
+		OnCounterReported.Broadcast(Pair.Key, Pair.Value);
+	}
+	if (bChanged)
+	{
+		if (USaveLoadManager* SaveMgr = GetGameInstance()->GetSubsystem<USaveLoadManager>()) SaveMgr->RequestDeferredSave();
+		OnQuestBoardChanged.Broadcast();
+	}
+}
+
+void UQuestSubsystem::EmitExpired(const FText& Title, const TArray<FMissionReward>& Rewards, const TArray<FName>& ExpiredIds, const FString& PeriodKey)
 {
 	if (Rewards.Num() == 0) return;
-	UE_LOG(LogQuest, Log, TEXT("expired rewards: %s x%d"), *Title.ToString(), Rewards.Num());
-	OnQuestRewardsExpired.Broadcast(Title, Rewards);
+	// 서버 몫이 있는 퀘스트만 출처가 된다 ― 서버 카탈로그에 없는 출처를 섞으면 묶음 전체가 400 으로 거절된다
+	TArray<FString> Sources;
+	if (UTableManagerSubsystem* TableMgr = GetGameInstance()->GetSubsystem<UTableManagerSubsystem>())
+	{
+		for (const FName& QuestID : ExpiredIds)
+		{
+			FQuestTable Row;
+			if (TableMgr->GetQuestData(QuestID, Row) && FRewardGrant::HasServerShare(Row.Rewards))
+			{
+				Sources.Add(CloudRewardSource::Quest(QuestID, PeriodKey));
+			}
+		}
+	}
+	UE_LOG(LogQuest, Log, TEXT("expired rewards: %s x%d (sources=%d)"), *Title.ToString(), Rewards.Num(), Sources.Num());
+	OnQuestRewardsExpired.Broadcast(Title, Rewards, Sources);
 }
 
 void UQuestSubsystem::ReportCounter(EQuestCounter Counter, int64 Amount)
@@ -162,27 +207,51 @@ void UQuestSubsystem::ReportCounter(EQuestCounter Counter, int64 Amount)
 	bool bChanged = false;
 	if (FQuestRules::IsIncrementCounter(Counter))
 	{
-		for (const auto& Pair : TableMgr->GetAllQuestData())
-		{
-			const FQuestTable& Row = Pair.Value;
-			if (Row.Counter != Counter) continue;
-			if (Row.Period == EQuestPeriod::Lifetime) continue; // 업적 증분은 아래에서 카운터 단위로 1회만
-			if (Save.Claimed.Contains(Pair.Key)) continue;
-			int64& Cur = Save.Progress.FindOrAdd(Pair.Key);
-			if (Cur >= Row.Target) continue;
-			Cur = FMath::Min(Cur + Amount, Row.Target);
-			bChanged = true;
-		}
+		// 업적 누적은 날짜 키와 무관해 지금 싣는다
 		const FName CounterName = StaticEnum<EQuestCounter>()->GetNameByValue(static_cast<int64>(Counter));
 		Save.LifetimeProgress.FindOrAdd(CounterName) += Amount;
 		bChanged = true;
+
+		// 일일·주간 몫은 하루·주 키에 쌓인다 ― 키를 정할 권위 시각이 없으면 모아 뒀다가 롤오버가 끝난 뒤 그 키로 반영한다.
+		// 재방송(이벤트 점수)도 함께 미룬다: 이벤트도 권위 시각 없이는 점수를 쌓지 않는다
+		const UGameClockSubsystem* Clock = GetGameInstance()->GetSubsystem<UGameClockSubsystem>();
+		if (Clock && !Clock->IsServerTimeValid())
+		{
+			int64& Deferred = CountersWithoutClock.FindOrAdd(Counter);
+			Deferred = Amount > MAX_int64 - Deferred ? MAX_int64 : Deferred + Amount;
+		}
+		else
+		{
+			bChanged |= AddPeriodicProgress(*TableMgr, Counter, Amount);
+			OnCounterReported.Broadcast(Counter, Amount);
+		}
 	}
-	OnCounterReported.Broadcast(Counter, Amount);
+	else
+	{
+		OnCounterReported.Broadcast(Counter, Amount);
+	}
 	if (bChanged)
 	{
 		if (USaveLoadManager* SaveMgr = GetGameInstance()->GetSubsystem<USaveLoadManager>()) SaveMgr->RequestDeferredSave();
 		OnQuestBoardChanged.Broadcast();
 	}
+}
+
+bool UQuestSubsystem::AddPeriodicProgress(const UTableManagerSubsystem& TableMgr, EQuestCounter Counter, int64 Amount)
+{
+	bool bChanged = false;
+	for (const auto& Pair : TableMgr.GetAllQuestData())
+	{
+		const FQuestTable& Row = Pair.Value;
+		if (Row.Counter != Counter) continue;
+		if (Row.Period == EQuestPeriod::Lifetime) continue; // 업적 증분은 카운터 단위 LifetimeProgress 에 1회만
+		if (Save.Claimed.Contains(Pair.Key)) continue;
+		int64& Cur = Save.Progress.FindOrAdd(Pair.Key);
+		if (Cur >= Row.Target) continue;
+		Cur = FMath::Min(Cur + Amount, Row.Target);
+		bChanged = true;
+	}
+	return bChanged;
 }
 
 int64 UQuestSubsystem::ReadAbsolute(EQuestCounter Counter) const
@@ -199,14 +268,14 @@ int64 UQuestSubsystem::ReadAbsolute(EQuestCounter Counter) const
 	case EQuestCounter::EmployeeCount:
 	{
 		const UEmployeeManager* EmpMgr = GI->GetSubsystem<UEmployeeManager>();
-		return EmpMgr ? EmpMgr->GetAllEmployeesRef().Num() : G.EmployeeList.Num();
+		return EmpMgr ? EmpMgr->GetAllEmployeesRef().Num() : 0;
 	}
 	case EQuestCounter::ProjectsCompleted: return G.TotalProjectsCompleted;
 	case EQuestCounter::SGradeProjects: return G.SGradeProjectsCompleted;
 	case EQuestCounter::HQLevel: return SaveMgr->GetHQLevel();
 	case EQuestCounter::MaxStar:
 	{
-		// 로스터 주인은 UEmployeeManager — FGameSaveData::EmployeeList 는 런타임에 비어 있는 레거시다
+		// 로스터 주인은 UEmployeeManager 다
 		const UEmployeeManager* EmpMgr = GI->GetSubsystem<UEmployeeManager>();
 		if (!EmpMgr) return 0;
 		int32 Best = 0;
@@ -323,7 +392,10 @@ bool UQuestSubsystem::ClaimQuestWithPresentation(FName QuestID, bool bShowReward
 		return false;
 	}
 
-	FRewardGrant::Commit(GetGameInstance(), Row.Rewards);
+	// 출처 키의 주기 = 롤오버를 마친 지금의 저장 주기(위 RolloverIfNeeded)
+	const FString PeriodKey = Row.Period == EQuestPeriod::Daily ? Save.DayKey
+		: Row.Period == EQuestPeriod::Weekly ? Save.WeekKey : FString();
+	FRewardGrant::Commit(GetGameInstance(), Row.Rewards, { CloudRewardSource::Quest(QuestID, PeriodKey) });
 	if (Row.Period == EQuestPeriod::Lifetime)
 	{
 		Save.ClaimedLifetime.AddUnique(QuestID);
@@ -353,6 +425,7 @@ void UQuestSubsystem::SaveNow()
 void UQuestSubsystem::DevReset()
 {
 	Save = FQuestSaveData();
+	CountersWithoutClock.Reset();
 	RolloverIfNeeded(/*bShouldSave=*/false);
 	SaveNow();
 	OnQuestBoardChanged.Broadcast();

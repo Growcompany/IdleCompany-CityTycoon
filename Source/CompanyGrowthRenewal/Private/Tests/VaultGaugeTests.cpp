@@ -12,8 +12,29 @@ bool FCGRVaultGaugeDisplayEligibilityTest::RunTest(const FString& Parameters)
 {
 	// Bar 는 프로젝트 시간 축이라 금고 상태(용량/잔량/버블)와 직교한다 —
 	// 만액 버블이 떠 있어도 프로젝트는 계속 돌므로 함께 표시한다.
-	TestFalse(TEXT("운영 없으면 숨김"), ShouldDisplayVaultGauge(false));
-	TestTrue(TEXT("운영 중이면 표시"), ShouldDisplayVaultGauge(true));
+	TestFalse(TEXT("운영도 재출시도 없으면 숨김"), ShouldDisplayVaultGauge(false, false));
+	TestTrue(TEXT("운영 중이면 표시"), ShouldDisplayVaultGauge(true, false));
+	// 재출시 중에도 코인 팝업과 같이 게이지를 보인다 ― 비운 동안 재출시 수익도 금고에 쌓인다
+	TestTrue(TEXT("재출시 중이면 표시"), ShouldDisplayVaultGauge(false, true));
+
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FCGRGaugeRerunProgressTest,
+	"CGR.VaultGauge.RerunProgress",
+	EAutomationTestFlags::ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FCGRGaugeRerunProgressTest::RunTest(const FString& Parameters)
+{
+	TestEqual(TEXT("1회분이 그대로 남으면 시작"), ComputeRerunProgress(120.0f, 120.0f), 0.0f);
+	TestEqual(TEXT("절반 남으면 절반"), ComputeRerunProgress(60.0f, 120.0f), 0.5f);
+	TestEqual(TEXT("다 썼으면 끝"), ComputeRerunProgress(0.0f, 120.0f), 1.0f);
+	TestEqual(TEXT("여러 장을 몰아 쓰면 막 시작한 것으로 본다"), ComputeRerunProgress(300.0f, 120.0f), 0.0f);
+	TestEqual(TEXT("1회분 길이 0 은 0 (0 나눗셈 방어)"), ComputeRerunProgress(30.0f, 0.0f), 0.0f);
+	// 마지막 1회분의 끝 25% 는 운영과 같은 종료 임박 상태로 읽힌다
+	TestEqual(TEXT("끝 무렵 = 종료 임박"), ClassifyGaugeHealth(ComputeRerunProgress(20.0f, 120.0f), true), EGaugeHealth::EndingSoon);
+	TestEqual(TEXT("여러 장 남음 = 수익 중"), ClassifyGaugeHealth(ComputeRerunProgress(300.0f, 120.0f), true), EGaugeHealth::Earning);
 
 	return true;
 }
@@ -131,49 +152,6 @@ bool FCGRGaugeLODTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("Hidden 0.60 유지"), ResolveVaultGaugeLOD(0.60f, EVaultGaugeLOD::Hidden), EVaultGaugeLOD::Hidden);
 	TestEqual(TEXT("Hidden 0.59 Pearl"), ResolveVaultGaugeLOD(0.59f, EVaultGaugeLOD::Hidden), EVaultGaugeLOD::Pearl);
 	TestEqual(TEXT("Hidden 0.47 Bar 직행"), ResolveVaultGaugeLOD(0.47f, EVaultGaugeLOD::Hidden), EVaultGaugeLOD::Bar);
-
-	return true;
-}
-
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(
-	FCGRTutorialGaugeReservationTest,
-	"CGR.VaultGauge.TutorialReservation",
-	EAutomationTestFlags::ApplicationContextMask | EAutomationTestFlags::ProductFilter)
-
-bool FCGRTutorialGaugeReservationTest::RunTest(const FString& Parameters)
-{
-	TestFalse(TEXT("Hidden LOD 일반 건물은 제외"),
-		ShouldIncludeGaugeAtLOD(EVaultGaugeLOD::Hidden, 7, INDEX_NONE));
-	TestTrue(TEXT("Hidden LOD에서도 튜토리얼 예약 건물은 포함"),
-		ShouldIncludeGaugeAtLOD(EVaultGaugeLOD::Hidden, 7, 7));
-	TestTrue(TEXT("Bar LOD 일반 건물은 포함"),
-		ShouldIncludeGaugeAtLOD(EVaultGaugeLOD::Bar, 7, INDEX_NONE));
-
-	TestEqual(TEXT("예약 건물은 줌과 무관하게 Bar"),
-		ResolveGaugePresentation(EVaultGaugeLOD::Hidden, false, true),
-		EVaultGaugePresentation::Bar);
-	TestEqual(TEXT("일반 Pearl LOD는 Pearl"),
-		ResolveGaugePresentation(EVaultGaugeLOD::Pearl, false, false),
-		EVaultGaugePresentation::Pearl);
-
-	const FVector2D Center(0.0f, 0.0f);
-	TArray<FGaugeCandidate> Cands;
-	for (int32 Idx = 1; Idx <= 3; ++Idx)
-	{
-		FGaugeCandidate Candidate;
-		Candidate.BuildingIndex = Idx;
-		Candidate.CanvasPos = FVector2D(static_cast<float>(Idx * 10), 0.0f);
-		Cands.Add(Candidate);
-	}
-	FGaugeCandidate Reserved;
-	Reserved.BuildingIndex = 99;
-	Reserved.CanvasPos = FVector2D(10000.0f, 0.0f);
-	Cands.Add(Reserved);
-
-	SelectGaugesByProximity(Cands, Center, 2, 99);
-	TestEqual(TEXT("캡 적용 후에도 예약 건물 유지"), Cands.Num(), 2);
-	TestEqual(TEXT("예약 건물이 첫 슬롯"), Cands[0].BuildingIndex, 99);
-	TestEqual(TEXT("나머지는 가장 가까운 일반 건물"), Cands[1].BuildingIndex, 1);
 
 	return true;
 }

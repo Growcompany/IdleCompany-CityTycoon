@@ -13,7 +13,8 @@ void UFatigueBarWidget::SetFatigue01(float InFill01)
 	SetVisibility(bShow ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
 	if (!bShow)
 	{
-		LastFill01 = Fill01;
+		// 숨긴 동안은 바에 아무 값도 넣지 않았다 ― 다시 뜰 때 동일값 차단에 걸려 옛 값이 보이지 않게 비운다
+		LastFill01 = -1.f;
 		return;
 	}
 

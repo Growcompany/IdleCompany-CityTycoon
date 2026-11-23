@@ -50,6 +50,8 @@ private:
 
 	// 나라 이름표 생성
 	void CreateCountryNameWidgets();
+	void ClearCountryNameWidgets();
+	FTimerHandle CountryNameTimerHandle;
 
 	// 매 프레임 위치 업데이트
 	void UpdateCountryNamePositions();

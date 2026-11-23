@@ -62,7 +62,9 @@ class COMPANYGROWTHRENEWAL_API UBuildingManagePanelWidget
 	GENERATED_BODY()
 
 public:
-	APlayerCamera* Player = nullptr;
+	// 레벨 전환으로 폰이 파괴되면 GC 가 비운다(원시 포인터면 파괴된 폰을 가리킨 채 남는다)
+	UPROPERTY(Transient)
+	TObjectPtr<APlayerCamera> Player = nullptr;
 
 	// IHelpTableProvider ― 도움말 "?" 에 강화 곡선을 넘긴다.
 	// 곡선은 DT/헬퍼가 소유하고 도움말은 읽기만 한다 (설계 R2 §2.7)
@@ -499,7 +501,8 @@ public:
 	UWidget* GetBuildingFloorUpgradeButtonWidget() const; // 빌드업 슬롯 강화 버튼 (강화탭 활성 시), 없으면 nullptr
 
 	// 튜토리얼 M10 — 빌드업 외 강화 중 지금 살 수 있는 첫 슬롯 버튼(표시 순서). 잠금·만렙·재화 부족은 건너뛰고, 없으면 nullptr
-	UWidget* GetFirstAffordableStatEnhanceButtonWidget() const;
+	// bIncludeShort = 살 수 있는 것이 없으면 재화만 모자란 첫 슬롯 버튼을 준다(성장 도움말이 기다림을 짚는다)
+	UWidget* GetFirstAffordableStatEnhanceButtonWidget(bool bIncludeShort = false) const;
 
 	// 튜토리얼 M11/M12 — 탭이 안 보이면 카드도 못 누르므로 카드 게터는 해당 탭 활성일 때만 값을 준다
 	bool IsTraitTabActive() const { return CurrentTab == EBuildingManageTab::Trait; }

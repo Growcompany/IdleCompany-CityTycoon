@@ -432,21 +432,3 @@ void UTradeOrderBoardWidget::HandleCardDismissRequested(int32 OrderId)
 	}
 }
 
-FString UTradeOrderBoardWidget::FormatDuration(const FTimespan& Duration) const
-{
-	if (Duration.GetTicks() <= 0)
-	{
-		return TEXT("만료");
-	}
-
-	const int32 TotalSec = static_cast<int32>(Duration.GetTotalSeconds());
-	const int32 Hours = TotalSec / 3600;
-	const int32 Minutes = (TotalSec % 3600) / 60;
-
-	if (Hours >= 1)
-	{
-		return FString::Printf(TEXT("%dh %dm"), Hours, Minutes);
-	}
-	return FString::Printf(TEXT("%dm"), FMath::Max(1, Minutes));
-}
-

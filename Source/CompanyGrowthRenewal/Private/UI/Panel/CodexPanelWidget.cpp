@@ -143,16 +143,19 @@ void UCodexPanelWidget::NativeDestruct()
 	if (TabGroup)
 	{
 		TabGroup->OnSelectedButtonBaseChanged.RemoveAll(this);
+		TabGroup->SetSelectionRequired(false);
 		TabGroup->RemoveAll();
 	}
 	if (RailGroup)
 	{
 		RailGroup->OnSelectedButtonBaseChanged.RemoveAll(this);
+		RailGroup->SetSelectionRequired(false);
 		RailGroup->RemoveAll();
 	}
 	if (SortGroup)
 	{
 		SortGroup->OnSelectedButtonBaseChanged.RemoveAll(this);
+		SortGroup->SetSelectionRequired(false);
 		SortGroup->RemoveAll();
 	}
 	if (UCloseButtonWidget* PanelCloseButton = ModalFrame ? ModalFrame->GetCloseButton() : nullptr) { PanelCloseButton->OnCloseClicked.RemoveDynamic(this, &UCodexPanelWidget::OnCloseDelegate); }

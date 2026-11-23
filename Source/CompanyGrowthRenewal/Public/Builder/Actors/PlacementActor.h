@@ -25,6 +25,7 @@ protected:
 
 
 	// Internal
+	UPROPERTY()
 	class UPlacementManagerComponent* PlacementComponent;
 
 

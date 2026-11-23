@@ -30,6 +30,15 @@ void UIconCardWidget::NativeConstruct()
 	UpdateVisuals();
 }
 
+void UIconCardWidget::NativeDestruct()
+{
+	if (UButtonWidget* Button = GetButtonWidget())
+	{
+		Button->OnClicked().RemoveAll(this);
+	}
+	Super::NativeDestruct();
+}
+
 void UIconCardWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTime)
 {
 	Super::NativeTick(MyGeometry, InDeltaTime);

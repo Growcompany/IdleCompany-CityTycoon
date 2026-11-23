@@ -25,6 +25,9 @@ public:
 	// 배지의 보유 수량과 단위를 갱신한다. 종류 아이콘은 좌측 TierIcon이 표시한다.
 	void SetOwnedCount(int32 Count, bool bBoxUnit = false);
 
+	// 서브 문구를 런타임 값으로 바꾼다(빈 값 = 숨김). 인스턴스 SubTextValue 를 덮는다
+	void SetSubTextValue(const FText& InText);
+
 protected:
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
 	UImage* TierIcon;
@@ -87,6 +90,7 @@ protected:
 	virtual void NativePreConstruct() override;
 	virtual void NativeOnSelected(bool bBroadcast) override;
 	virtual void NativeOnDeselected(bool bBroadcast) override;
+	void ApplySubText();
 	void RefreshTierIcon();
 	void RefreshFace();
 	void ApplySelectionVisual();

@@ -162,6 +162,17 @@ bool FCGRFactoryEarlyCostCurveTest::RunTest(const FString& Parameters)
 		Definition.FullCostFromLevel = 1;
 		TestEqual(TEXT("보정 구간이 없으면 기본 가격"), Definition.CalculateUpgradeCost(1), Original.CostAtLevel(1));
 	}
+
+	FFactoryUpgradeDefinition Fixed;
+	Fixed.BaseCost = 100;
+	Fixed.CostCurveType = ECostCurveType::Geometric;
+	const int64 CurveLevel4 = Fixed.CalculateUpgradeCost(4);
+	Fixed.LevelCosts = { 300, 1000000, 5000000 };
+	const FFactoryCostCurve FixedCurve = Fixed.GetCostCurve();
+	TestEqual(TEXT("단계별 고정 비용 1단계"), FixedCurve.CostAtLevel(1), 300LL);
+	TestEqual(TEXT("단계별 고정 비용 2단계"), FixedCurve.CostAtLevel(2), 1000000LL);
+	TestEqual(TEXT("목록 뒤 단계는 곡선"), FixedCurve.CostAtLevel(4), CurveLevel4);
+	TestEqual(TEXT("고정 비용 벌크 = 단건 합"), FixedCurve.BulkCost(1, 3), 300LL + 1000000LL + 5000000LL);
 	return true;
 }
 

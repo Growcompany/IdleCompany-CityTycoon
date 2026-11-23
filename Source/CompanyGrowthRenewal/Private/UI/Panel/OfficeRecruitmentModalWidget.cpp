@@ -24,7 +24,8 @@
 #include "UI/Element/Buttons/IconButtonWidget.h"
 #include "UI/Element/Buttons/IconWithButtonWidget.h"
 #include "UI/Element/Common/ModalFrameWidget.h"
-#include "UI/Panel/EmployeeGachaProbabilityWidget.h"
+#include "UI/Panel/ProbabilityInfo/ProbabilityInfoPanelWidget.h"
+#include "UI/Panel/ProbabilityInfo/ProbabilityInfoSpecBuilders.h"
 #include "UI/UIBase.h"
 #include "CommonButtonBase.h"
 #include "Components/Button.h"
@@ -38,6 +39,7 @@
 #include "Engine/Texture2D.h"
 #include "Groups/CommonButtonGroupBase.h"
 #include "Enum/LootBoxRarity.h"
+#include "Global/GlobalUtilFunctions.h"
 #include "UI/Element/Common/IconBrushUtils.h"
 #include "Manager/SettingsManagerSubsystem.h"
 #include "HAL/IConsoleManager.h"
@@ -192,6 +194,8 @@ namespace OfficeRecruitModalDebug
 			TEXT("TicketNormalCount"), TEXT("TicketAdvancedCount"), TEXT("TicketPremiumCount"),
 			TEXT("OddsGrade0"), TEXT("OddsGrade1"), TEXT("OddsGrade2"), TEXT("OddsGrade3"), TEXT("OddsGrade4"),
 			TEXT("OddsValue0"), TEXT("OddsValue1"), TEXT("OddsValue2"), TEXT("OddsValue3"), TEXT("OddsValue4"),
+			TEXT("OddsPercent0"), TEXT("OddsPercent1"), TEXT("OddsPercent2"), TEXT("OddsPercent3"), TEXT("OddsPercent4"),
+			TEXT("OddsUp0"), TEXT("OddsUp1"), TEXT("OddsUp2"), TEXT("OddsUp3"), TEXT("OddsUp4"),
 			TEXT("StageTitle"), TEXT("StageOwned"), TEXT("OddsCaption"), TEXT("OddsCaptionTier"),
 			TEXT("FreeSeatsText"), TEXT("SeatLabel"), TEXT("JobHeading"), TEXT("FailureText"), TEXT("BlockedHintText"),
 			TEXT("SeatGuideTitle"), TEXT("SeatGuideBody") };
@@ -386,7 +390,6 @@ UWidget* UOfficeRecruitmentModalWidget::GetPullButtonSingleWidget() const
 void UOfficeRecruitmentModalWidget::NativeConstruct()
 {
 	Super::NativeConstruct();
-	if (UWidget* Dim = GetWidgetFromName(TEXT("Dim"))) Dim->SetVisibility(ESlateVisibility::Collapsed);
 	if (ViewportExtent && WidgetTree)
 	{
 		UButton* BackgroundButton = Cast<UButton>(ViewportExtent->GetContent());
@@ -422,6 +425,12 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	ItemInventory = Instance ? Instance->GetSubsystem<UItemInventoryManager>() : nullptr;
 	EmployeeManager = Instance ? Instance->GetSubsystem<UEmployeeManager>() : nullptr;
 	Resources = Instance ? Instance->GetSubsystem<UResourceItemManager>() : nullptr;
+	if (!OddsPercent0 || !OddsPercent1 || !OddsPercent2 || !OddsPercent3 || !OddsPercent4
+		|| !OddsUp0 || !OddsUp1 || !OddsUp2 || !OddsUp3 || !OddsUp4)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[OfficeRecruitment] %s: 확률 줄 %%/▲ 칸(OddsPercent0-4·OddsUp0-4) 없음 ― Tools/ProbabilityInfo/author_existing_wbp.py recruit 저작 필요"),
+			*GetClass()->GetName());
+	}
 
 	if (ModalFrame)
 	{
@@ -615,11 +624,11 @@ void UOfficeRecruitmentModalWidget::NativeOnDeactivated()
 
 bool UOfficeRecruitmentModalWidget::NativeOnHandleBackAction()
 {
-	if (!CGBackNav::IsTopWindow(*this))
+	if (!CGBackNav::IsTopWindow(*this)) return CGBackNav::ForwardToTopWindow(*this);
+	if (!CGBackNav::IsCloseBlockedByGuide(*this))
 	{
-		return false;
+		HandleCloseClicked();
 	}
-	HandleCloseClicked();
 	return true;
 }
 
@@ -651,8 +660,8 @@ void UOfficeRecruitmentModalWidget::RefreshViewportExtent()
 	const FVector2D LocalSize = PixelSize / Scale;
 	if (LocalSize.Equals(LastViewportExtent, 1.f)) return;
 	LastViewportExtent = LocalSize;
-	ViewportExtent->SetWidthOverride(LocalSize.X);
-	ViewportExtent->SetHeightOverride(LocalSize.Y);
+	ViewportExtent->SetWidthOverride(static_cast<float>(LocalSize.X));
+	ViewportExtent->SetHeightOverride(static_cast<float>(LocalSize.Y));
 }
 
 void UOfficeRecruitmentModalWidget::HandleJobClicked(UCommonButtonBase* Button, int32 Index)
@@ -706,14 +715,7 @@ void UOfficeRecruitmentModalWidget::HandleSeatGuideClicked()
 
 void UOfficeRecruitmentModalWidget::HandleProbabilityClicked()
 {
-	UGameInstance* Instance = GetGameInstance();
-	UTableManagerSubsystem* Tables = Instance ? Instance->GetSubsystem<UTableManagerSubsystem>() : nullptr;
-	const TSubclassOf<UUserWidget> WidgetClass = Tables ? Tables->GetWidgetClass(EWidgetType::EmployeeGachaProbabilityPanel) : nullptr;
-	if (!WidgetClass) return;
-	UEmployeeGachaProbabilityWidget* Probability = CreateWidget<UEmployeeGachaProbabilityWidget>(GetOwningPlayer(), WidgetClass);
-	if (!Probability) return;
-	Probability->AddToViewport(1000);
-	Probability->SetupTable(RecruitmentManager.IsValid() ? RecruitmentManager->GetHRPower(BuildingIndex) : 0);
+	UProbabilityInfoPanelWidget::Open(GetOwningPlayer(), ProbabilityInfoSpec::BuildRecruitment(this, BuildingIndex, SelectedTier), 1000);
 }
 
 void UOfficeRecruitmentModalWidget::HandleItemChanged(EItemType Type, int32 NewCount, int32 Delta)
@@ -855,10 +857,17 @@ void UOfficeRecruitmentModalWidget::RefreshJobNames()
 	const EProductionDiscipline Required = GetRequiredRecruitDiscipline();
 	UCommonButtonBase* Buttons[] = { JobPlan.Get(), JobDev.Get(), JobGraphics.Get(), JobSound.Get(), JobServer.Get(), JobQA.Get() };
 	UTextBlock* Labels[] = { JobPlanName.Get(), JobDevName.Get(), JobGraphicsName.Get(), JobSoundName.Get(), JobServerName.Get(), JobQAName.Get() };
+	const TCHAR* IconNames[] = { TEXT("JobPlanDisciplineIcon"), TEXT("JobDevDisciplineIcon"), TEXT("JobGraphicsDisciplineIcon"), TEXT("JobSoundDisciplineIcon"), TEXT("JobServerDisciplineIcon"), TEXT("JobQADisciplineIcon") };
 	for (int32 Index = 0; Index < static_cast<int32>(EProductionDiscipline::Count); ++Index)
 	{
 		const FText Name = Tables && Index < DisciplineCount ? Tables->GetDisciplineDisplayName(Industry, Index) : FText::GetEmpty();
 		if (Labels[Index]) Labels[Index]->SetText(Name);
+		if (UImage* JobIcon = Cast<UImage>(GetWidgetFromName(IconNames[Index])))
+		{
+			UTexture2D* JobTexture = UGlobalUtilFunctions::GetDisciplineIcon(Index, DisciplineCount);
+			JobIcon->SetBrushFromTexture(JobTexture, false);
+			JobIcon->SetVisibility(JobTexture ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+		}
 		// 연출 중에는 몸통 딤이 입력을 막으므로 비활성 면(빈 브러시)으로 바꾸지 않는다.
 		if (Buttons[Index])
 		{
@@ -1058,21 +1067,55 @@ void UOfficeRecruitmentModalWidget::RefreshStageAndOdds()
 	}
 	if (OddsCaptionTier) OddsCaptionTier->SetText(TicketName);
 
-	TArray<FGachaRarityChance> Rows;
-	if (RecruitmentManager.IsValid())
-		Rows = RecruitmentManager->GetProbabilityTableForUI(SelectedTier, RecruitmentManager->GetHRPower(BuildingIndex));
+	ApplyOddsStrip(RecruitmentManager.IsValid()
+		? BuildOddsStripCells(*RecruitmentManager, BuildingIndex, SelectedTier)
+		: TArray<FOfficeRecruitOddsCell>());
+}
+
+TArray<FOfficeRecruitOddsCell> UOfficeRecruitmentModalWidget::BuildOddsStripCells(const URecruitmentManagerSubsystem& Recruitment, int32 InBuildingIndex, EGachaTier Tier)
+{
+	const FRecruitmentHRPowerBreakdown HRPower = Recruitment.GetHRPowerBreakdown(InBuildingIndex);
+	const TArray<FGachaRarityChance> Rows = Recruitment.GetProbabilityTableForUI(Tier, HRPower.GetTotalPower());
+	// HR 은 일반 채용권에만 적용된다 ― 확률 창 BuildRecruitment 의 「기본」과 같은 표로 비교한다.
+	TArray<FGachaRarityChance> WithoutTrait;
+	if (Tier == EGachaTier::Normal && HRPower.TraitPower > 0)
+		WithoutTrait = Recruitment.GetProbabilityTableForUI(Tier, HRPower.EmployeePower);
+	auto PercentOf = [](const TArray<FGachaRarityChance>& Table, ELootBoxRarity Rarity)
+	{
+		const FGachaRarityChance* Row = Table.FindByPredicate([Rarity](const FGachaRarityChance& Chance) { return Chance.Rarity == Rarity; });
+		return Row ? Row->Percent : 0.f;
+	};
+
+	// 일반~레전드 5칸. 신화는 가챠에서 나오지 않아(큐브 전용) 칸이 없다.
+	TArray<FOfficeRecruitOddsCell> Cells;
+	for (int32 Index = 0; Index <= static_cast<int32>(ELootBoxRarity::Legendary); ++Index)
+	{
+		const ELootBoxRarity Rarity = static_cast<ELootBoxRarity>(Index);
+		const float Percent = PercentOf(Rows, Rarity);
+		FOfficeRecruitOddsCell& Cell = Cells.AddDefaulted_GetRef();
+		Cell.Number = UGlobalUtilFunctions::FormatProbabilityNumber(Percent);
+		Cell.bAvailable = Percent > 0.f;
+		if (Cell.bAvailable && WithoutTrait.Num() > 0)
+		{
+			// 보이는 숫자로 비교한다 ― 반올림하면 같아지는 차이에 ▲를 붙이지 않는다(확률 창과 같은 규칙).
+			const float BasePercent = PercentOf(WithoutTrait, Rarity);
+			Cell.bRaised = Percent > BasePercent && UGlobalUtilFunctions::FormatProbabilityNumber(BasePercent) != Cell.Number;
+		}
+	}
+	return Cells;
+}
+
+void UOfficeRecruitmentModalWidget::ApplyOddsStrip(const TArray<FOfficeRecruitOddsCell>& Cells)
+{
 	UTextBlock* Grades[] = { OddsGrade0.Get(), OddsGrade1.Get(), OddsGrade2.Get(), OddsGrade3.Get(), OddsGrade4.Get() };
 	UTextBlock* Values[] = { OddsValue0.Get(), OddsValue1.Get(), OddsValue2.Get(), OddsValue3.Get(), OddsValue4.Get() };
-	FNumberFormattingOptions PercentFormat;
-	PercentFormat.MinimumFractionalDigits = 0;
-	PercentFormat.MaximumFractionalDigits = 1;
-	// 일반~레전드 5칸. 신화는 가챠에서 나오지 않아(큐브 전용) 칸이 없다.
+	UTextBlock* Percents[] = { OddsPercent0.Get(), OddsPercent1.Get(), OddsPercent2.Get(), OddsPercent3.Get(), OddsPercent4.Get() };
+	UTextBlock* Ups[] = { OddsUp0.Get(), OddsUp1.Get(), OddsUp2.Get(), OddsUp3.Get(), OddsUp4.Get() };
 	for (int32 Index = 0; Index < static_cast<int32>(UE_ARRAY_COUNT(Grades)); ++Index)
 	{
 		const ELootBoxRarity Rarity = static_cast<ELootBoxRarity>(Index);
-		const FGachaRarityChance* Row = Rows.FindByPredicate([Rarity](const FGachaRarityChance& Chance) { return Chance.Rarity == Rarity; });
-		const float Percent = Row ? Row->Percent : 0.f;
-		const bool bAvailable = Percent > KINDA_SMALL_NUMBER;
+		const FOfficeRecruitOddsCell* Cell = Cells.IsValidIndex(Index) ? &Cells[Index] : nullptr;
+		const bool bAvailable = Cell && Cell->bAvailable;
 		if (Grades[Index])
 		{
 			// 전역 표는 sRGB 16진값을 선형 자리에 담아 옅게 나온다 — 설계의 16진 등급색 그대로 변환한다.
@@ -1083,11 +1126,13 @@ void UOfficeRecruitmentModalWidget::RefreshStageAndOdds()
 		}
 		if (Values[Index])
 		{
-			Values[Index]->SetText(bAvailable
-				? FText::Format(NSLOCTEXT("OfficeRecruitment", "OddsPercent", "{0}%"), FText::AsNumber(Percent, &PercentFormat))
-				: FText::FromString(TEXT("\u2015")));
+			Values[Index]->SetText(FText::FromString(Cell ? Cell->Number : FString(TEXT("\u2015"))));
 			Values[Index]->SetColorAndOpacity(FSlateColor(bAvailable ? OddsValueColor : OddsEmptyColor));
 		}
+		if (Percents[Index])
+			Percents[Index]->SetVisibility(bAvailable ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+		if (Ups[Index])
+			Ups[Index]->SetVisibility(Cell && Cell->bRaised ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
 	}
 }
 
@@ -1244,6 +1289,14 @@ void UOfficeRecruitmentModalWidget::HideOfficeIdleZone()
 			Zone->SetVisibility(ESlateVisibility::Hidden);
 			HiddenOfficeIdleZone = Zone;
 		}
+		// 직무 능력 판도 창 오른쪽 뒤로 반쯤 삐져나와 창의 일부처럼 보인다. 판 스스로 보이기를 바꾸므로 불투명도만 내린다.
+		UWidget* Roster = It->GetWidgetFromName(TEXT("OfficeRosterSummary"));
+		if (Roster && Roster->GetRenderOpacity() > 0.f)
+		{
+			FadedOfficeRosterOpacity = Roster->GetRenderOpacity();
+			Roster->SetRenderOpacity(0.f);
+			FadedOfficeRoster = Roster;
+		}
 		return;
 	}
 }
@@ -1254,4 +1307,7 @@ void UOfficeRecruitmentModalWidget::RestoreOfficeIdleZone()
 	if (UWidget* Zone = HiddenOfficeIdleZone.Get())
 		if (Zone->GetVisibility() == ESlateVisibility::Hidden) Zone->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
 	HiddenOfficeIdleZone.Reset();
+	if (UWidget* Roster = FadedOfficeRoster.Get())
+		if (Roster->GetRenderOpacity() == 0.f) Roster->SetRenderOpacity(FadedOfficeRosterOpacity);
+	FadedOfficeRoster.Reset();
 }

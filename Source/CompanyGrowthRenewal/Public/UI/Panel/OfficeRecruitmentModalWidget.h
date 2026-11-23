@@ -25,6 +25,16 @@ class UImage;
 class USizeBox;
 class UPanelIntroOverlayWidget;
 
+// 「등급별 확률」 줄 한 칸(일반~레전드 순)
+struct FOfficeRecruitOddsCell
+{
+	// FormatProbabilityNumber 숫자부, 0% = 「―」
+	FString Number;
+	bool bAvailable = false;
+	// 건물 특성 몫을 뺀 HR 로 본 값보다 올라 보이는 등급(확률 창 「기본」 줄과 같은 기준)
+	bool bRaised = false;
+};
+
 UCLASS()
 class COMPANYGROWTHRENEWAL_API UOfficeRecruitmentModalWidget : public UAnimatedActivatableWidget
 {
@@ -42,6 +52,9 @@ public:
 	void DebugPress(bool bBatch);
 	void DebugOpenProbability();
 	void DebugPressSeatGuide();
+	// 그리기와 값 계산을 나눠 둔다 ― 테스트가 창 수명(활성화·월드) 없이 같은 줄을 검사한다.
+	static TArray<FOfficeRecruitOddsCell> BuildOddsStripCells(const URecruitmentManagerSubsystem& Recruitment, int32 InBuildingIndex, EGachaTier Tier);
+	void ApplyOddsStrip(const TArray<FOfficeRecruitOddsCell>& Cells);
 
 protected:
 	virtual void NativeConstruct() override;
@@ -113,6 +126,17 @@ protected:
 	UPROPERTY(meta=(BindWidget)) TObjectPtr<UTextBlock> OddsValue2;
 	UPROPERTY(meta=(BindWidget)) TObjectPtr<UTextBlock> OddsValue3;
 	UPROPERTY(meta=(BindWidget)) TObjectPtr<UTextBlock> OddsValue4;
+	// 숫자 뒤 작은 %·HR 특성으로 오른 등급의 ▲. 공유 WBP 저작이 늦어도 다른 세션 PIE 가 깨지지 않게 선택 바인딩.
+	UPROPERTY(meta=(BindWidgetOptional)) TObjectPtr<UTextBlock> OddsPercent0;
+	UPROPERTY(meta=(BindWidgetOptional)) TObjectPtr<UTextBlock> OddsPercent1;
+	UPROPERTY(meta=(BindWidgetOptional)) TObjectPtr<UTextBlock> OddsPercent2;
+	UPROPERTY(meta=(BindWidgetOptional)) TObjectPtr<UTextBlock> OddsPercent3;
+	UPROPERTY(meta=(BindWidgetOptional)) TObjectPtr<UTextBlock> OddsPercent4;
+	UPROPERTY(meta=(BindWidgetOptional)) TObjectPtr<UTextBlock> OddsUp0;
+	UPROPERTY(meta=(BindWidgetOptional)) TObjectPtr<UTextBlock> OddsUp1;
+	UPROPERTY(meta=(BindWidgetOptional)) TObjectPtr<UTextBlock> OddsUp2;
+	UPROPERTY(meta=(BindWidgetOptional)) TObjectPtr<UTextBlock> OddsUp3;
+	UPROPERTY(meta=(BindWidgetOptional)) TObjectPtr<UTextBlock> OddsUp4;
 	UPROPERTY(meta=(BindWidget)) TObjectPtr<UImage> TicketNormalIcon;
 	UPROPERTY(meta=(BindWidget)) TObjectPtr<UImage> TicketAdvancedIcon;
 	UPROPERTY(meta=(BindWidget)) TObjectPtr<UImage> TicketPremiumIcon;
@@ -165,8 +189,10 @@ private:
 	float HireFxClock = 0.f;
 	bool bHireFxCalm = false;
 	bool bHoldingEntrance = false;
-	// 창이 떠 있는 동안 숨긴 사무실 메인의 [기획안 보기] 묶음(RightIdleZone).
+	// 창이 떠 있는 동안 숨긴 사무실 메인의 [기획안 보기] 묶음(RightIdleZone)과 직무 능력 판(OfficeRosterSummary).
 	TWeakObjectPtr<UWidget> HiddenOfficeIdleZone;
+	TWeakObjectPtr<UWidget> FadedOfficeRoster;
+	float FadedOfficeRosterOpacity = 1.f;
 	void HideOfficeIdleZone();
 	void RestoreOfficeIdleZone();
 	TWeakObjectPtr<UWidget> HireFxButton;

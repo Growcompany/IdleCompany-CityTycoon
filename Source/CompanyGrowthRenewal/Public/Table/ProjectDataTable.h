@@ -60,11 +60,6 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Timer")
 	float Duration = 0.0f;
 
-	// 게임 런타임 소비처 0 (개발비 폐지 2026-08-15). Tools/Balance 시뮬레이터가 이 컬럼을 경제 입력으로
-	// 읽고 reseed_project_curve.js 가 필수 컬럼으로 검증하므로, 시뮬레이터를 무료착수 모델로 옮길 때 함께 지운다.
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Money")
-	int32 DevelopmentCost = 0;
-
 	// ────────────────────────────────────────
 	// 단계별 요구 점수
 	// ────────────────────────────────────────
@@ -139,7 +134,6 @@ public:
 		, Genre(NAME_None)
 		, Material(NAME_None)
 		, Duration(0.0f)
-		, DevelopmentCost(0)
 		, RequiredScore_Step1(100)
 		, RequiredScore_Step2(100)
 		, RequiredScore_Step3(100)

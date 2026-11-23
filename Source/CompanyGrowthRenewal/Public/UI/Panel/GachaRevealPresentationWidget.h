@@ -253,6 +253,7 @@ private:
 	void ApplySettledLayout(bool bAnimate);
 	void ShowResultChrome();
 	void ConfigureResultDetails();
+	void ConfigureBestPanel();
 	void UpdateResultGauge();
 	int32 PityHitCount() const;
 	float PityFillValueAt(float Progress) const;
@@ -303,6 +304,7 @@ private:
 	void StartZipLoop();
 	void SetZipLoop(float Progress, float DragSpeed);
 	void StopZipLoop();
+	void StopOpeningSound();
 	void UpdateHandCut(const FVector2D& StagePos, float DeltaRealMs);
 	void CompleteHandCutEvent();
 
@@ -336,6 +338,8 @@ private:
 	TArray<bool> bSkinDuplicates;
 	int32 RevealEmployeeId = INDEX_NONE;
 	bool bRecommendedEquipped = false;
+	// 「이번 최고」 카드는 채운 결과가 바뀔 때만 다시 Configure ― 다시 하면 순환광이 0도로 튄다
+	int32 BestCardFilledIndex = INDEX_NONE;
 	EGachaRevealSort SortMode = EGachaRevealSort::Grade;
 	TArray<TWeakObjectPtr<UWidget>> CloseFadeTargets;
 	TArray<float> CloseStartOpacity;
@@ -351,6 +355,8 @@ private:
 	float SpotlightReleaseClockMs = -1.f;
 	float SettleClockStartMs = -1.f;
 	float ResultClockStartMs = -1.f;
+	// 결과 게이지 애니가 끝값까지 그려졌다 ― 이후 결과 박자 틱은 게이지 텍스트·위젯 검색을 반복하지 않는다
+	bool bResultGaugeSettled = false;
 	float SortMoveStartMs = -1.f;
 
 	// 틈 빛(시안 slit)
@@ -390,6 +396,8 @@ private:
 
 	UPROPERTY(Transient)
 	TObjectPtr<UAudioComponent> ZipLoopAudio;
+	TWeakObjectPtr<UAudioComponent> OpeningAudio;
+	float OpeningVolume = 1.f;
 
 	UPROPERTY(Transient)
 	TObjectPtr<UItemTooltipWidget> ActiveTooltip;
@@ -421,7 +429,6 @@ private:
 	TWeakObjectPtr<UButtonWidget> SortGradeControl;
 	TWeakObjectPtr<UButtonWidget> SortOrderControl;
 	TWeakObjectPtr<UButtonWidget> EquipControl;
-	TWeakObjectPtr<UButtonWidget> SingleEquipControl;
 
 	// 시험만 넣는다 ― 게임에서는 늘 GetGameInstance 의 하위 시스템
 	TWeakObjectPtr<const UTableManagerSubsystem> TablesOverride;

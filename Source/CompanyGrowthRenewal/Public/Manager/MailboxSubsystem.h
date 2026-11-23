@@ -21,9 +21,12 @@ public:
 	virtual void Initialize(FSubsystemCollectionBase& Collection) override;
 	virtual void Deinitialize() override;
 
-	void AddSystemMail(const FText& Title, const FText& Body, const TArray<FMissionReward>& Rewards, int32 ExpireDays = 7);
+	// RewardSources = 서버 경제에서 수령할 때 보낼 원래 출처 키(없으면 기기에만 지급된다)
+	void AddSystemMail(const FText& Title, const FText& Body, const TArray<FMissionReward>& Rewards, int32 ExpireDays = 7,
+		const TArray<FString>& RewardSources = TArray<FString>());
 	// 같은 SourceKey 는 한 번만 들어온다 (운영 일괄 지급용). 이미 받았으면 false
-	bool TryDeliverGlobalMail(const FString& SourceKey, const FText& Title, const FText& Body, const TArray<FMissionReward>& Rewards, int32 ExpireDays);
+	bool TryDeliverGlobalMail(const FString& SourceKey, const FText& Title, const FText& Body, const TArray<FMissionReward>& Rewards, int32 ExpireDays,
+		const FText& PackageTitle = FText::GetEmpty(), const TSoftObjectPtr<UTexture2D>& PackageIcon = TSoftObjectPtr<UTexture2D>());
 
 	const TArray<FMailEntry>& GetMails() const { return Save.Mails; }
 
@@ -47,7 +50,9 @@ public:
 
 private:
 	void HandleGameDataLoaded();
-	void HandleQuestRewardsExpired(const FText& Title, const TArray<FMissionReward>& Rewards);
+	void HandleQuestRewardsExpired(const FText& Title, const TArray<FMissionReward>& Rewards, const TArray<FString>& Sources);
+	// 이 우편을 수령할 때 서버로 보낼 출처 키
+	static TArray<FString> RewardSourcesOf(const FMailEntry& Entry);
 	void HandleServerTimeValidityChanged(bool bValid);
 	// 수령 가능하면 true, 아니면 토스트를 띄우고 false
 	bool CheckClaimableOrNotify() const;

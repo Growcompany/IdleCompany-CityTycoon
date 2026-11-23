@@ -10,10 +10,8 @@
 
 /**
  * 천장(Pity) 카운터
- * - 고급/프리미엄 티어별 독립 관리
- * - 보장 등급(하드피티): 고급/프리미엄 모두 Legendary (2026-06-10 정합)
- * - Soft Pity: 40회부터 매 회 +2% 보장등급 확률
- * - Hard Pity: 60회째 보장등급 확정
+ * - 고급/프리미엄 티어별 독립 관리, 레전드를 얻으면 초기화
+ * - 시작 회차·회당 보정·확정 회차는 DT_GachaPityRule (URecruitmentManagerSubsystem::GetPityRule)
  */
 USTRUCT(BlueprintType)
 struct FGachaPityData
@@ -38,19 +36,13 @@ struct FGachaPityData
 	{
 		PullsSinceLastGuaranteed = 0;
 	}
-
-	// Soft Pity 시작 회차
-	static constexpr int32 SoftPityStart = 40;
-	// Hard Pity 확정 회차
-	static constexpr int32 HardPity = 60;
-	// Soft Pity 구간에서 매 회 추가되는 보장등급 확률
-	static constexpr float SoftPityBonusPerPull = 0.02f;
 };
 
 /**
  * 마일리지 데이터 (프리미엄 뽑기 전용)
- * - 프리미엄 1회 뽑기 = 1pt 적립
- * - 200pt = Legendary 선택권 교환
+ * - 프리미엄 1회 뽑기마다 DT_GachaPityRule Recruit_Premium 행 MileagePerPull 만큼 적립
+ *   (상점 안내·서버 consumeRules mileagePerItem 도 같은 값을 읽는다)
+ * - 쓰는 곳 = 상점 마일리지 탭(EShopCurrency::Mileage) 하나 ― 채용 마일리지로 직원을 바로 교환하는 경로는 없다
  */
 USTRUCT(BlueprintType)
 struct FGachaMileageData
@@ -59,9 +51,56 @@ struct FGachaMileageData
 
 	UPROPERTY(SaveGame, BlueprintReadWrite, Category = "Gacha|Mileage")
 	int32 CurrentPoints = 0;
+};
 
-	// 교환 비용 (200pt)
-	static constexpr int32 ExchangeCost = 200;
+/** 서버 뽑기 결제 경로. None = 티켓도 다이아도 안 되는 상태라 요청을 보내지 않는다 */
+UENUM()
+enum class EGachaPullRoute : uint8
+{
+	None,
+	Ticket,
+	Diamond
+};
+
+/**
+ * 결제가 끝난 채용 뽑기 1건의 영수증 ― 고용하지 못한 몫을 환급할 근거.
+ * 결제 1단위 = 뽑기 1회(채용권 1장 또는 다이아 단건)다.
+ * 고용 확정이나 환급이 끝날 때까지 가챠 데이터에 실려 결제 직후 저장과 함께 남는다 ―
+ * 그 사이 앱이 꺼지면 다음 실행의 첫 로드가 저장된 직원 명단으로 미고용분을 가려 환급한다.
+ */
+USTRUCT()
+struct FRecruitPullReceipt
+{
+	GENERATED_BODY()
+
+	UPROPERTY(SaveGame)
+	EGachaTier Tier = EGachaTier::Normal;
+
+	UPROPERTY(SaveGame)
+	EGachaPullRoute Route = EGachaPullRoute::None;
+
+	// 결과를 받을 건물
+	UPROPERTY(SaveGame)
+	int32 BuildingIndex = INDEX_NONE;
+
+	// 뽑기 순서의 직원 ID ― 환급 요청의 결과 목록과 맞지 않으면 다른 뽑기의 영수증이다
+	UPROPERTY(SaveGame)
+	TArray<int32> EmployeeIDs;
+
+	// 뽑기 순서의 잠재 등급 ― 재실행 정산이 고용된 뽑기만으로 천장을 다시 쌓을 때 쓴다
+	UPROPERTY(SaveGame)
+	TArray<ELootBoxRarity> Rarities;
+
+	// 이 뽑기 직전·직후의 천장 카운터(일반은 천장이 없어 기본값)
+	UPROPERTY(SaveGame)
+	FGachaPityData PityBefore;
+
+	UPROPERTY(SaveGame)
+	FGachaPityData PityAfter;
+
+	// 서버 결제 요청(`/item/consume`·`/wallet/spend`)의 opId ― 서버 환급(`/recruit/refund`)이 이 결제를 가리킨다. 기기 경제는 빈 값
+	UPROPERTY(SaveGame)
+	FString PaymentOpId;
 };
 
 /**
@@ -82,6 +121,10 @@ struct FGachaRecruitmentData
 
 	UPROPERTY(SaveGame, BlueprintReadWrite, Category = "Gacha")
 	FGachaMileageData Mileage;
+
+	// 고용 확정·환급이 끝나지 않은 결제 영수증 ― URecruitmentManagerSubsystem 이 결제 때 쓰고 확정·환급 때 지운다
+	UPROPERTY(SaveGame)
+	TArray<FRecruitPullReceipt> PendingPullReceipts;
 };
 
 /**

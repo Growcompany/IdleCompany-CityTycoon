@@ -21,6 +21,8 @@ class USaveLoadManager;
 class UResourceItemManager;
 class USaveGame_GameData;
 class UCloudEconomySubsystem;
+struct FGachaRarityOddsRow;
+struct FGachaPityRuleRow;
 
 // 빌딩의 활성 세트 보너스 (UI 표시용)
 USTRUCT(BlueprintType)
@@ -52,9 +54,7 @@ struct FActiveBuildingTraitSetBonus
  * 건물 특성 매니저 (Phase 2 신규)
  * - 글로벌 인벤토리 (FName TraitID → 보유 수량)
  * - 건물별 슬롯 장착/교체/해제 (FOfficeSaveData.TraitSlots 에 영속)
- * - 분해 (등급별 dust 환원) + 분해 상점 교환
- * - 합성 (3개 → 상위 1개)
- * - 가챠 (일반/고급 티켓 2종, 독립 천장, 합산 마일리지)
+ * - 가챠 (일반/고급 티켓 2종, 독립 천장, 합산 마일리지 적립)
  * - 세트 보너스 계산
  *
  * 의존성: ItemInventoryManager (티켓), TableManagerSubsystem (DT lookup), SaveLoadManager (슬롯 영속)
@@ -133,11 +133,7 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Trait|Slot")
 	static int32 GetDiamondCostForSlot(int32 SlotIndex);
 
-	// 잠긴 슬롯을 다이아로 영구 해금 (비용 충족 + 차감 + 마스크 set + 저장)
-	UFUNCTION(BlueprintCallable, Category = "Trait|Slot")
-	bool UnlockSlotWithDiamond(int32 BuildingIndex, int32 SlotIndex);
-
-	// ========== 서버 권위 슬롯 해금 ==========
+	// ========== 슬롯 다이아 해금 ==========
 
 	/** 해금 1건 완료. bOk=true 면 마스크가 서고 OnTraitSlotUnlocked 가 방송됐다 */
 	DECLARE_DELEGATE_OneParam(FOnTraitSlotUnlockDone, bool /*bOk*/);
@@ -161,27 +157,6 @@ public:
 
 	/** 중복 클릭 차단 키 — 건물·슬롯별로 따로 잠근다(옆 슬롯이 같이 막히면 안 된다) */
 	static FName SlotUnlockActionKey(int32 BuildingIndex, int32 SlotIndex);
-
-	// ========== 분해 ==========
-
-	UFUNCTION(BlueprintCallable, Category = "Trait|Dismantle")
-	bool DismantleTrait(FName TraitID, int32 Amount = 1);
-
-	UFUNCTION(BlueprintPure, Category = "Trait|Dismantle")
-	int32 GetDust() const { return Inventory.DismantleDust; }
-
-	UFUNCTION(BlueprintPure, Category = "Trait|Dismantle")
-	static int32 GetDismantleDustValue(ELootBoxRarity Rarity);
-
-	// 분해 상점 교환 (지정 등급 선택 시 SelectedTraitID 사용)
-	UFUNCTION(BlueprintCallable, Category = "Trait|Dismantle")
-	bool ExchangeDust(EBuildingTraitDustExchange Exchange, FName SelectedTraitID = NAME_None);
-
-	// ========== 합성 ==========
-
-	// 같은 등급 3개 (또는 5개) → 1개 상위 등급
-	UFUNCTION(BlueprintCallable, Category = "Trait|Synthesis")
-	bool SynthesizeTraits(const TArray<FName>& MaterialTraitIDs, FBuildingTraitGachaResult& OutResult);
 
 	// ========== 가챠 ==========
 
@@ -234,13 +209,19 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Trait|Gacha")
 	int32 GetMileagePoints() const { return Inventory.GachaData.MileagePoints; }
 
-	/** UI 표시용 등급별 확률표 (RollGachaRarity 기본표 미러, 천장 보정 미반영). bAdvanced=고급 티어. */
+	/** DT_GachaRarityOdds 기본표 (천장 보정 미반영). bAdvanced=고급 티어. 행이 없으면 빈 배열 */
 	UFUNCTION(BlueprintCallable, Category = "Trait|Gacha")
 	TArray<FGachaRarityChance> GetTraitProbabilityTableForUI(bool bAdvanced) const;
 
-	// 마일리지 상자 교환 (Epic 또는 Legendary 등급에서 선택)
+	/** 다음 1회 실제 확률표 (천장 반영) ― 실제 뽑기도 같은 계산으로 굴린다 */
 	UFUNCTION(BlueprintCallable, Category = "Trait|Gacha")
-	bool ExchangeMileageBox(bool bLegendaryBox, FName SelectedTraitID, FBuildingTraitGachaResult& OutResult);
+	TArray<FGachaRarityChance> GetTraitNextPullTableForUI(bool bAdvanced) const;
+
+	/** DT_GachaPityRule 의 Trait 행 (HardPity = 에픽 이상 확정, GrandPity = 레전드 확정). 없으면 nullptr */
+	const FGachaPityRuleRow* GetPityRule() const;
+
+	/** 그 등급에서 뽑기가 고르는 후보(신화 제외) ― 확률 창 품목 목록도 이 목록을 쓴다 */
+	TArray<FBuildingTraitTableRow> GetGachaPoolTraits(ELootBoxRarity Rarity) const;
 
 	// ========== 효과 집계 (게임플레이 적용 레이어) ==========
 
@@ -249,7 +230,7 @@ public:
 	float GetAggregatedTraitPercent(int32 BuildingIndex, EBuildingTraitTarget Target) const;
 
 	// factor = 1 + GetAggregatedTraitPercent/100 (None/빈슬롯이면 1.0)
-	// ⚠ FlatCount 대상(HRPower/ProductionCount)에는 쓰지 말 것 — 배율이 아니라 개수 가산이다.
+	// ⚠ FlatCount 대상(HRPower)에는 쓰지 말 것 — 배율이 아니라 개수 가산이다.
 	UFUNCTION(BlueprintCallable, Category = "Trait|Effect")
 	float GetTraitFactor(int32 BuildingIndex, EBuildingTraitTarget Target) const;
 
@@ -285,9 +266,6 @@ public:
 	DECLARE_MULTICAST_DELEGATE_OneParam(FOnTraitGachaCompleted, const FBuildingTraitGachaResult& /*Result*/);
 	FOnTraitGachaCompleted OnTraitGachaCompleted;
 
-	DECLARE_MULTICAST_DELEGATE_OneParam(FOnDustChanged, int32 /*NewDust*/);
-	FOnDustChanged OnDustChanged;
-
 	DECLARE_MULTICAST_DELEGATE_OneParam(FOnEncyclopediaProgressed, FName /*NewTraitID*/);
 	FOnEncyclopediaProgressed OnEncyclopediaProgressed;
 
@@ -304,11 +282,20 @@ private:
 	// 캐시를 만든 세이브 객체. 레벨 전환/재로드로 세이브가 갈리면 슬롯도 갈리므로 자동으로 버린다.
 	mutable TWeakObjectPtr<USaveGame_GameData> RawPercentCacheOwner;
 
-	// 가챠 잠재능력 등급 롤 (천장/소프트 보정 포함)
-	ELootBoxRarity RollGachaRarity(bool bAdvanced, bool& bOutPityGuaranteed);
+	// 가챠 등급 롤 (천장/소프트 보정 포함). 확률표·천장 규칙 행이 없으면 카운터를 그대로 두고 false
+	bool RollGachaRarity(bool bAdvanced, ELootBoxRarity& OutRarity, bool& bOutPityGuaranteed);
+
+	const FGachaRarityOddsRow* FindBaseOddsRow(bool bAdvanced) const;
+
+	// PullSince* = 굴릴 뽑기의 회차(카운터 증가 뒤 값). 표·규칙 행이 없으면 빈 배열
+	TArray<FGachaRarityChance> BuildNextPullTable(bool bAdvanced, int32 PullSinceEpic, int32 PullSinceLegendary) const;
+
+	// 티켓을 쓰기 전에 굴릴 표·천장 규칙이 있는지 본다 ― 없으면 Warning
+	bool HasPullOddsData(bool bAdvanced) const;
 
 	// 등급별 랜덤 TraitID 선택 (Mythic 제외)
-	FName PickRandomTraitOfRarity(ELootBoxRarity Rarity, EBuildingTraitCategory CategoryFilter = EBuildingTraitCategory::Revenue, bool bUseFilter = false) const;
+	FName PickRandomTraitOfRarity(ELootBoxRarity Rarity, EBuildingTraitCategory CategoryFilter = EBuildingTraitCategory::Revenue,
+		bool bUseFilter = false, bool bIsGachaPull = false) const;
 
 	// 슬롯 인덱스 변경 후 도감 등록 + 알림
 	void TryRegisterEncyclopedia(FName TraitID);
@@ -335,6 +322,7 @@ private:
 	void SendConsumeThenRoll(bool bAdvanced, int32 RequestedCount, FName ActionKey, FOnTraitPullDone Done);
 
 	friend struct FGachaThirtyPullTestAccessor;
+	friend struct FGachaOddsMathTestAccessor;
 
 	// 성공·실패 모든 경로의 유일한 종료 지점 — pending 해제와 Done 호출이 여기 하나로 모인다.
 	void FinishServerPull(bool bAdvanced, bool bOk, int32 Rolls, bool bReplayed, FName ActionKey, FOnTraitPullDone Done);

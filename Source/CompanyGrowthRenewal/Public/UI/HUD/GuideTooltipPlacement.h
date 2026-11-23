@@ -76,23 +76,10 @@ inline FVector2D ComputeGuideTooltipPosition(
 	return Pos;
 }
 
-/** 반대편 — Up↔Down, Left↔Right. 뒤집어도 꼬리가 미끄러지는 축은 그대로다(가로짝/세로짝). */
-inline EGuideTooltipDir GetOppositeGuideTooltipDir(EGuideTooltipDir Dir)
-{
-	switch (Dir)
-	{
-	case EGuideTooltipDir::Up:    return EGuideTooltipDir::Down;
-	case EGuideTooltipDir::Down:  return EGuideTooltipDir::Up;
-	case EGuideTooltipDir::Left:  return EGuideTooltipDir::Right;
-	case EGuideTooltipDir::Right: return EGuideTooltipDir::Left;
-	}
-	return Dir;
-}
-
 /**
  * 이 방향에 툴팁이 클램프 없이 들어가는가.
  *
- * **배치 축만 본다.** 미끄러짐 축(Up/Down 의 X, Left/Right 의 Y)이 클램프되는 건 정상이고,
+ * 크기가 안전 영역에 들어오는지 확인한 뒤 배치 축을 본다. 미끄러짐 축의 화면 보정은 허용하고,
  * ComputeGuideTailOffset 이 꼬리를 대상 쪽으로 되돌려 보정한다. 보정 짝이 없는 건 배치 축뿐이고,
  * 그 축이 클램프되면 툴팁이 대상 위로 올라탄다.
  */
@@ -105,6 +92,11 @@ inline bool HasGuideTooltipRoom(
 	float SafeMargin,
 	float Gap)
 {
+	if (TipSize.X <= 0. || TipSize.Y <= 0.
+		|| TipSize.X > ScreenSize.X - SafeMargin * 2.f || TipSize.Y > ScreenSize.Y - SafeMargin * 2.f)
+	{
+		return false;
+	}
 	const FVector2D Raw = ComputeGuideTooltipRawPosition(AnchorCenter, AnchorSize, TipSize, Dir, Gap);
 	const bool bVertical = (Dir == EGuideTooltipDir::Up || Dir == EGuideTooltipDir::Down);
 
@@ -114,14 +106,7 @@ inline bool HasGuideTooltipRoom(
 	return Start >= SafeMargin && (Start + Extent) <= (Limit - SafeMargin);
 }
 
-/**
- * 선호 방향에 자리가 없으면 반대편으로 뒤집는다.
- *
- * ⚠ 클램프는 앵커를 모른다 — 뒤집지 않으면 화면 가장자리 대상에서 툴팁이 자기 대상을 덮는다.
- * (좌단 건물 + Right = 툴팁이 왼쪽으로 못 가 SafeMargin 에 박히고 Bar 를 가로지른다.)
- * 결과 Dir 은 ComputeGuideTooltipPosition 과 SetTail 양쪽에 **같이** 넘길 것 —
- * ResolveGuideTailPlacement 의 모서리 앵커가 방향마다 다르다.
- */
+/** 단계별 선호를 먼저 확인하고 말풍선 오른쪽→왼쪽→아래→위 순서로 화면 안의 첫 자리를 고른다. */
 inline EGuideTooltipDir ResolveGuideTooltipSide(
 	EGuideTooltipDir Preferred,
 	const FVector2D& AnchorCenter,
@@ -131,175 +116,66 @@ inline EGuideTooltipDir ResolveGuideTooltipSide(
 	float SafeMargin,
 	float Gap)
 {
-	if (HasGuideTooltipRoom(Preferred, AnchorCenter, AnchorSize, TipSize, ScreenSize, SafeMargin, Gap))
+	const EGuideTooltipDir Directions[] = {Preferred, EGuideTooltipDir::Left, EGuideTooltipDir::Right,
+		EGuideTooltipDir::Up, EGuideTooltipDir::Down};
+	for (const EGuideTooltipDir Dir : Directions)
 	{
-		return Preferred;
+		if (HasGuideTooltipRoom(Dir, AnchorCenter, AnchorSize, TipSize, ScreenSize, SafeMargin, Gap))
+		{
+			return Dir;
+		}
 	}
-
-	// 양쪽 다 없으면(툴팁이 화면보다 크거나 안전 박스가 좁으면) 선호를 유지한다 —
-	// 어차피 클램프되므로, 여기서 뒤집으면 결과는 같으면서 방향만 화면마다 튄다.
-	const EGuideTooltipDir Flipped = GetOppositeGuideTooltipDir(Preferred);
-	return HasGuideTooltipRoom(Flipped, AnchorCenter, AnchorSize, TipSize, ScreenSize, SafeMargin, Gap)
-		? Flipped : Preferred;
+	return Preferred;
 }
 
 struct FGuideTooltipLayout
 {
 	FVector2D Position = FVector2D::ZeroVector;
-	EGuideTooltipDir Direction = EGuideTooltipDir::Up;
-	bool bAvoidsContent = false;
+	EGuideTooltipDir Direction = EGuideTooltipDir::Left;
+	bool bFitsSafeArea = false;
 };
 
-/** 말풍선이 피할 것 ― 덮으면 안 되는 것과, 덜 가리는 쪽을 고를 때만 보는 읽는 내용을 나눈다. */
+/** 셰브론의 기존 콘텐츠 수집용이며 말풍선 위치 선택에는 쓰지 않는다. */
 struct FGuideTooltipAvoid
 {
-	// 대상 구멍·손 그림·닫기(X)·먼저 놓인 말풍선·출시 보상
 	TArray<FSlateRect> Hard;
-	// 패널 글자·목록·강화 행 ― 대상 옆 자리끼리 비교할 때만 쓴다
 	TArray<FSlateRect> Soft;
-	// 누를 수 있는 다른 버튼 ― 글자보다 무겁게(ControlWeight 배) 본다
+	TArray<FSlateRect> SoftInk;
 	TArray<FSlateRect> Controls;
-	static constexpr double ControlWeight = 3.;
+	TArray<FSlateRect> TopInk;
+	TArray<FSlateRect> TopControls;
 };
 
-/** 대상을 감싼 묶음(대상이 든 강화 행·목록)은 피할 내용이 아니다 ― 그 줄을 설명하는 말풍선이 그 위에 놓여도 된다. */
-inline TArray<FSlateRect> ExcludeGuideTooltipAnchorOwners(const TArray<FSlateRect>& Rects, const FVector2D& AnchorCenter)
+/** 셰브론은 대상 자신을 감싼 묶음을 제외한다 ― 나머지를 Out 뒤에 붙인다(호출자가 배열을 재사용하도록 새 배열을 만들지 않는다). */
+inline void AppendGuideTooltipNonAnchorOwners(const TArray<FSlateRect>& Rects, const FVector2D& AnchorCenter, TArray<FSlateRect>& Out)
 {
-	TArray<FSlateRect> Result;
-	Result.Reserve(Rects.Num());
 	for (const FSlateRect& Rect : Rects)
 	{
 		if (!(AnchorCenter.X >= Rect.Left && AnchorCenter.X <= Rect.Right && AnchorCenter.Y >= Rect.Top && AnchorCenter.Y <= Rect.Bottom))
 		{
-			Result.Add(Rect);
+			Out.Add(Rect);
 		}
 	}
-	return Result;
 }
 
-inline double SumGuideTooltipOverlap(const FVector2D& Pos, const FVector2D& Size, const TArray<FSlateRect>& Rects, double Pad)
-{
-	double Sum = 0.;
-	for (const FSlateRect& Rect : Rects)
-	{
-		const double Width = FMath::Max(0., FMath::Min(Pos.X + Size.X, double(Rect.Right) + Pad) - FMath::Max(Pos.X, double(Rect.Left) - Pad));
-		const double Height = FMath::Max(0., FMath::Min(Pos.Y + Size.Y, double(Rect.Bottom) + Pad) - FMath::Max(Pos.Y, double(Rect.Top) - Pad));
-		Sum += Width * Height;
-	}
-	return Sum;
-}
-
-/**
- * 대상 옆 네 방향과 각 방향의 미끄러짐 위치를 비교한다.
- * 대상에서 MaxRetreat 넘게 물러나지 않는다 ― 내용을 피하려고 멀어지면 무엇을 가리키는지 잃는다.
- * 비교 순서: 덮으면 안 되는 것 → 읽는 내용 → 물러난 거리 → 방향 순번 → 미끄러진 거리.
- */
-inline FGuideTooltipLayout ResolveGuideTooltipLayoutAvoiding(
-	EGuideTooltipDir Preferred, const FVector2D& AnchorCenter, const FVector2D& AnchorSize,
-	const FVector2D& TipSize, const FVector2D& ScreenSize, float SafeMargin, float Gap,
-	const FGuideTooltipAvoid& Avoid, float MaxRetreat = 48.f, float ContentGap = 12.f)
-{
-	const EGuideTooltipDir FallbackDir = ResolveGuideTooltipSide(
-		Preferred, AnchorCenter, AnchorSize, TipSize, ScreenSize, SafeMargin, Gap);
-	FGuideTooltipLayout Best{ComputeGuideTooltipPosition(
-		AnchorCenter, AnchorSize, TipSize, FallbackDir, ScreenSize, SafeMargin, Gap), FallbackDir, false};
-	const FVector2D MaxPos = ScreenSize - FVector2D(SafeMargin) - TipSize;
-	if (MaxPos.X < SafeMargin || MaxPos.Y < SafeMargin)
-	{
-		return Best;
-	}
-	const bool bPreferredVertical = Preferred == EGuideTooltipDir::Up || Preferred == EGuideTooltipDir::Down;
-	const EGuideTooltipDir Directions[] = {Preferred, GetOppositeGuideTooltipDir(Preferred),
-		bPreferredVertical ? EGuideTooltipDir::Left : EGuideTooltipDir::Up,
-		bPreferredVertical ? EGuideTooltipDir::Right : EGuideTooltipDir::Down};
-	const TArray<FSlateRect> SoftNear = ExcludeGuideTooltipAnchorOwners(Avoid.Soft, AnchorCenter);
-	const TArray<FSlateRect> ControlsNear = ExcludeGuideTooltipAnchorOwners(Avoid.Controls, AnchorCenter);
-	constexpr int32 KeyCount = 5;
-	double BestKey[KeyCount] = {};
-	bool bFound = false;
-	for (int32 DirectionIndex = 0; DirectionIndex < UE_ARRAY_COUNT(Directions); ++DirectionIndex)
-	{
-		const EGuideTooltipDir Dir = Directions[DirectionIndex];
-		if (!HasGuideTooltipRoom(Dir, AnchorCenter, AnchorSize, TipSize, ScreenSize, SafeMargin, Gap))
-		{
-			continue;
-		}
-		const bool bVertical = Dir == EGuideTooltipDir::Up || Dir == EGuideTooltipDir::Down;
-		const FVector2D Base = ComputeGuideTooltipPosition(
-			AnchorCenter, AnchorSize, TipSize, Dir, ScreenSize, SafeMargin, Gap);
-		// 툴팁은 대상의 반대편에 놓이므로 물러나는 방향도 대상에서 멀어지는 쪽이다
-		FVector2D Away = FVector2D::ZeroVector;
-		switch (Dir)
-		{
-		case EGuideTooltipDir::Up: Away.Y = 1.; break;
-		case EGuideTooltipDir::Down: Away.Y = -1.; break;
-		case EGuideTooltipDir::Left: Away.X = 1.; break;
-		case EGuideTooltipDir::Right: Away.X = -1.; break;
-		}
-		for (const double Retreat : {0., MaxRetreat * 0.5, double(MaxRetreat)})
-		{
-			const FVector2D Row = Base + Away * Retreat;
-			auto ConsiderPosition = [&](const FVector2D& Pos)
-			{
-				if (Pos.X < SafeMargin || Pos.X > MaxPos.X || Pos.Y < SafeMargin || Pos.Y > MaxPos.Y) return;
-				// 꼬리가 가리키는 축을 대상에서 완전히 벗어난 위치까지 옮기지 않는다.
-				const double Along = bVertical ? AnchorCenter.X : AnchorCenter.Y;
-				const double Start = bVertical ? Pos.X : Pos.Y;
-				const double Extent = bVertical ? TipSize.X : TipSize.Y;
-				if (Along < Start || Along > Start + Extent) return;
-				const double Key[KeyCount] = {
-					SumGuideTooltipOverlap(Pos, TipSize, Avoid.Hard, 0.),
-					SumGuideTooltipOverlap(Pos, TipSize, SoftNear, ContentGap)
-						+ FGuideTooltipAvoid::ControlWeight * SumGuideTooltipOverlap(Pos, TipSize, ControlsNear, ContentGap),
-					Retreat,
-					double(DirectionIndex),
-					FMath::Abs(bVertical ? Pos.X - Base.X : Pos.Y - Base.Y)};
-				bool bBetter = !bFound;
-				for (int32 KeyIndex = 0; !bBetter && KeyIndex < KeyCount; ++KeyIndex)
-				{
-					if (Key[KeyIndex] < BestKey[KeyIndex] - 0.5) bBetter = true;
-					else if (Key[KeyIndex] > BestKey[KeyIndex] + 0.5) break;
-				}
-				if (bBetter)
-				{
-					Best = {Pos, Dir, Key[0] <= KINDA_SMALL_NUMBER && Key[1] <= KINDA_SMALL_NUMBER};
-					FMemory::Memcpy(BestKey, Key, sizeof(BestKey));
-					bFound = true;
-				}
-			};
-			auto ConsiderSlide = [&](double Slide)
-			{
-				FVector2D Pos = Row;
-				if (bVertical) Pos.X = FMath::Clamp(Slide, double(SafeMargin), MaxPos.X);
-				else Pos.Y = FMath::Clamp(Slide, double(SafeMargin), MaxPos.Y);
-				ConsiderPosition(Pos);
-			};
-			ConsiderPosition(Row);
-			ConsiderSlide(SafeMargin);
-			ConsiderSlide(bVertical ? MaxPos.X : MaxPos.Y);
-			for (const TArray<FSlateRect>* Group : {&Avoid.Hard, &SoftNear, &ControlsNear})
-			{
-				for (const FSlateRect& Rect : *Group)
-				{
-					ConsiderSlide((bVertical ? Rect.Left - TipSize.X : Rect.Top - TipSize.Y) - ContentGap);
-					ConsiderSlide((bVertical ? Rect.Right : Rect.Bottom) + ContentGap);
-				}
-			}
-		}
-	}
-	return Best;
-}
-
-/** 읽는 내용만 넘기는 호출 ― 덮으면 안 되는 것이 따로 없을 때. */
+/** 대상과의 간격을 유지하고 화면을 벗어난 교차축만 보정한다. 네 방향 모두 불가하면 숨길 수 있게 알린다. */
 inline FGuideTooltipLayout ResolveGuideTooltipLayout(
 	EGuideTooltipDir Preferred, const FVector2D& AnchorCenter, const FVector2D& AnchorSize,
-	const FVector2D& TipSize, const FVector2D& ScreenSize, float SafeMargin, float Gap,
-	const TArray<FSlateRect>& AvoidRects, float ContentGap = 12.f)
+	const FVector2D& TipSize, const FVector2D& ScreenSize, float SafeMargin, float Gap)
 {
-	FGuideTooltipAvoid Avoid;
-	Avoid.Soft = AvoidRects;
-	return ResolveGuideTooltipLayoutAvoiding(Preferred, AnchorCenter, AnchorSize, TipSize, ScreenSize,
-		SafeMargin, Gap, Avoid, 48.f, ContentGap);
+	const EGuideTooltipDir Dir = ResolveGuideTooltipSide(
+		Preferred, AnchorCenter, AnchorSize, TipSize, ScreenSize, SafeMargin, Gap);
+	FVector2D Pos = ComputeGuideTooltipRawPosition(AnchorCenter, AnchorSize, TipSize, Dir, Gap);
+	const FVector2D MaxPos = ScreenSize - FVector2D(SafeMargin) - TipSize;
+	if (Dir == EGuideTooltipDir::Up || Dir == EGuideTooltipDir::Down)
+	{
+		Pos.X = FMath::Clamp(Pos.X, double(SafeMargin), FMath::Max(double(SafeMargin), MaxPos.X));
+	}
+	else
+	{
+		Pos.Y = FMath::Clamp(Pos.Y, double(SafeMargin), FMath::Max(double(SafeMargin), MaxPos.Y));
+	}
+	return {Pos, Dir, HasGuideTooltipRoom(Dir, AnchorCenter, AnchorSize, TipSize, ScreenSize, SafeMargin, Gap)};
 }
 
 /**

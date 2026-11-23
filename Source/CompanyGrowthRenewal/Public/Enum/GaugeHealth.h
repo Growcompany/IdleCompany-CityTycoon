@@ -57,12 +57,24 @@ inline float ResolveVaultGaugeBarOpacity(EGaugeHealth Health)
 
 /**
  * Bar 는 프로젝트 진행 시간 축이라 금고 상태와 직교한다 — 만액 버블과 공존한다.
- * 술어가 한 항으로 줄어든 것이 축이 표시 조건과 정렬됐다는 증거다
- * (구 모델은 조건이 '운영 중'인데 길이는 돈을 말해 두 축이 어긋나 있었다).
+ * 재출시는 같은 회사의 운영 연장이다 ― 남은 재출시 시간이 같은 시간 축이고, 비운 동안 재출시 수익도 금고에 쌓인다.
  */
-inline bool ShouldDisplayVaultGauge(bool bHasActiveOperation)
+inline bool ShouldDisplayVaultGauge(bool bHasActiveOperation, bool bRerunActive)
 {
-	return bHasActiveOperation;
+	return bHasActiveOperation || bRerunActive;
+}
+
+/**
+ * 재출시 진행률 0~1 = 마지막 1회분 안에서 지난 비율. 여러 장을 몰아 써 1회분보다 많이 남았으면 막 시작한 것으로 본다(0).
+ * 1회분 길이가 0 이하면 정의되지 않으므로 0.
+ */
+inline float ComputeRerunProgress(float RemainingSeconds, float RunSeconds)
+{
+	if (RunSeconds <= 0.0f)
+	{
+		return 0.0f;
+	}
+	return 1.0f - FMath::Clamp(RemainingSeconds / RunSeconds, 0.0f, 1.0f);
 }
 
 inline bool ShouldRequestVaultGaugeReconcile(EVaultGaugeReconcileTrigger Trigger)
@@ -147,23 +159,12 @@ inline EVaultGaugeLOD ResolveVaultGaugeLOD(float Zoom, EVaultGaugeLOD Current)
 	return Current;
 }
 
-/** Hidden LOD에서도 튜토리얼이 설명할 단일 건물만은 기존 게이지 풀에 남긴다. */
-inline bool ShouldIncludeGaugeAtLOD(
-	EVaultGaugeLOD CurrentLOD,
-	int32 BuildingIndex,
-	int32 TutorialReservedBuildingIndex)
-{
-	return CurrentLOD != EVaultGaugeLOD::Hidden
-		|| BuildingIndex == TutorialReservedBuildingIndex;
-}
-
-/** 튜토리얼 설명 대상은 Pearl로 축약하지 않고 진행 Bar 형태를 보장한다. */
+/** 선택한 건물은 Pearl로 축약하지 않고 진행 Bar 형태를 보장한다. */
 inline EVaultGaugePresentation ResolveGaugePresentation(
 	EVaultGaugeLOD CurrentLOD,
-	bool bSelected,
-	bool bTutorialReserved)
+	bool bSelected)
 {
-	return (CurrentLOD == EVaultGaugeLOD::Bar || bSelected || bTutorialReserved)
+	return (CurrentLOD == EVaultGaugeLOD::Bar || bSelected)
 		? EVaultGaugePresentation::Bar
 		: EVaultGaugePresentation::Pearl;
 }
@@ -230,22 +231,15 @@ struct FGaugeCandidate
 inline void SelectGaugesByProximity(
 	TArray<FGaugeCandidate>& InOut,
 	const FVector2D& ScreenCenter,
-	int32 Cap,
-	int32 PriorityBuildingIndex = INDEX_NONE)
+	int32 Cap)
 {
 	for (FGaugeCandidate& C : InOut)
 	{
 		C.DistSq = FVector2D::DistSquared(C.CanvasPos, ScreenCenter);
 	}
 
-	InOut.Sort([PriorityBuildingIndex](const FGaugeCandidate& A, const FGaugeCandidate& B)
+	InOut.Sort([](const FGaugeCandidate& A, const FGaugeCandidate& B)
 	{
-		const bool bAPriority = A.BuildingIndex == PriorityBuildingIndex;
-		const bool bBPriority = B.BuildingIndex == PriorityBuildingIndex;
-		if (bAPriority != bBPriority)
-		{
-			return bAPriority;
-		}
 		if (A.DistSq != B.DistSq)
 		{
 			return A.DistSq < B.DistSq;

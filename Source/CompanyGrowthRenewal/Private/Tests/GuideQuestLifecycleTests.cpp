@@ -15,6 +15,8 @@
 #include "Misc/AutomationTest.h"
 #include "Misc/Paths.h"
 #include "Misc/ScopeExit.h"
+#include "Misc/OutputDeviceRedirector.h"
+#include <atomic>
 
 struct FGuideQuestTestAccessor
 {
@@ -49,12 +51,12 @@ namespace GuideQuestLifecycleTests
 		TMap<FName, FGoalTable> PreviousRows;
 		TArray<FName> PreviousOrder;
 
-		explicit FScopedGoalRows(UTableManagerSubsystem& InTables) : Tables(&InTables)
+		explicit FScopedGoalRows(UTableManagerSubsystem& InTables, int32 RepeatLimit = 2) : Tables(&InTables)
 		{
 			FGoalTable Row;
 			Row.ConditionType = EMissionConditionType::EnhanceBuildingStat;
 			Row.ConditionAmount = 10;
-			Row.RepeatLimit = 2;
+			Row.RepeatLimit = RepeatLimit;
 			Row.bCountActions = true;
 			Row.RewardMoney = RewardMoney;
 			TMap<FName, FGoalTable> FixtureRows;
@@ -134,6 +136,23 @@ namespace GuideQuestLifecycleTests
 		OutEntry = *Found;
 		return true;
 	}
+
+	// 이 범위 안에서 일어난 실제 디스크 저장 성공 횟수
+	class FScopedSaveCounter final : public FOutputDevice
+	{
+	public:
+		FScopedSaveCounter() { GLog->AddOutputDevice(this); }
+		virtual ~FScopedSaveCounter() override { GLog->RemoveOutputDevice(this); }
+		virtual void Serialize(const TCHAR* V, ELogVerbosity::Type, const FName&) override
+		{
+			if (V && FCString::Strstr(V, TEXT("[SaveLoadManager] Game saved successfully!"))) { ++Saves; }
+		}
+		virtual bool CanBeUsedOnAnyThread() const override { return true; }
+		virtual bool CanBeUsedOnMultipleThreads() const override { return true; }
+		int32 Count() const { return Saves.load(); }
+	private:
+		std::atomic<int32> Saves{0};
+	};
 
 	USaveGame_GameData* MemoryRoundTrip(FAutomationTestBase& Test, USaveGame_GameData* Source)
 	{
@@ -236,6 +255,8 @@ bool FGuideQuestLifecycleTest::RunTest(const FString& Parameters)
 			ClaimedDisk->GameData.ResourceBank.FindRef(EResourceType::Money), InitialMoney + RewardMoney);
 		TestEqual(TEXT("Quest rewards are not business sales revenue"),
 			ClaimedDisk->GameData.TotalRevenueEarned, ReadyMemory->GameData.TotalRevenueEarned);
+		TestEqual(TEXT("Quest rewards are not weekly ranking revenue either"),
+			ClaimedDisk->GameData.UnreportedWeeklyRevenue, ReadyMemory->GameData.UnreportedWeeklyRevenue);
 		TestEqual(TEXT("The same committed save contains the remaining progress"),
 			ClaimedDisk->GameData.GoalEventProgressByID.FindRef(GoalID), int64(40));
 	}
@@ -370,6 +391,112 @@ bool FGuideQuestFactoryProductionReachTest::RunTest(const FString& Parameters)
 			Committed->GameData.CompletedGoalIDs.Contains(ProductionGoalID)
 			&& Committed->GameData.FactoryData.FindChecked(Factory.FactoryID)
 				.UpgradeData.FindChecked(EFactoryUpgradeType::HoldProductionAmount).Level >= 12);
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FGuideQuestBatchClaimTest,
+	"CGR.GoalBoard.GuideQuest.BatchClaimOneSave",
+	EAutomationTestFlags::ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FGuideQuestBatchClaimTest::RunTest(const FString& Parameters)
+{
+	using namespace GuideQuestLifecycleTests;
+	if (!FPaths::ProjectSavedDir().Contains(TEXT("Saved_GuideQuestVerify")))
+	{
+		AddWarning(TEXT("Skipped: run with -saveddirsuffix=GuideQuestVerify to isolate fixture saves"));
+		return true;
+	}
+	if (!TestNull(TEXT("No playable game instance is active"), UCGGameInstance::GetInstance())
+		|| !TestFalse(TEXT("The isolated fixture slot starts empty"), UGameplayStatics::DoesSaveGameExist(SlotName, 0)))
+	{
+		return false;
+	}
+	UCGDevSettings* Settings = GetMutableDefault<UCGDevSettings>();
+	const ECGBackendMode PreviousMode = Settings->BackendMode;
+	const bool bPreviousWipe = Settings->bWipeSaveOnLaunch;
+	Settings->BackendMode = ECGBackendMode::Local;
+	Settings->bWipeSaveOnLaunch = false;
+	UCGGameInstance* Instance = nullptr;
+	ON_SCOPE_EXIT
+	{
+		CloseInstance(Instance);
+		UGameplayStatics::DeleteGameInSlot(SlotName, 0);
+		Settings->BackendMode = PreviousMode;
+		Settings->bWipeSaveOnLaunch = bPreviousWipe;
+	};
+
+	USaveGame_GameData* Seed = NewObject<USaveGame_GameData>(GetTransientPackage());
+	Seed->GameData.bTutorialCompleted = true;
+	Seed->GameData.bGoalBoardUnlocked = true;
+	Seed->GameData.ResourceBank.Add(EResourceType::Money, InitialMoney);
+	if (!TestTrue(TEXT("The isolated fixture save is created"), UGameplayStatics::SaveGameToSlot(Seed, SlotName, 0))) return false;
+
+	Instance = NewObject<UCGGameInstance>(GEngine);
+	Instance->InitializeStandalone();
+	USaveLoadManager* Saves = Instance->GetSubsystem<USaveLoadManager>();
+	UGoalBoardSubsystem* Board = Instance->GetSubsystem<UGoalBoardSubsystem>();
+	UTableManagerSubsystem* Tables = Instance->GetSubsystem<UTableManagerSubsystem>();
+	UResourceItemManager* Resources = Instance->GetSubsystem<UResourceItemManager>();
+	if (!TestTrue(TEXT("Goal subsystems exist"), Saves && Board && Tables && Resources)) return false;
+	{
+		// 반복 3회 목표에 50회 행동 = 받을 때마다 다음 회차가 바로 준비되는 연속 수령 3건
+		FScopedGoalRows FixtureRows(*Tables, 3);
+		if (!TestTrue(TEXT("Fixture save loads"), Saves->LoadGameData())) return false;
+		FGuideQuestTestAccessor::Signal(*Board, EMissionConditionType::EnhanceBuildingStat, 50);
+		FGoalBoardEntry Entry;
+		if (!ReadEntry(*this, *Board, Entry)) return false;
+		TestEqual(TEXT("The first cycle is ready"), Entry.State, EGoalState::ReadyToClaim);
+
+		int32 BoardBroadcasts = 0;
+		const FDelegateHandle BoardHandle = Board->OnGoalBoardChanged.AddLambda([&BoardBroadcasts]() { ++BoardBroadcasts; });
+		ON_SCOPE_EXIT { Board->OnGoalBoardChanged.Remove(BoardHandle); };
+
+		{
+			IPlatformFile& PlatformFile = FPlatformFileManager::Get().GetPlatformFile();
+			const FString SavePath = FPaths::ProjectSavedDir() / TEXT("SaveGames/GameSlot.sav");
+			if (!TestTrue(TEXT("The slot is made read-only to reject the batch save"),
+				PlatformFile.SetReadOnly(*SavePath, true))) return false;
+			ON_SCOPE_EXIT { PlatformFile.SetReadOnly(*SavePath, false); };
+			// 저장 시도가 정확히 1번이어야 이 기대 오류가 맞는다(건별 저장이면 실패 로그가 여러 번)
+			AddExpectedError(TEXT("\\[SaveLoadManager\\] Failed to save game!"), EAutomationExpectedErrorFlags::Contains, 1);
+			AddExpectedError(TEXT("\\[GoalBoard\\] Claim save failed; restored"), EAutomationExpectedErrorFlags::Contains, 1);
+			FGoalClaimBatchResult Rejected;
+			TestFalse(TEXT("A refused save rejects the whole batch"),
+				Board->ClaimGoal(GoalID, 0, CGRGoalClaimBatch::MaxFollowUpClaims, &Rejected));
+			TestEqual(TEXT("A rejected batch reports no claims"), Rejected.ClaimedCount, 0);
+			if (!ReadEntry(*this, *Board, Entry)) return false;
+			TestEqual(TEXT("No cycle of the rejected batch is kept"), Entry.ClaimCount, 0);
+			TestEqual(TEXT("All fifty actions are restored"), Entry.ProgressCurrent, int64(50));
+			TestEqual(TEXT("No reward of the rejected batch is kept"),
+				Resources->GetResourceAmount(EResourceType::Money), InitialMoney);
+			TestEqual(TEXT("A rejected batch does not announce a board change"), BoardBroadcasts, 0);
+		}
+
+		FScopedSaveCounter SaveCounter;
+		FGoalClaimBatchResult Result;
+		if (!TestTrue(TEXT("The batch claim succeeds"),
+			Board->ClaimGoal(GoalID, 0, CGRGoalClaimBatch::MaxFollowUpClaims, &Result))) return false;
+		TestEqual(TEXT("All three ready cycles are claimed by one tap"), Result.ClaimedCount, 3);
+		TestEqual(TEXT("The result carries the summed reward for the toast"), Result.RewardMoney, RewardMoney * 3);
+		TestEqual(TEXT("The whole batch is written by a single save"), SaveCounter.Count(), 1);
+		TestEqual(TEXT("The board announces the batch once"), BoardBroadcasts, 1);
+		if (!ReadEntry(*this, *Board, Entry)) return false;
+		TestEqual(TEXT("The repeat cap ends the goal"), Entry.State, EGoalState::Completed);
+		TestEqual(TEXT("Three cycles are recorded"), Entry.ClaimCount, 3);
+		TestEqual(TEXT("Every reward is credited once"),
+			Resources->GetResourceAmount(EResourceType::Money), InitialMoney + RewardMoney * 3);
+		USaveGame_GameData* Disk = Cast<USaveGame_GameData>(UGameplayStatics::LoadGameFromSlot(SlotName, 0));
+		if (!TestNotNull(TEXT("The batch save exists on disk"), Disk)) return false;
+		TestEqual(TEXT("Disk holds every claimed cycle"), Disk->GameData.GoalSuccessCountsByID.FindRef(GoalID), 3);
+		TestEqual(TEXT("Disk holds every reward"),
+			Disk->GameData.ResourceBank.FindRef(EResourceType::Money), InitialMoney + RewardMoney * 3);
+		TestEqual(TEXT("Disk holds the progress left after three cycles"),
+			Disk->GameData.GoalEventProgressByID.FindRef(GoalID), int64(20));
+
+		FGoalClaimBatchResult FinishedClaim;
+		TestFalse(TEXT("A finished goal cannot be claimed again"), Board->ClaimGoal(GoalID, 3, 0, &FinishedClaim));
+		TestEqual(TEXT("A refused claim reports nothing"), FinishedClaim.RewardMoney, int64(0));
 	}
 	return true;
 }

@@ -5,6 +5,7 @@
 #include "CoreMinimal.h"
 #include "Blueprint/IUserObjectListEntry.h"
 #include "CommonButtonBase.h"
+#include "Styling/SlateBrush.h"
 #include "Table/LiveOpsTables.h"
 #include "EventBannerWidget.generated.h"
 
@@ -37,7 +38,7 @@ public:
 DECLARE_MULTICAST_DELEGATE_OneParam(FOnEventBannerClicked, UEventBannerItem*);
 
 /**
- * 이벤트 배너 (WBP: UIE_EventBanner) — 유형 칩 · D-N · 제목. 탭하면 우측 상세로 이어진다.
+ * 이벤트 배너 (WBP: UIE_EventBanner) — WBP 카드와 유형 아이콘 · D-N · 제목. 탭하면 우측 상세로 이어진다.
  * 선택 링은 소유 리스트의 선택 상태를 따른다(버튼 자체의 선택 상태를 쓰지 않는다).
  */
 UCLASS(meta=(DisableNativeTick))
@@ -55,9 +56,8 @@ protected:
 	virtual void NativeOnItemSelectionChanged(bool bIsSelected) override;
 	virtual void NativeOnClicked() override;
 
-	// 배너 색은 DT 가 주는 런타임 데이터라 C++ 틴트가 정당하다 (정적 스타일 금지의 데이터 예외)
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
-	TObjectPtr<UImage> BannerPlate = nullptr;
+	TObjectPtr<UImage> TypeIcon = nullptr;
 
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
 	TObjectPtr<UCommonTextBlock> TypeText = nullptr;
@@ -85,6 +85,10 @@ protected:
 
 	UPROPERTY(EditAnywhere, Category = "LiveOps|Text")
 	FText TypeNameHotTime;
+
+	// 유형별 그림·틴트·크기는 WBP 브러시가 소유한다.
+	UPROPERTY(EditAnywhere, Category = "LiveOps|Icon")
+	TMap<ELiveOpsEventType, FSlateBrush> TypeIconBrushes;
 
 private:
 	FText TypeDisplayName(ELiveOpsEventType Type) const;

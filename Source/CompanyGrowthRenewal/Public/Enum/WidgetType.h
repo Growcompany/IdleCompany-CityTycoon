@@ -40,7 +40,6 @@ enum class EWidgetType : uint8
 	OfficeWorkstationCard UMETA(DisplayName = "OfficeWorkstationCardWidget"),
 	OfficeDecorationPanel UMETA(DisplayName = "OfficeDecorationPanelWidget"),
 	OfficeDecorationCard UMETA(DisplayName = "OfficeDecorationCardWidget"),
-	OfficeWallSelection UMETA(DisplayName = "OfficeWallSelectionWidget"),
 	OfficeUpgradePanel UMETA(DisplayName = "OfficeUpgradePanelWidget"),
 	OfficeRecruitmentCard UMETA(DisplayName = "OfficeRecruitmentCardWidget"),
 	OfficeCollectionPanel UMETA(DisplayName = "OfficeCollectionPanelWidget"),
@@ -48,7 +47,6 @@ enum class EWidgetType : uint8
 	// UI Elements
 	StatRow UMETA(DisplayName = "StatRowWidget"),
 	HQBuildingSlot UMETA(DisplayName = "HQBuildingSlotWidget"),
-	ProjectInfoBar UMETA(DisplayName = "ProjectInfoBarWidget"),
 	OfficeEmployeeListCard UMETA(DisplayName = "OfficeEmployeeListCardWidget"),
 	AlertMark UMETA(DisplayName = "AlertMarkWidget"),
 	// Niagara Text Effect (색상별)
@@ -66,11 +64,9 @@ enum class EWidgetType : uint8
 	TitleSkylineLoading UMETA(DisplayName = "TitleSkylineLoadingWidget"),
 	// Effects
 	BlindMaskSweep UMETA(DisplayName = "BlindMaskSweepWidget"),
-	TextGlitch UMETA(DisplayName = "TextGlitchWidget"),
 	// Project Lifecycle Modals
 	LaunchConfirm UMETA(DisplayName = "LaunchConfirmWidget"),
 	ProjectReport UMETA(DisplayName = "ProjectReportWidget"),
-	BoostGamble UMETA(DisplayName = "BoostGambleWidget"),
 	CodexPanel UMETA(DisplayName = "CodexPanelWidget"),
 	TeamPipItem UMETA(DisplayName = "TeamPipItemWidget"),
 	// 기획 보드 타일 (2026-08-22 신설)
@@ -82,8 +78,6 @@ enum class EWidgetType : uint8
 	// 포트폴리오 패널 재사용 컴포넌트 (로드맵 노드 / 조합 셀 — CodexPanel 이 CreateWidget + Configure)
 	RoadmapNode UMETA(DisplayName = "RoadmapNodeWidget"),
 	PortfolioCell UMETA(DisplayName = "PortfolioCellWidget"),
-	// RecruitmentMap
-	RecruitmentResultPanel UMETA(DisplayName = "RecruitmentResultPanelWidget"),
 	// Bubble
 	BubbleElement UMETA(DisplayName = "BubbleElementWidget"),
 	// ScoreOrb
@@ -93,8 +87,6 @@ enum class EWidgetType : uint8
 	WorldMapBottom UMETA(DisplayName = "WorldMapBottomWidget"),
 	CountryName UMETA(DisplayName = "CountryNameWidget"),
 	// WorldMap Production System
-	WorldResourcePanel UMETA(DisplayName = "WorldResourcePanelWidget"),
-	WorldProductsPanel UMETA(DisplayName = "WorldProductsPanelWidget"),
 	TradeOrderBoard UMETA(DisplayName = "TradeOrderBoardWidget"),
 	TradeOrderCard UMETA(DisplayName = "TradeOrderCardWidget"),
 	WorldFactoryLine UMETA(DisplayName = "WorldFactoryLineWidget"),
@@ -108,14 +100,12 @@ enum class EWidgetType : uint8
 	CountryRouterPanel UMETA(DisplayName = "CountryRouterPanelWidget"),
 	ProductListRow UMETA(DisplayName = "ProductListRowWidget"),
 	ProductionStartPopup UMETA(DisplayName = "ProductionStartPopupWidget"),
-	ProductionCard UMETA(DisplayName = "ProductionCardWidget"),
 	// 제작 시작 팝업 A안 — 좌측 주문서 레일 행 + 우측 재료 요구 행 (팝업이 CreateWidget)
 	ProductionOrderRow UMETA(DisplayName = "ProductionOrderRowWidget"),
 	MaterialReqRow UMETA(DisplayName = "MaterialReqRowWidget"),
 	ItemCard UMETA(DisplayName = "ItemCardWidget"),
 	ItemTooltip UMETA(DisplayName = "ItemTooltipWidget"),
-	// PlayFab/Chat
-	LoginPanel UMETA(DisplayName = "LoginPanelWidget"),
+	// Chat
 	ChatPanel UMETA(DisplayName = "ChatPanelWidget"),
 	ChatMessage UMETA(DisplayName = "ChatMessageWidget"),
 	// Profile
@@ -124,7 +114,6 @@ enum class EWidgetType : uint8
 	// Ranking & Visit
 	RankingPanel UMETA(DisplayName = "RankingPanelWidget"),
 	RankingEntryCard UMETA(DisplayName = "RankingEntryCardWidget"),
-	RankingPlayerDetail UMETA(DisplayName = "RankingPlayerDetailWidget"),
 	VisitModeOverlay UMETA(DisplayName = "VisitModeOverlayWidget"),
 	// HQ LevelUp Celebration
 	HQLevelUpCelebration UMETA(DisplayName = "HQLevelUpCelebrationWidget"),
@@ -162,19 +151,13 @@ enum class EWidgetType : uint8
 	PanelIntroOverlay UMETA(DisplayName = "PanelIntroOverlayWidget"),
 	// 제스처 힌트 (손 글리프 + 홀드 링 + 라벨 — 미션 오버레이·오피스 캐치 링이 공유)
 	GestureHint UMETA(DisplayName = "GestureHintWidget"),
-	// 직원 가챠 확률표 모달
-	EmployeeGachaProbabilityPanel UMETA(DisplayName = "EmployeeGachaProbabilityWidget"),
 	// 직원 가챠 2D 뽑기 연출 오버레이 (SceneCapture 댄스)
 	EmployeeGachaPresentation UMETA(DisplayName = "EmployeeGachaPresentationWidget"),
 	// 직원 가챠 멀티 리빌 사이드 사원증 (UIE_EmployeeIdCardMini)
 	EmployeeIdCardMini UMETA(DisplayName = "EmployeeIdCardMiniWidget"),
 	// 건물 특성 가챠 (MainMap 허브)
 	BuildingTraitGachaPanel UMETA(DisplayName = "BuildingTraitGachaPanelWidget"),
-	BuildingTraitGachaPresentation UMETA(DisplayName = "TraitGachaPresentationWidget"),
-	TraitGachaProbabilityPanel UMETA(DisplayName = "TraitGachaProbabilityWidget"),
-	// 건물 스킨 가챠 연출 (특성 패널 재사용, 결과 카드만 스킨 카드)
-	BuildingSkinGachaPresentation UMETA(DisplayName = "SkinGachaPresentationWidget"),
-	// 특성/스킨 공용 단일 연출 위젯 (NamedSlot 카드 주입). 위 둘은 레거시(통합으로 대체).
+	// 특성/스킨 공용 단일 연출 위젯 (NamedSlot 카드 주입)
 	GachaRevealPresentation UMETA(DisplayName = "GachaRevealPresentationWidget"),
 	// 뽑기 공개 카드 1장 ― 공개·결과 화면이 뽑은 수만큼 런타임 생성
 	GachaRevealCard UMETA(DisplayName = "GachaRevealCardWidget"),
@@ -202,10 +185,6 @@ enum class EWidgetType : uint8
 
 	// 직원 강화 스타포스 모달 (직원창 [강화] → PushPromptClass. Money 비용 + 성공/유지/하락 확률 공개)
 	EnhanceStarforceModal UMETA(DisplayName = "EnhanceStarforceModalWidget"),
-
-	// 잠재 재설정 기본 추첨 확률표 (직원창 잠재 패널 [확률] → 뷰포트 오버레이)
-	PotentialOddsPanel UMETA(DisplayName = "PotentialOddsWidget"),
-	PotentialOddsRow UMETA(DisplayName = "PotentialOddsRowWidget"),
 
 	// 특성 탭 세트 보너스 요약 칩 (BuildingManagePanel SetBonusBand 가 런타임 생성)
 	TraitSetChip UMETA(DisplayName = "TraitSetChipWidget"),
@@ -237,7 +216,6 @@ enum class EWidgetType : uint8
 	FundsToast UMETA(DisplayName = "FundsToastWidget"),
 
 	EmployeeEquipmentWorkspace UMETA(DisplayName = "EmployeeEquipmentWorkspaceWidget"),
-	EmployeeEquipmentPanel UMETA(DisplayName = "EmployeeEquipmentPanelWidget"),
 	EmployeeEquipmentCard UMETA(DisplayName = "EmployeeEquipmentCardWidget"),
 	EmployeeEquipmentDialog UMETA(DisplayName = "EmployeeEquipmentDialogWidget"),
 	// 선택 장비 상세 — 드로어 왼쪽에 붙는 독립 창 (UIE_EquipmentDetailWindow)
@@ -277,25 +255,18 @@ enum class EWidgetType : uint8
 	// FloatingNumber = 116 과 값이 겹친다. 구 WorldMapLayer(현 LegacyWorldMapLayer) 는 구 경로가 살아 있어 그대로 둔다.
 	WorldMapPanel = 180 UMETA(DisplayName = "WorldMapPanelWidget"),
 
-	// 사이드 컨텐츠 공통 축 — 메뉴 "도전" 그룹 타일 3개의 목적지 (2026-09-25). 맨 끝 규칙 동일.
-	// 스카이라인은 HUD 를 덮는 전용 화면(메뉴 스택), 나머지 둘은 라이브옵스 셸 모달(프롬프트 스택).
+	// 사이드 컨텐츠 공통 축 — 메뉴 "도전" 그룹 타일의 목적지 (2026-09-25). 맨 끝 규칙 동일.
+	// 스카이라인은 HUD 를 덮는 전용 화면(메뉴 스택).
 	SkylineScreen UMETA(DisplayName = "SkylineScreenWidget"),
-	FusionProjectPanel UMETA(DisplayName = "FusionProjectPanelWidget"),
 
 	// 기술 연구소는 건물 축이라 **그 건물 사무실(오피스 도크)에서만** 연다 (2026-09-25 사용자 확정)
 	TrainingCenterPanel UMETA(DisplayName = "TrainingCenterPanelWidget"),
 
-	// 스카이라인이 런타임에 CreateWidget 하는 자식 3종. 화면 자체는 위 SkylineScreen 이다 — 중복 추가 금지.
-	// 출전 회사 선택은 화면 안 오버레이라 WBP 에 박히고, 그 안의 행만 동적이라 여기 등록한다.
-	SkylineFloorEntry UMETA(DisplayName = "SkylineFloorEntryWidget"),
+	// 스카이라인이 런타임에 CreateWidget 하는 자식. 화면 자체는 위 SkylineScreen 이다 — 중복 추가 금지.
 	SkylineCrewRow UMETA(DisplayName = "SkylineCrewRowWidget"),
-	SkylineCompanyRow UMETA(DisplayName = "SkylineCompanyRowWidget"),
 
 	// 기술 연구소 성과 미리보기·실제 지급 결과 칩
 	TrainingRewardChip UMETA(DisplayName = "TrainingRewardChipWidget"),
-	FusionCard UMETA(DisplayName = "FusionCardWidget"),
-	FusionSlot UMETA(DisplayName = "FusionSlotWidget"),
-	FusionBuildingRow UMETA(DisplayName = "FusionBuildingRowWidget"),
 
 	PanelHeader UMETA(DisplayName = "PanelHeaderWidget"),
 	ModalFrame UMETA(DisplayName = "ModalFrameWidget"),
@@ -360,7 +331,40 @@ enum class EWidgetType : uint8
 	// 국가 서랍 무역항 「보관 중인 완제품」 4열 격자의 한 칸
 	DrawerGoodsTile UMETA(DisplayName = "DrawerGoodsTileWidget"),
 	// 국가 서랍 공장·광산 라인의 다이아 즉시 완료 확인 창
-	InstantFinishConfirm UMETA(DisplayName = "InstantFinishConfirmWidget")
+	InstantFinishConfirm UMETA(DisplayName = "InstantFinishConfirmWidget"),
+	// 사무실 직원 패널 목록 거르기 드롭다운의 한 줄 (선택 행 · 묶음 머리 · 구분선)
+	OfficeRosterFilterRow UMETA(DisplayName = "OfficeRosterFilterRowWidget"),
+	// 공용 확률 창(채용·특성/스킨·장비·잠재·출시 보상)과 그 창이 런타임에 찍는 부품
+	ProbabilityInfoPanel UMETA(DisplayName = "ProbabilityInfoPanelWidget"),
+	ProbabilityTabButton UMETA(DisplayName = "ProbabilityTabButtonWidget"),
+	ProbabilityGradeCell UMETA(DisplayName = "ProbabilityGradeCellWidget"),
+	ProbabilityGroupHeader UMETA(DisplayName = "ProbabilityGroupHeaderWidget"),
+	ProbabilityItemRow UMETA(DisplayName = "ProbabilityItemRowWidget"),
+	ProbabilityPityRow UMETA(DisplayName = "ProbabilityPityRowWidget"),
+	// 출시 보상 줄 ― ProbabilityItemRow 와 같은 C++, 아이콘·장수·잠금 칸이 있는 다른 WBP
+	ProbabilityRewardRow UMETA(DisplayName = "ProbabilityRewardRowWidget"),
+	ProbabilityMatrixCell UMETA(DisplayName = "ProbabilityMatrixCellWidget"),
+	// 월드맵 원자재 줄 한 칸(광산 자동 입고)
+	MineStockTrayEntry UMETA(DisplayName = "MineStockTrayEntryWidget"),
+	OperationAcceleration UMETA(DisplayName = "OperationAccelerationWidget"),
+	// 스카이라인 로비가 런타임에 찍는 탑 탭 · 관문 사다리 노드
+	SkylineTowerTab UMETA(DisplayName = "SkylineTowerTabWidget"),
+	SkylineGateNode UMETA(DisplayName = "SkylineGateNodeWidget"),
+	// 스카이라인 등반 장면이 런타임에 찍는 에이스 카드 · 돌파 기록 행
+	SkylineAceCard UMETA(DisplayName = "SkylineAceCardWidget"),
+	SkylineLogRow UMETA(DisplayName = "SkylineLogRowWidget"),
+	// 스카이라인 결과 카드의 첫 돌파 보상 칸 — 클래스는 연구소 보상 칩(UTrainingRewardChipWidget), WBP 만 결과 카드용 변형
+	SkylineRewardTile UMETA(DisplayName = "SkylineRewardTileWidget"),
+	FactoryLaborerArrivalText UMETA(DisplayName = "FactoryLaborerArrivalTextWidget"),
+	CityMapPanel UMETA(DisplayName = "CityMapPanelWidget"),
+	// 설정창 계정 탭에서 여는 쿠폰 입력 창(공용 확인/취소 창 변형)
+	CouponRedeemPanel UMETA(DisplayName = "CouponRedeemPanelWidget"),
+	// 재출시 ― 회사 하나의 재출시 창 · 전체 관리 창 · 관리 창 회사 줄
+	RerunPanel UMETA(DisplayName = "RerunPanelWidget"),
+	RerunManagerPanel UMETA(DisplayName = "RerunManagerPanelWidget"),
+	RerunCompanyRow UMETA(DisplayName = "RerunCompanyRowWidget"),
+	// 계정 안내 창 ― 인증 매니저의 안내 표시자 + 설정 「계정 삭제」 확인(공용 확인/취소 창 변형)
+	AccountNoticeModal UMETA(DisplayName = "AccountNoticeModalWidget")
 
 };
 

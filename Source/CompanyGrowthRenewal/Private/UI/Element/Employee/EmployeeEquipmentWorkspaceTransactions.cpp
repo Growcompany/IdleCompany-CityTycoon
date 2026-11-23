@@ -15,6 +15,8 @@
 #include "Materials/MaterialInstanceDynamic.h"
 #include "CommonTextBlock.h"
 #include "UI/Panel/GachaRevealPresentationWidget.h"
+#include "UI/Panel/ProbabilityInfo/ProbabilityInfoPanelWidget.h"
+#include "UI/Panel/ProbabilityInfo/ProbabilityInfoSpecBuilders.h"
 #include "Blueprint/WidgetLayoutLibrary.h"
 
 #define LOCTEXT_NAMESPACE "EmployeeEquipmentUI"
@@ -149,30 +151,22 @@ void UEmployeeEquipmentWorkspaceWidget::ShowBulkConfirm()
 
 void UEmployeeEquipmentWorkspaceWidget::ShowOdds()
 {
-	FEmployeeEquipmentDialogView View;
-	View.Title = LOCTEXT("EquipmentOdds", "장비 획득 확률"); View.bShowCurrent = false;
-	const auto Weights = EquipmentManager->GetNextGradeWeights(CurrentBannerId);
-	int32 Total = 0; for (int32 Weight : Weights) Total += Weight;
-	const auto* Banner = TableManager->FindEmployeeEquipmentBanner(CurrentBannerId);
-	int32 BaseTotal = 0; if (Banner) for (int32 Weight : Banner->GradeWeights) BaseTotal += Weight;
-	FString Lines;
-	for (int32 Index = 0; Index < Weights.Num(); ++Index)
-	{
-		const auto* Grade = TableManager->FindEmployeeEquipmentGrade(static_cast<EEmployeeEquipmentGrade>(Index));
-		if (Grade) Lines += FString::Printf(TEXT("%s · 기본 %.4f%% / 다음 1회 %.4f%%\n"), *Grade->DisplayName.ToString(), BaseTotal > 0 ? 100.0 * Banner->GradeWeights[Index] / BaseTotal : 0.0, Total > 0 ? 100.0 * Weights[Index] / Total : 0.0);
-	}
-	Lines += TEXT("\n품목별 다음 1회 실효 확률\n");
-	const auto Probabilities = EquipmentManager->GetNextDefinitionProbabilities(CurrentBannerId);
-	TArray<FName> Keys; Probabilities.GetKeys(Keys); Keys.Sort(FNameLexicalLess());
-	for (FName Key : Keys)
-	{
-		if (const auto* Def = TableManager->FindEmployeeEquipmentDefinition(Key)) Lines += FString::Printf(TEXT("%s %.6f%%\n"), *Def->DisplayName.ToString(), Probabilities[Key] * 100.0);
-	}
-	View.Description = FText::FromString(Lines);
-	View.Notice = LOCTEXT("OddsScope", "현재 보장 횟수가 반영된 다음 1회의 확률입니다.");
-	View.Primary = LOCTEXT("Confirm", "확인");
-	ShowDialog(View);
-	if (Dialog) Dialog->OnPrimary.BindUObject(this, &ThisClass::DismissDialog);
+	// 연타 시 딤이 겹치지 않게 열린 것을 걷고 새로 연다
+	DismissOdds();
+	// 장비 확인창(Z120)보다 한 칸 위 ― 뒤로가기(CGBackNav)는 Z 가 같으면 어느 창을 닫을지 정해지지 않는다
+	UProbabilityInfoPanelWidget* Panel = UProbabilityInfoPanelWidget::Open(GetOwningPlayer(),
+		ProbabilityInfoSpec::BuildEquipment(this, CurrentBannerId), 121);
+	if (!Panel) return;
+	OddsPanel = Panel;
+	Panel->OnClosed.AddWeakLambda(this, [this, Panel]() { if (OddsPanel == Panel) OddsPanel = nullptr; });
+}
+
+void UEmployeeEquipmentWorkspaceWidget::DismissOdds()
+{
+	// Close 의 OnClosed 가 포인터를 비우므로 먼저 떼어 둔다
+	UProbabilityInfoPanelWidget* Panel = OddsPanel;
+	OddsPanel = nullptr;
+	if (Panel) Panel->Close();
 }
 
 void UEmployeeEquipmentWorkspaceWidget::ShowEffects()
@@ -211,7 +205,17 @@ void UEmployeeEquipmentWorkspaceWidget::ExecutePending()
 			Award.PityBefore = Before.BannerStates.FindRef(Banner->PityGroupId).SinceAscendant;
 		}
 	}
-	const auto Result = EquipmentManager->Execute(PendingRequest);
+	// 서버 경제의 뽑기·코어 강화는 서버 소모 응답 뒤에 결과가 온다 ― 창이 먼저 닫혀도 장비 커밋은 매니저가 끝낸다
+	EquipmentManager->RequestExecute(PendingRequest, UEmployeeEquipmentManagerSubsystem::FOnEquipmentExecuted::CreateWeakLambda(this,
+		[this, Command, Award, OwnedBefore](const FEmployeeEquipmentResult& Result)
+		{
+			HandlePendingExecuted(Command, Award, OwnedBefore, Result);
+		}));
+}
+
+void UEmployeeEquipmentWorkspaceWidget::HandlePendingExecuted(EEquipmentCommand Command, FGachaRevealAwardContext Award, TSet<FName> OwnedBefore,
+	const FEmployeeEquipmentResult& Result)
+{
 	if (!Result.bCommitted)
 	{
 		if (Command == EEquipmentCommand::Pull && !Dialog)
@@ -226,10 +230,10 @@ void UEmployeeEquipmentWorkspaceWidget::ExecutePending()
 			Refresh();
 			return;
 		}
-		if (Dialog) { Dialog->SetNotice(LOCTEXT("OperationFailed", "장비·재화 상태 또는 이용 조건이 변경되어 실행하지 못했습니다. 창을 닫고 다시 확인하십시오.")); Dialog->SetPrimaryEnabled(false); }
+		if (Dialog) { Dialog->SetNotice(LOCTEXT("OperationFailed", "장비, 재화 또는 이용 조건이 바뀌어 처리할 수 없습니다. 창을 닫고 다시 확인해 주세요.")); Dialog->SetPrimaryEnabled(false); }
 		if (IsInspectorActive())
 		{
-			InspectorFailureNotice = LOCTEXT("InspectorOperationFailed", "장비 상태 또는 이용 조건이 변경되어 실행하지 못했습니다. 장비를 다시 선택해 확인해 주세요.");
+			InspectorFailureNotice = LOCTEXT("InspectorOperationFailed", "장비 상태나 이용 조건이 바뀌어 처리할 수 없습니다. 장비를 다시 선택해 주세요.");
 			RefreshInspector();
 		}
 		return;

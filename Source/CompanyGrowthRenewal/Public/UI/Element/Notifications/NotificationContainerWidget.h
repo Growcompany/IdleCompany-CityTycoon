@@ -5,11 +5,16 @@
 #include "CoreMinimal.h"
 #include "Blueprint/UserWidget.h"
 #include "Enum/WidgetType.h"
+#include "Components/CanvasPanelSlot.h"
+#include "Engine/TimerHandle.h"
 #include "NotificationContainerWidget.generated.h"
 
 class UVerticalBox;
 class UNotificationElementWidget;
+class UPanelHeaderWidget;
 class UTexture2D;
+class ULocalPlayer;
+class UUIBase;
 
 /**
  * 알림 컨테이너 위젯
@@ -59,7 +64,24 @@ protected:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Notification")
 	float NotificationSpacing = 5.0f;
 
+	// 창 제목 줄에 세로 가운데로 겹칠 때 쓰는 알림 높이 ― 아직 배치 전이라 실제 높이를 못 잴 때만 쓴다
+	UPROPERTY(EditAnywhere, Category = "Notification|Lane", meta = (ClampMin = "0"))
+	float LaneBandHeight = 78.0f;
+
+	// 화면 한쪽을 차지한 창 옆으로 비킬 때 알림 위끝 ― 위 재화 바 바로 아래
+	UPROPERTY(EditAnywhere, Category = "Notification|Lane", meta = (ClampMin = "0"))
+	float SideLaneTop = 128.0f;
+
+	// 한쪽 창 가장자리와 알림 사이 간격
+	UPROPERTY(EditAnywhere, Category = "Notification|Lane", meta = (ClampMin = "0"))
+	float SideLaneGap = 24.0f;
+
+	// 알림이 떠 있는 동안 창이 열리거나 바뀌었는지 다시 보는 간격(초)
+	UPROPERTY(EditAnywhere, Category = "Notification|Lane", meta = (ClampMin = "0.05"))
+	float LaneRefreshInterval = 0.15f;
+
 	virtual void NativeConstruct() override;
+	virtual void NativeDestruct() override;
 
 private:
 	// 현재 활성화된 알림 위젯 목록
@@ -90,4 +112,39 @@ private:
 
 	void AddNotificationInternal(const FText& Message, UTexture2D* Icon, float Duration, FLinearColor TextColor, EWidgetType WidgetType);
 	void OnGuideNotificationFinished(UNotificationElementWidget* FinishedWidget);
+
+	// 알림 줄 = 창이 없으면 WBP 에 저작한 자리, 창이 열려 있으면 그 창 제목 줄(한쪽 창이면 재화 바 아래 화면 가운데)
+	void RefreshLane();
+	bool ComputeWindowLane(FAnchorData& OutLane);
+	UPanelHeaderWidget* FindWindowHeader();
+	UPanelHeaderWidget* FindWindowHeaderUncached(UUIBase* RootUI, UWidget*& OutWindow);
+	float GetToastHeight() const;
+	void StartLaneWatch();
+	void StopLaneWatch();
+	void HandleLaneWatch();
+
+	// 화면에 바로 올린 위젯 목록이 바뀌는 순간만 후보를 다시 모은다 ― 0.15초마다 전체 위젯 순회(TObjectIterator)를 하지 않게
+	void HandleViewportWidgetAdded(UWidget* Widget, ULocalPlayer* AddedForPlayer);
+	void HandleViewportWidgetRemoved(UWidget* Widget);
+	FDelegateHandle ViewportAddedHandle;
+	FDelegateHandle ViewportRemovedHandle;
+	uint32 ViewportWidgetsVersion = 0;
+	uint32 OverlayCandidatesVersion = MAX_uint32;
+	TArray<TWeakObjectPtr<UUserWidget>> OverlayCandidates;
+
+	// 찾은 창 제목 줄 ― 창 구성(화면 위젯·가운데 창·아래 시트)이 그대로이고 제목이 계속 보이면 다시 찾지 않는다
+	TWeakObjectPtr<UPanelHeaderWidget> CachedHeader;
+	TWeakObjectPtr<UWidget> CachedHeaderWindow;
+	TWeakObjectPtr<UWidget> CachedHeaderPrompt;
+	TWeakObjectPtr<UWidget> CachedHeaderSheet;
+	uint32 CachedHeaderVersion = MAX_uint32;
+	double CachedHeaderTime = 0.0;
+
+	FAnchorData AuthoredLane;
+	bool bAuthoredLaneCached = false;
+
+	// 한 번 창 쪽으로 옮긴 줄은 떠 있는 알림이 다 사라질 때까지 유지한다 ― 창이 닫힐 때마다 알림이 오르내리지 않게
+	bool bLaneOnWindow = false;
+
+	FTimerHandle LaneWatchTimer;
 };

@@ -66,6 +66,15 @@ protected:
 	UPROPERTY(EditAnywhere, Category = "Button")
 	bool bPlayClickSound = true;
 
+	// 보이는 판은 그대로 두고 누르는 범위만 이 크기까지 넓힌다(가상 단위, 0 인 축은 끔). 부모 레이아웃은 바뀌지 않는다
+	UPROPERTY(EditAnywhere, Category = "Button|Touch", meta = (ClampMin = "0.0"))
+	FVector2D TouchMinSize = FVector2D::ZeroVector;
+
+	// 넓힌 만큼을 보낼 방향. -1 = 전부 위(왼쪽), 0 = 양쪽 반씩, +1 = 전부 아래(오른쪽) ― 이웃 버튼과 겹치지 않는 쪽으로 보낸다
+	UPROPERTY(EditAnywhere, Category = "Button|Touch", meta = (ClampMin = "-1.0", ClampMax = "1.0"))
+	FVector2D TouchBias = FVector2D::ZeroVector;
+
+	virtual TSharedRef<SWidget> RebuildWidget() override;
 	virtual void NativePreConstruct() override;
 	virtual void NativeTick(const FGeometry& MyGeometry, float InDeltaTime) override;
 	virtual void NativeOnClicked() override;

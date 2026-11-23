@@ -18,7 +18,7 @@ struct FCompanyInfoTable;
  * 본사 운영 현황 탭의 업종 카드 (WBP = UIE_HQIndustryCard, 런타임 생성 = EWidgetType::HQIndustryCard).
  * 이름·분류·특징·색·아이콘은 DT_CompanyInfo 행, 수치는 패널 집계를 받는다.
  */
-UCLASS()
+UCLASS(meta = (DisableNativeTick))
 class COMPANYGROWTHRENEWAL_API UHQIndustryCardWidget : public UUserWidget
 {
 	GENERATED_BODY()
@@ -33,6 +33,10 @@ protected:
 	// 리본 위쪽 색 — 흰→투명 세로 그라데이션 텍스처에 틴트해 리본 아래쪽 색 위에 겹친다
 	UPROPERTY(BlueprintReadOnly, meta = (BindWidget))
 	TObjectPtr<UImage> RibbonSheen;
+
+	// 리본 아래 얇은 업종색 띠
+	UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
+	TObjectPtr<UImage> RibbonAccent;
 
 	UPROPERTY(BlueprintReadOnly, meta = (BindWidget))
 	TObjectPtr<UCommonTextBlock> NameText;
@@ -82,17 +86,29 @@ protected:
 	UPROPERTY(BlueprintReadOnly, meta = (BindWidget))
 	TObjectPtr<UCommonTextBlock> StatusText;
 
+	// 리본은 업종과 관계없이 패널 남색 — 업종색은 리본 아래 띠와 아이콘 테에만 쓴다
 	UPROPERTY(EditDefaultsOnly, Category = "HQ|Industry")
-	FLinearColor LockedRibbonTop = FLinearColor(FColor(0x9A, 0xA5, 0xB3));
+	FLinearColor RibbonColor = FLinearColor(FColor(0x18, 0x23, 0x3B));
 
 	UPROPERTY(EditDefaultsOnly, Category = "HQ|Industry")
-	FLinearColor LockedRibbonBottom = FLinearColor(FColor(0x7F, 0x8B, 0x9A));
+	FLinearColor RibbonSheenColor = FLinearColor(FColor(0x22, 0x31, 0x4F));
+
+	// 잠긴 업종의 띠·아이콘 테
+	UPROPERTY(EditDefaultsOnly, Category = "HQ|Industry")
+	FLinearColor LockedAccent = FLinearColor(FColor(0x5D, 0x66, 0x76));
+
+	// 운영 중 상태 띠 = 달성과 같은 초록 의미색
+	UPROPERTY(EditDefaultsOnly, Category = "HQ|Industry")
+	FLinearColor OperatingStripColor = FLinearColor(FColor(0xE2, 0xF1, 0xE6));
 
 	UPROPERTY(EditDefaultsOnly, Category = "HQ|Industry")
-	FLinearColor NeutralStripColor = FLinearColor(FColor(0xE3, 0xEA, 0xF3));
+	FLinearColor OperatingStripInk = FLinearColor(FColor(0x2D, 0x7A, 0x49));
 
 	UPROPERTY(EditDefaultsOnly, Category = "HQ|Industry")
-	FLinearColor NeutralStripInk = FLinearColor(FColor(0x2C, 0x48, 0x65));
+	FLinearColor NeutralStripColor = FLinearColor(FColor(0xF1, 0xF4, 0xF8));
+
+	UPROPERTY(EditDefaultsOnly, Category = "HQ|Industry")
+	FLinearColor NeutralStripInk = FLinearColor(FColor(0x5D, 0x66, 0x76));
 
 	// 잠김 아이콘 흑백 — 텍스처 파라미터 "Icon". 비면 불투명도만 낮춘다
 	UPROPERTY(EditDefaultsOnly, Category = "HQ|Industry")

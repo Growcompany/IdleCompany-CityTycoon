@@ -2,6 +2,11 @@
 #include "UI/Element/Building/UpgradeSlot.h"
 #include "UI/Element/Buttons/CloseButtonWidget.h"
 #include "UI/Element/Common/HelpButtonWidget.h"
+#include "UI/Element/Buttons/MenuTileWidget.h"
+#include "UI/Element/Employee/EmployeeLevelUpCardWidget.h"
+#include "UI/Element/Employee/OfficeStarforceRowWidget.h"
+#include "UI/Element/Office/OfficeRequestCardWidget.h"
+#include "UI/Panel/WorkstationInfoWidget.h"
 
 #include "Blueprint/UserWidget.h"
 #include "CommonActivatableWidget.h"
@@ -14,9 +19,11 @@
 #include "Components/ScrollBox.h"
 #include "Components/Slider.h"
 #include "Components/TextBlock.h"
+#include "Components/TextWidgetTypes.h"
 #include "Components/WidgetSwitcher.h"
 #include "Components/Widget.h"
 #include "Layout/Clipping.h"
+#include "UObject/UnrealType.h"
 #include "Widgets/CommonActivatableWidgetContainer.h"
 
 namespace CGRGuideTooltipAvoidance
@@ -52,8 +59,50 @@ namespace CGRGuideTooltipAvoidance
 			Max.X = FMath::Max(Max.X, Local.X);
 			Max.Y = FMath::Max(Max.Y, Local.Y);
 		}
-		OutRect = FSlateRect(Min.X, Min.Y, Max.X, Max.Y);
+		OutRect = FSlateRect(static_cast<float>(Min.X), static_cast<float>(Min.Y), static_cast<float>(Max.X), static_cast<float>(Max.Y));
 		return HasArea(OutRect);
+	}
+
+	// 채우기 칸에 놓인 글자는 칸이 글자보다 훨씬 넓다 ― 정렬대로 실제로 그려진 글자 폭만 남긴다
+	FSlateRect GetInkRect(const UWidget* Widget, const FGeometry& OverlayGeometry, const FSlateRect& Visible)
+	{
+		const UTextLayoutWidget* Text = Cast<UTextLayoutWidget>(Widget);
+		const FGeometry& WidgetGeometry = Widget->GetCachedGeometry();
+		const FVector2D Allotted = WidgetGeometry.GetLocalSize();
+		const FVector2D Desired = Widget->GetDesiredSize();
+		if (!Text || Desired.X <= 1.f || Desired.Y <= 1.f || Allotted.X <= 1.f || Allotted.Y <= 1.f)
+		{
+			return Visible;
+		}
+		// Justification 은 protected 라 리플렉션으로 읽는다
+		static const FByteProperty* JustifyProperty = FindFProperty<FByteProperty>(UTextLayoutWidget::StaticClass(), TEXT("Justification"));
+		const uint8 Justify = JustifyProperty ? JustifyProperty->GetPropertyValue_InContainer(Text) : uint8(ETextJustify::Left);
+		const FVector2D Ink(FMath::Min(Desired.X, Allotted.X), FMath::Min(Desired.Y, Allotted.Y));
+		double Left = 0.;
+		if (Justify == ETextJustify::Center)
+		{
+			Left = (Allotted.X - Ink.X) * 0.5;
+		}
+		else if (Justify == ETextJustify::Right || Justify == ETextJustify::InvariantRight)
+		{
+			Left = Allotted.X - Ink.X;
+		}
+		const FVector2D Corners[4] = {
+			FVector2D(Left, 0.), FVector2D(Left + Ink.X, 0.),
+			FVector2D(Left + Ink.X, Ink.Y), FVector2D(Left, Ink.Y)
+		};
+		FVector2D Min(TNumericLimits<float>::Max(), TNumericLimits<float>::Max());
+		FVector2D Max(-TNumericLimits<float>::Max(), -TNumericLimits<float>::Max());
+		for (const FVector2D& Corner : Corners)
+		{
+			const FVector2D Local = OverlayGeometry.AbsoluteToLocal(WidgetGeometry.LocalToAbsolute(Corner));
+			Min.X = FMath::Min(Min.X, Local.X);
+			Min.Y = FMath::Min(Min.Y, Local.Y);
+			Max.X = FMath::Max(Max.X, Local.X);
+			Max.Y = FMath::Max(Max.Y, Local.Y);
+		}
+		const FSlateRect Inked = FSlateRect(static_cast<float>(Min.X), static_cast<float>(Min.Y), static_cast<float>(Max.X), static_cast<float>(Max.Y)).IntersectionWith(Visible);
+		return HasArea(Inked) ? Inked : Visible;
 	}
 
 	bool IsSemanticControl(const UWidget* Widget)
@@ -82,7 +131,7 @@ namespace CGRGuideTooltipAvoidance
 	void CollectVisible(UWidget* Widget, const FGeometry& OverlayGeometry, const FSlateRect& ParentClip,
 		const FSlateRect& ParentHardClip,
 		TSet<const UWidget*>& Visited, TArray<FSlateRect>& OutRects, TArray<FSlateRect>* OutProtected,
-		TArray<FSlateRect>* OutControls)
+		TArray<FSlateRect>* OutControls, TArray<FSlateRect>* OutInk)
 	{
 		if (!Widget || Visited.Num() >= MaxVisitedWidgets || OutRects.Num() >= MaxAvoidRects
 			|| Visited.Contains(Widget))
@@ -123,6 +172,16 @@ namespace CGRGuideTooltipAvoidance
 			return;
 		}
 
+		// 행동을 판단할 정보 묶음은 버튼과 함께 읽혀야 한다.
+		if (OutProtected && bHasBounds && (Widget->IsA<UUpgradeSlot>()
+			|| Widget->IsA<UEmployeeLevelUpCardWidget>() || Widget->IsA<UOfficeStarforceRowWidget>()
+			|| Widget->IsA<UOfficeRequestCardWidget>() || Widget->IsA<UMenuTileWidget>()
+			|| (Widget->GetFName() == TEXT("DeskCompareCard") && Widget->GetTypedOuter<UWorkstationInfoWidget>())))
+		{
+			const FSlateRect Visible = Bounds.IntersectionWith(Clip);
+			if (HasArea(Visible)) OutProtected->Add(Visible);
+		}
+
 		// 닫기(X)는 작아서 글자와 같은 무게면 가장 먼저 덮인다 ― 따로 모아 절대 덮지 않게 한다
 		if (OutProtected && bHasBounds && Widget->IsA<UCloseButtonWidget>())
 		{
@@ -142,6 +201,7 @@ namespace CGRGuideTooltipAvoidance
 			if (HasArea(Visible))
 			{
 				OutRects.Add(Visible);
+				if (OutInk) OutInk->Add(Visible);
 				return;
 			}
 		}
@@ -155,46 +215,55 @@ namespace CGRGuideTooltipAvoidance
 				&& Visible.Bottom - Visible.Top >= ViewSize.Y * .8f))
 			{
 				const bool bControl = Widget->IsA<UButton>() || Widget->IsA<UCommonButtonBase>();
-				(OutControls && bControl ? *OutControls : OutRects).Add(Visible);
+				if (OutControls && bControl)
+				{
+					OutControls->Add(Visible);
+				}
+				else
+				{
+					OutRects.Add(Visible);
+					if (OutInk) OutInk->Add(GetInkRect(Widget, OverlayGeometry, Visible));
+				}
 				return;
 			}
 		}
 
 		if (UCommonActivatableWidgetContainerBase* Container = Cast<UCommonActivatableWidgetContainerBase>(Widget))
 		{
-			CollectVisible(Container->GetActiveWidget(), OverlayGeometry, Clip, HardClip, Visited, OutRects, OutProtected, OutControls);
+			CollectVisible(Container->GetActiveWidget(), OverlayGeometry, Clip, HardClip, Visited, OutRects, OutProtected, OutControls, OutInk);
 			return;
 		}
 		if (UWidgetSwitcher* Switcher = Cast<UWidgetSwitcher>(Widget))
 		{
-			CollectVisible(Switcher->GetActiveWidget(), OverlayGeometry, Clip, HardClip, Visited, OutRects, OutProtected, OutControls);
+			CollectVisible(Switcher->GetActiveWidget(), OverlayGeometry, Clip, HardClip, Visited, OutRects, OutProtected, OutControls, OutInk);
 			return;
 		}
 		if (UUserWidget* UserWidget = Cast<UUserWidget>(Widget))
 		{
-			CollectVisible(UserWidget->GetRootWidget(), OverlayGeometry, Clip, HardClip, Visited, OutRects, OutProtected, OutControls);
+			CollectVisible(UserWidget->GetRootWidget(), OverlayGeometry, Clip, HardClip, Visited, OutRects, OutProtected, OutControls, OutInk);
 			return;
 		}
 		if (UPanelWidget* Panel = Cast<UPanelWidget>(Widget))
 		{
 			for (int32 Index = 0; Index < Panel->GetChildrenCount(); ++Index)
 			{
-				CollectVisible(Panel->GetChildAt(Index), OverlayGeometry, Clip, HardClip, Visited, OutRects, OutProtected, OutControls);
+				CollectVisible(Panel->GetChildAt(Index), OverlayGeometry, Clip, HardClip, Visited, OutRects, OutProtected, OutControls, OutInk);
 			}
 		}
 	}
 }
 
 void CollectGuideTooltipAvoidRects(UWidget* Root, const FGeometry& OverlayGeometry, TArray<FSlateRect>& OutRects,
-	TArray<FSlateRect>* OutProtected, TArray<FSlateRect>* OutControls)
+	TArray<FSlateRect>* OutProtected, TArray<FSlateRect>* OutControls, TArray<FSlateRect>* OutInk)
 {
 	OutRects.Reset();
+	if (OutInk) OutInk->Reset();
 	const FVector2D Size = OverlayGeometry.GetLocalSize();
 	if (!Root || Size.X <= 1.f || Size.Y <= 1.f)
 	{
 		return;
 	}
 	TSet<const UWidget*> Visited;
-	const FSlateRect Viewport(0.f, 0.f, Size.X, Size.Y);
-	CGRGuideTooltipAvoidance::CollectVisible(Root, OverlayGeometry, Viewport, Viewport, Visited, OutRects, OutProtected, OutControls);
+	const FSlateRect Viewport(0.f, 0.f, static_cast<float>(Size.X), static_cast<float>(Size.Y));
+	CGRGuideTooltipAvoidance::CollectVisible(Root, OverlayGeometry, Viewport, Viewport, Visited, OutRects, OutProtected, OutControls, OutInk);
 }

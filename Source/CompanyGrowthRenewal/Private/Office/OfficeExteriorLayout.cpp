@@ -230,31 +230,6 @@ bool FOfficeExteriorLayoutBuilder::IsCanonicalMaxTileCount(const FIntPoint MaxTi
 	return MaxTileCount == GetCanonicalMaxTileCount();
 }
 
-void FSkylineClimbBandLayout::Build(
-	const FBox2D& FootprintBounds,
-	const float TopZ,
-	const float GroundZ,
-	const int32 ClimbedFloorCount,
-	TArray<FTransform>& OutTransforms)
-{
-	OutTransforms.Reset();
-	if (ClimbedFloorCount <= 0 || !FMath::IsFinite(TopZ) || !FMath::IsFinite(GroundZ)) { return; }
-
-	const int32 Count = FMath::Min(ClimbedFloorCount, MaxBands);
-	// 탑과 같은 폭이면 외곽면이 동일 평면이라 z-fighting 하거나 아예 묻힌다
-	const FVector2D Size = FootprintBounds.GetSize() + FVector2D(2.0f * OvershootCm, 2.0f * OvershootCm);
-	OutTransforms.Reserve(Count);
-
-	for (int32 Index = 0; Index < Count; ++Index)
-	{
-		const float BandZ = TopZ - Index * FacadeFloorHeightCm;
-		if (BandZ < GroundZ) { break; }
-		OutTransforms.Add(MakeCubeTransform(
-			MakeBoundsCenter(FootprintBounds, BandZ),
-			FVector(Size.X, Size.Y, BandThicknessCm)));
-	}
-}
-
 bool FOfficeExteriorLayoutBuilder::Build(
 	const FOfficeExteriorLayoutInput& Input,
 	FOfficeExteriorLayoutResult& OutResult)

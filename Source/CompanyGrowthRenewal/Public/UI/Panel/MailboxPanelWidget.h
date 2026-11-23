@@ -12,6 +12,7 @@ class UListView;
 class UMailboxSubsystem;
 class UMailRowItem;
 class UWidget;
+class UGestureHintWidget;
 
 /**
  * 우편함 창 — 미수령 개수 + 우편 행 리스트(행 탭 = 본문 아코디언) + 푸터 [모두 받기].
@@ -22,9 +23,13 @@ class COMPANYGROWTHRENEWAL_API UMailboxPanelWidget : public ULiveOpsModalWidget
 {
 	GENERATED_BODY()
 
+public:
+	void GuideLaunchGift();
+
 protected:
 	virtual void NativeConstruct() override;
 	virtual void NativeDestruct() override;
+	virtual void NativeTick(const FGeometry& MyGeometry, float InDeltaTime) override;
 	virtual void NativeOnActivated() override;
 	virtual void NativeOnDeactivated() override;
 	virtual void RefreshAll() override;
@@ -51,6 +56,11 @@ protected:
 	TObjectPtr<UWidget> EmptyState = nullptr;
 
 private:
+	void ClearLaunchGiftGuide();
+	bool bGuideLaunchGift = false;
+	UPROPERTY(Transient)
+	TObjectPtr<UGestureHintWidget> LaunchGiftHint = nullptr;
+
 	void HandleMailboxChanged();
 	void HandleClaimAll();
 	void HandleRowClaim(UMailRowItem* RowItem);

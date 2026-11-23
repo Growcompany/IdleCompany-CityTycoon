@@ -2,14 +2,17 @@
 
 
 #include "Manager/TableManagerSubsystem.h"
+#include "Manager/SaveLoadManager.h"
 #include "Entity/Officeworker/FunnyPartPicker.h"  // GetFunnyPartPool 의 성별 필터
 #include "Engine/Engine.h"
 #include "Table/WidgetDataTable.h"
 #include "Table/ConstructionCost.h"
 #include "Data/AttendanceRules.h"  // 출석 행 검증의 CycleLength
+#include "Data/ItemUnlockRules.h"
 #include "Global/KoreanJosa.h"  // 리뷰 코멘트 토큰 뒤 조사 교정
 #include "Blueprint/UserWidget.h"
 #include "Engine/AssetManager.h"
+#include "Misc/PackageName.h"
 
 #include "Table/BuildingData.h"
 #include "Table/InteractableInfo.h"
@@ -17,6 +20,24 @@
 #include "Engine/Texture2D.h"
 #include "Enum/ProjectStepType.h"
 #include "Core/CGGameInstance.h"
+
+namespace
+{
+    // GetRowMap 의 원시 행 포인터를 RowType 으로 해석해도 되는지 확인한다.
+    // FindRow 와 같은 기준(IsChildOf)이라 파생 행 구조체는 통과하고, 다른 구조체면 Error 를 남기고 거절한다.
+    template <typename RowType>
+    bool TableManagerRowStructMatches(const UDataTable* DataTable, const TCHAR* TableLabel)
+    {
+        const UScriptStruct* Actual = DataTable ? DataTable->GetRowStruct() : nullptr;
+        if (Actual && Actual->IsChildOf(RowType::StaticStruct()))
+        {
+            return true;
+        }
+        UE_LOG(LogTemp, Error, TEXT("[TableManager] %s 행 구조체 불일치 (기대=%s, 실제=%s) ― 테이블을 비운 채로 둔다"),
+            TableLabel, *RowType::StaticStruct()->GetName(), Actual ? *Actual->GetName() : TEXT("None"));
+        return false;
+    }
+}
 
 UTableManagerSubsystem::UTableManagerSubsystem()
 {
@@ -134,14 +155,6 @@ UTableManagerSubsystem::UTableManagerSubsystem()
     if (BT.Succeeded())
     {
         BuildableDataTable = BT.Object;
-    }
-
-    static ConstructorHelpers::FObjectFinder<UDataTable> ET(
-        TEXT("DataTable'/Game/CompanyGrowth/Table/Employee/DT_EmployeeCards.DT_EmployeeCards'")
-    );
-    if (ET.Succeeded())
-    {
-        EmployeeCardDataTable = ET.Object;
     }
 
     static ConstructorHelpers::FObjectFinder<UDataTable> GIDT(
@@ -290,15 +303,6 @@ UTableManagerSubsystem::UTableManagerSubsystem()
         WorkstationCardDataTable = WCT.Object;
     }
 
-    // Workstation Item Skin DataTable
-    static ConstructorHelpers::FObjectFinder<UDataTable> WIST(
-        TEXT("DataTable'/Game/CompanyGrowth/Table/Office/DT_WorkstationItemSkin.DT_WorkstationItemSkin'")
-    );
-    if (WIST.Succeeded())
-    {
-        WorkstationItemSkinDataTable = WIST.Object;
-    }
-
     static ConstructorHelpers::FObjectFinder<UDataTable> WSLT(
         TEXT("DataTable'/Game/CompanyGrowth/Table/Office/DT_WorkstationSetupLevel.DT_WorkstationSetupLevel'")
     );
@@ -318,15 +322,6 @@ UTableManagerSubsystem::UTableManagerSubsystem()
     if (UIIT.Succeeded())
     {
         UIIconDataTable = UIIT.Object;
-    }
-
-    // MoneyVFX DataTable
-    static ConstructorHelpers::FObjectFinder<UDataTable> MVFXT(
-        TEXT("DataTable'/Game/CompanyGrowth/Table/VFX/DT_MoneyVFX.DT_MoneyVFX'")
-    );
-    if (MVFXT.Succeeded())
-    {
-        MoneyVFXDataTable = MVFXT.Object;
     }
 
     // GameProject DataTable (산업별 6종)
@@ -389,11 +384,6 @@ UTableManagerSubsystem::UTableManagerSubsystem()
     );
     if (RVCM.Succeeded()) { ReviewCommentDataTable = RVCM.Object; }
 
-    static ConstructorHelpers::FObjectFinder<UDataTable> BGMB(
-        TEXT("DataTable'/Game/CompanyGrowth/Table/Company/DT_BoostGamble.DT_BoostGamble'")
-    );
-    if (BGMB.Succeeded()) { BoostGambleDataTable = BGMB.Object; }
-
     // Trade Order Balance DataTable
     static ConstructorHelpers::FObjectFinder<UDataTable> TOB(
         TEXT("DataTable'/Game/CompanyGrowth/Table/Balance/DT_TradeOrderBalance.DT_TradeOrderBalance'")
@@ -410,6 +400,10 @@ UTableManagerSubsystem::UTableManagerSubsystem()
         TEXT("DataTable'/Game/CompanyGrowth/Table/WorldMap/DT_InstantFinishBalance.DT_InstantFinishBalance'")
     );
     if (IFT.Succeeded()) { InstantFinishBalanceDataTable = IFT.Object; }
+
+    static ConstructorHelpers::FObjectFinder<UDataTable> AccelerationTicketTable(
+        TEXT("DataTable'/Game/CompanyGrowth/Table/Production/DT_AccelerationTicket.DT_AccelerationTicket'"));
+    if (AccelerationTicketTable.Succeeded()) { AccelerationTicketDataTable = AccelerationTicketTable.Object; }
 
     // VFX DataTable
     static ConstructorHelpers::FObjectFinder<UDataTable> VFXT(
@@ -507,9 +501,13 @@ UTableManagerSubsystem::UTableManagerSubsystem()
         TEXT("DataTable'/Game/CompanyGrowth/Table/SideContent/DT_SkylineFloor.DT_SkylineFloor'"));
     if (SKF.Succeeded()) { SkylineFloorDataTable = SKF.Object; }
 
-    static ConstructorHelpers::FObjectFinder<UDataTable> FUP(
-        TEXT("DataTable'/Game/CompanyGrowth/Table/SideContent/DT_FusionProject.DT_FusionProject'"));
-    if (FUP.Succeeded()) { FusionProjectDataTable = FUP.Object; }
+    static ConstructorHelpers::FObjectFinder<UDataTable> SKT(
+        TEXT("DataTable'/Game/CompanyGrowth/Table/SideContent/DT_SkylineTower.DT_SkylineTower'"));
+    if (SKT.Succeeded()) { SkylineTowerDataTable = SKT.Object; }
+
+    static ConstructorHelpers::FObjectFinder<UDataTable> SKN(
+        TEXT("DataTable'/Game/CompanyGrowth/Table/SideContent/DT_SkylineTenant.DT_SkylineTenant'"));
+    if (SKN.Succeeded()) { SkylineTenantDataTable = SKN.Object; }
 
     static ConstructorHelpers::FObjectFinder<UDataTable> LOET(
         TEXT("DataTable'/Game/CompanyGrowth/Table/LiveOps/DT_LiveOpsEvent.DT_LiveOpsEvent'"));
@@ -571,6 +569,28 @@ UTableManagerSubsystem::UTableManagerSubsystem()
     if (CPLT.Succeeded())
     {
         CityPlotDataTable = CPLT.Object;
+    }
+
+    if (FPackageName::DoesPackageExist(TEXT("/Game/CompanyGrowth/Table/City/DT_CityMapPlot")))
+    {
+        static ConstructorHelpers::FObjectFinder<UDataTable> CMPT(
+            TEXT("DataTable'/Game/CompanyGrowth/Table/City/DT_CityMapPlot.DT_CityMapPlot'"));
+        if (CMPT.Succeeded()) CityMapPlotDataTable = CMPT.Object;
+    }
+    else
+    {
+        UE_LOG(LogTemp, Warning, TEXT("[TableManagerSubsystem] DT_CityMapPlot package is missing"));
+    }
+
+    if (FPackageName::DoesPackageExist(TEXT("/Game/CompanyGrowth/Data/City/DA_CityMapConfig")))
+    {
+        static ConstructorHelpers::FObjectFinder<UCityMapConfig> CMCF(
+            TEXT("/Game/CompanyGrowth/Data/City/DA_CityMapConfig.DA_CityMapConfig"));
+        if (CMCF.Succeeded()) CityMapConfig = CMCF.Object;
+    }
+    else
+    {
+        UE_LOG(LogTemp, Warning, TEXT("[TableManagerSubsystem] DA_CityMapConfig package is missing"));
     }
 
     // City Dressing DataTable (도시 거리·빈 부지 패치 슬롯)
@@ -652,15 +672,6 @@ UTableManagerSubsystem::UTableManagerSubsystem()
     if (TOTT.Succeeded())
     {
         TradeOrderTierDisplayDataTable = TOTT.Object;
-    }
-
-    // Project Mode Display DataTable
-    static ConstructorHelpers::FObjectFinder<UDataTable> PMDT(
-        TEXT("DataTable'/Game/CompanyGrowth/Table/Company/DT_ProjectModeDisplay.DT_ProjectModeDisplay'")
-    );
-    if (PMDT.Succeeded())
-    {
-        ProjectModeDisplayDataTable = PMDT.Object;
     }
 
     // Step Display Name DataTable (산업 × variant × step → 표시명)
@@ -758,6 +769,12 @@ UTableManagerSubsystem::UTableManagerSubsystem()
     static ConstructorHelpers::FObjectFinder<UDataTable> GachaIconBoundsFinder(
         TEXT("DataTable'/Game/CompanyGrowth/Table/Gacha/DT_GachaIconBounds.DT_GachaIconBounds'"));
     if (GachaIconBoundsFinder.Succeeded()) { GachaIconBoundsDataTable = GachaIconBoundsFinder.Object; }
+    static ConstructorHelpers::FObjectFinder<UDataTable> GachaRarityOddsFinder(
+        TEXT("DataTable'/Game/CompanyGrowth/Table/Gacha/DT_GachaRarityOdds.DT_GachaRarityOdds'"));
+    if (GachaRarityOddsFinder.Succeeded()) { GachaRarityOddsDataTable = GachaRarityOddsFinder.Object; }
+    static ConstructorHelpers::FObjectFinder<UDataTable> GachaPityRuleFinder(
+        TEXT("DataTable'/Game/CompanyGrowth/Table/Gacha/DT_GachaPityRule.DT_GachaPityRule'"));
+    if (GachaPityRuleFinder.Succeeded()) { GachaPityRuleDataTable = GachaPityRuleFinder.Object; }
 
 }
 
@@ -767,7 +784,6 @@ void UTableManagerSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 
     InitializeWidgetTable();
     InitializeBuildableTable();
-    InitializeEmployeeCardTable();
     InitializeInteractableTable();
     InitializeBuildingTable();
     InitializeWorkerCosmeticTable();
@@ -779,21 +795,19 @@ void UTableManagerSubsystem::Initialize(FSubsystemCollectionBase& Collection)
     InitializeDecorationCatalog();
     InitializeDecorationDataTable();
     InitializeWorkstationCardTable();
-    InitializeWorkstationItemSkinTable();
     InitializeWorkstationSetupLevelTable();
     InitializeWorkstationUpgradeTable();
     InitializeUIIconTable();
-    InitializeMoneyVFXTable();
     InitializeGameProjectTable();
     InitializeProjectGenreTable();
     InitializeTierRankTitleTable();
     InitializeIndustryProfileTable();
     InitializeCriticDisplayTable();
     InitializeReviewCommentTable();
-    InitializeBoostGambleTable();
     InitializeTradeOrderBalanceTable();
     InitializeMarketBalanceTable();
     InitializeInstantFinishBalanceTable();
+    InitializeAccelerationTicketTable();
     InitializeVFXTable();
     InitializeTierUnlockTable();
     InitializeCountryInfoTable();
@@ -814,7 +828,6 @@ void UTableManagerSubsystem::Initialize(FSubsystemCollectionBase& Collection)
     InitializeQualityGradeDisplayTable();
     InitializeEmployeePotentialDisplayTables();
     InitializeTradeOrderTierDisplayTable();
-    InitializeProjectModeDisplayTable();
     InitializeStepDisplayNameTable();
     InitializeDisciplineDisplayTable();
     InitializeUIVFXTexTable();
@@ -840,14 +853,15 @@ void UTableManagerSubsystem::Initialize(FSubsystemCollectionBase& Collection)
     InitializeMenuUnlockTable();
     InitializeProfileImageTable();
     InitializeCityPlotTable();
+    InitializeCityMapTables();
     InitializeCityDressingTable();
     InitializeCityCompanyTable();
     InitializeGachaBoxVisualTable();
     InitializeGachaIconBoundsTable();
+    InitializeGachaOddsTables();
 
     UE_LOG(LogTemp, Log, TEXT("[TableManagerSubsystem] Widget Table Initialized (%d entries)"), WidgetTable.Num());
     UE_LOG(LogTemp, Log, TEXT("[TableManagerSubsystem] BuildTable Table Initialized (%d entries)"), BuildTable.Num());
-    UE_LOG(LogTemp, Log, TEXT("[TableManagerSubsystem] EmployeeCardTable Table Initialized (%d entries)"), EmployeeCardTable.Num());
     UE_LOG(LogTemp, Log, TEXT("[TableManagerSubsystem] InteractableTable Table Initialized (%d entries)"), InteractableTable.Num());
     UE_LOG(LogTemp, Log, TEXT("[TableManagerSubsystem] BuildingTable Table Initialized (%d entries)"), BuildingTable.Num());
     UE_LOG(LogTemp, Log, TEXT("[TableManagerSubsystem] ResourceTable Initialized (%d entries)"), ResourceTable.Num());
@@ -856,7 +870,6 @@ void UTableManagerSubsystem::Initialize(FSubsystemCollectionBase& Collection)
     UE_LOG(LogTemp, Log, TEXT("[TableManagerSubsystem] DecorationCardTable Initialized (%d entries)"), DecorationCardTable.Num());
     UE_LOG(LogTemp, Log, TEXT("[TableManagerSubsystem] DecorationDataTable Initialized (%d entries)"), DecorationDataTable.Num());
     UE_LOG(LogTemp, Log, TEXT("[TableManagerSubsystem] WorkstationCardTable Initialized (%d entries)"), WorkstationCardTable.Num());
-    UE_LOG(LogTemp, Log, TEXT("[TableManagerSubsystem] WorkstationItemSkinTable Initialized (%d entries)"), WorkstationItemSkinTable.Num());
     UE_LOG(LogTemp, Log, TEXT("[TableManagerSubsystem] HQLevelTable Initialized (%d entries)"), HQLevelTable.Num());
 }
 
@@ -894,6 +907,10 @@ void UTableManagerSubsystem::InitializeBuildableTable()
         UE_LOG(LogTemp, Error, TEXT("InitializeBuildableTable: BuildableDataTable is not set! Please assign it in the editor."));
         return;
     }
+    if (!TableManagerRowStructMatches<FBuildableCardTable>(BuildableDataTable, TEXT("BuildableDataTable")))
+    {
+        return;
+    }
 
     // DataTable의 RowMap을 순회하면서 Row Name을 키로 사용
     const TMap<FName, uint8*>& RowMap = BuildableDataTable->GetRowMap();
@@ -912,36 +929,15 @@ void UTableManagerSubsystem::InitializeBuildableTable()
     UE_LOG(LogTemp, Log, TEXT("InitializeBuildableTable: Loaded %d buildable entries."), BuildTable.Num());
 }
 
-void UTableManagerSubsystem::InitializeEmployeeCardTable()
-{
-    if (!EmployeeCardDataTable)
-    {
-        UE_LOG(LogTemp, Error, TEXT("InitializeEmployeeCardTable: EmployeeCardDataTable is not set! Please assign it in the editor."));
-        return;
-    }
-
-    // DataTable의 RowMap을 순회하면서 Row Name을 키로 사용
-    const TMap<FName, uint8*>& RowMap = EmployeeCardDataTable->GetRowMap();
-
-    for (const auto& Pair : RowMap)
-    {
-        FName RowName = Pair.Key;
-        FEmployeeCardTable* Row = reinterpret_cast<FEmployeeCardTable*>(Pair.Value);
-
-        if (Row)
-        {
-            Row->RowName = RowName;  // RowName을 구조체에 저장
-            EmployeeCardTable.Add(RowName, *Row);  // RowName을 키로 사용
-        }
-    }
-    UE_LOG(LogTemp, Log, TEXT("InitializeEmployeeCardTable: Loaded %d employee entries."), EmployeeCardTable.Num());
-}
-
 void UTableManagerSubsystem::InitializeInteractableTable()
 {
     if (!InteractableDataTable)
     {
         UE_LOG(LogTemp, Error, TEXT("InitializeInteractableTable: InteractableDataTable is not set! Please assign it in the editor."));
+        return;
+    }
+    if (!TableManagerRowStructMatches<FInteractableInfo>(InteractableDataTable, TEXT("InteractableDataTable")))
+    {
         return;
     }
 
@@ -968,6 +964,10 @@ void UTableManagerSubsystem::InitializeBuildingTable()
     if (!BuildingDataTable)
     {
         UE_LOG(LogTemp, Error, TEXT("InitializeBuildingTable: BuildingDataTable is not set! Please assign it in the editor."));
+        return;
+    }
+    if (!TableManagerRowStructMatches<FBuildingData>(BuildingDataTable, TEXT("BuildingDataTable")))
+    {
         return;
     }
 
@@ -1018,19 +1018,6 @@ bool UTableManagerSubsystem::GetBuildableInfo(FName RowName, FBuildableCardTable
         return true;
     }
     return false;
-}
-
-TArray<FEmployeeCardTable> UTableManagerSubsystem::GetEmployeeCardInfos() const
-{
-    TArray<FEmployeeCardTable> EmployeeCardInfos;
-    EmployeeCardInfos.Reserve(EmployeeCardTable.Num());
-
-    for (const auto& Pair : EmployeeCardTable)
-    {
-        EmployeeCardInfos.Add(Pair.Value);
-    }
-
-    return EmployeeCardInfos;
 }
 
 FInteractableInfo UTableManagerSubsystem::GetInteractableInfo(FName RowName, bool& bOutSuccess) const
@@ -1468,15 +1455,13 @@ bool UTableManagerSubsystem::IsFullyInitialized() const
     bool bDataTablesValid = InteractableDataTable != nullptr &&
                             BuildingDataTable != nullptr &&
                             WidgetDataTable != nullptr &&
-                            BuildableDataTable != nullptr &&
-                            EmployeeCardDataTable != nullptr;
+                            BuildableDataTable != nullptr;
 
     // 필수 TMap들이 초기화되었는지 확인
     bool bTablesPopulated = InteractableTable.Num() > 0 &&
                             BuildingTable.Num() > 0 &&
                             WidgetTable.Num() > 0 &&
-                            BuildTable.Num() > 0 &&
-                            EmployeeCardTable.Num() > 0;
+                            BuildTable.Num() > 0;
 
     bool bIsInitialized = bDataTablesValid && bTablesPopulated;
 
@@ -1679,65 +1664,6 @@ TArray<FWorkstationCardTable> UTableManagerSubsystem::GetWorkstationCardsByType(
 
 // ========== Workstation Item Skin Table ==========
 
-void UTableManagerSubsystem::InitializeWorkstationItemSkinTable()
-{
-    if (!WorkstationItemSkinDataTable)
-    {
-        UE_LOG(LogTemp, Warning, TEXT("[TableManagerSubsystem] WorkstationItemSkinDataTable is NULL - DataTable may not exist yet"));
-        return;
-    }
-
-    WorkstationItemSkinTable.Empty();
-
-    TArray<FName> RowNames = WorkstationItemSkinDataTable->GetRowNames();
-    for (const FName& RowName : RowNames)
-    {
-        FWorkstationItemSkinData* Row = WorkstationItemSkinDataTable->FindRow<FWorkstationItemSkinData>(RowName, TEXT(""));
-        if (Row)
-        {
-            Row->SkinID = RowName;
-            WorkstationItemSkinTable.Add(RowName, *Row);
-        }
-    }
-}
-
-TArray<FWorkstationItemSkinData> UTableManagerSubsystem::GetWorkstationItemSkinInfos() const
-{
-    TArray<FWorkstationItemSkinData> Result;
-    for (const auto& Pair : WorkstationItemSkinTable)
-    {
-        Result.Add(Pair.Value);
-    }
-    return Result;
-}
-
-FWorkstationItemSkinData UTableManagerSubsystem::GetWorkstationItemSkinInfo(FName RowName, bool& bOutSuccess) const
-{
-    const FWorkstationItemSkinData* Found = WorkstationItemSkinTable.Find(RowName);
-    if (Found)
-    {
-        bOutSuccess = true;
-        return *Found;
-    }
-
-    UE_LOG(LogTemp, Warning, TEXT("[TableManagerSubsystem] WorkstationItemSkinInfo not found: %s"), *RowName.ToString());
-    bOutSuccess = false;
-    return FWorkstationItemSkinData();
-}
-
-TArray<FWorkstationItemSkinData> UTableManagerSubsystem::GetWorkstationItemSkinsBySlot(EWorkstationSlot Slot) const
-{
-    TArray<FWorkstationItemSkinData> Result;
-    for (const auto& Pair : WorkstationItemSkinTable)
-    {
-        if (Pair.Value.TargetSlot == Slot)
-        {
-            Result.Add(Pair.Value);
-        }
-    }
-    return Result;
-}
-
 void UTableManagerSubsystem::InitializeWorkstationSetupLevelTable()
 {
     WorkstationSetupLevelTable.Empty();
@@ -1850,6 +1776,10 @@ void UTableManagerSubsystem::InitializeUIIconTable()
         UE_LOG(LogTemp, Warning, TEXT("[TableManagerSubsystem] UIIconDataTable is not set!"));
         return;
     }
+    if (!TableManagerRowStructMatches<FUIIconData>(UIIconDataTable, TEXT("UIIconDataTable")))
+    {
+        return;
+    }
 
     const TMap<FName, uint8*>& RowMap = UIIconDataTable->GetRowMap();
     for (const auto& Pair : RowMap)
@@ -1899,66 +1829,13 @@ TArray<FUIIconData> UTableManagerSubsystem::GetUIIconsByCategory(EUIIconCategory
 
 // ========== Money VFX Table ==========
 
-void UTableManagerSubsystem::InitializeMoneyVFXTable()
-{
-    if (!MoneyVFXDataTable)
-    {
-        UE_LOG(LogTemp, Warning, TEXT("[TableManagerSubsystem] MoneyVFXDataTable is NULL - DataTable may not exist yet"));
-        return;
-    }
-
-    MoneyVFXTable.Empty();
-
-    TArray<FName> RowNames = MoneyVFXDataTable->GetRowNames();
-    for (const FName& RowName : RowNames)
-    {
-        FMoneyVFXTable* Row = MoneyVFXDataTable->FindRow<FMoneyVFXTable>(RowName, TEXT("InitializeMoneyVFXTable"));
-        if (Row)
-        {
-            MoneyVFXTable.Add(*Row);
-        }
-    }
-
-    // MinAmount 기준으로 오름차순 정렬
-    MoneyVFXTable.Sort([](const FMoneyVFXTable& A, const FMoneyVFXTable& B)
-    {
-        return A.MinAmount < B.MinAmount;
-    });
-
-    UE_LOG(LogTemp, Log, TEXT("[TableManagerSubsystem] MoneyVFXTable Initialized (%d entries)"), MoneyVFXTable.Num());
-}
-
-FMoneyVFXTable UTableManagerSubsystem::GetMoneyVFXByAmount(int32 Amount, bool& bOutSuccess) const
-{
-    bOutSuccess = false;
-
-    // 정렬된 배열을 역순으로 순회 (가장 높은 MinAmount부터)
-    for (int32 i = MoneyVFXTable.Num() - 1; i >= 0; --i)
-    {
-        const FMoneyVFXTable& VFXData = MoneyVFXTable[i];
-
-        // Amount >= MinAmount 체크
-        if (Amount >= VFXData.MinAmount)
-        {
-            // MaxAmount == 0 이면 무제한, 그렇지 않으면 Amount < MaxAmount 체크
-            if (VFXData.MaxAmount == 0 || Amount < VFXData.MaxAmount)
-            {
-                bOutSuccess = true;
-                return VFXData;
-            }
-        }
-    }
-
-    UE_LOG(LogTemp, Warning, TEXT("[TableManagerSubsystem] No MoneyVFX found for amount: %d"), Amount);
-    return FMoneyVFXTable();
-}
-
 // ========== Game Project Table ==========
 
 void UTableManagerSubsystem::InitializeGameProjectTable()
 {
     GameProjectTable.Empty();
     AllProjectTable.Empty();
+    ProjectsByCompanyType.Empty();
 
     // 테이블 포인터 자체를 산업의 진실 소스로 사용. Row->CompanyType은 보조 필드로만 취급.
     // CSV re-import 누락 등으로 Row->CompanyType이 stale해도 테이블 기준으로 올바른 복합키 구성.
@@ -2006,6 +1883,18 @@ void UTableManagerSubsystem::InitializeGameProjectTable()
                 GameProjectTable.Add(Entry.ProjectIndex, Entry);
             }
         }
+    }
+
+    // 산업별 목록은 복합키로 덮어쓴 최종 행 기준으로 한 번만 만든다
+    for (const TPair<FIntPoint, FProjectData>& Pair : AllProjectTable)
+    {
+        ProjectsByCompanyType.FindOrAdd(Pair.Value.CompanyType).Add(Pair.Value);
+    }
+    for (TPair<ECompanyType, TArray<FProjectData>>& Pair : ProjectsByCompanyType)
+    {
+        Pair.Value.Sort([](const FProjectData& A, const FProjectData& B) {
+            return A.ProjectIndex < B.ProjectIndex;
+        });
     }
 
     if (MismatchCount > 0)
@@ -2071,22 +1960,14 @@ FProjectData UTableManagerSubsystem::ResolveProjectData(int32 ProjectIndex, bool
 
 TArray<FProjectData> UTableManagerSubsystem::GetProjectsByCompanyType(ECompanyType CompanyType) const
 {
-    TArray<FProjectData> Result;
+    return GetProjectsByCompanyTypeRef(CompanyType);
+}
 
-    // 6개 산업 전부 담긴 AllProjectTable 에서 산업 필터링
-    for (const auto& Pair : AllProjectTable)
-    {
-        if (Pair.Value.CompanyType == CompanyType)
-        {
-            Result.Add(Pair.Value);
-        }
-    }
-
-    Result.Sort([](const FProjectData& A, const FProjectData& B) {
-        return A.ProjectIndex < B.ProjectIndex;
-    });
-
-    return Result;
+const TArray<FProjectData>& UTableManagerSubsystem::GetProjectsByCompanyTypeRef(ECompanyType CompanyType) const
+{
+    static const TArray<FProjectData> NoProjects;
+    const TArray<FProjectData>* Found = ProjectsByCompanyType.Find(CompanyType);
+    return Found ? *Found : NoProjects;
 }
 
 // ========== Trade Order Balance Table ==========
@@ -2140,6 +2021,27 @@ void UTableManagerSubsystem::InitializeMarketBalanceTable()
 }
 
 // ========== Instant Finish Balance Table ==========
+void UTableManagerSubsystem::InitializeAccelerationTicketTable()
+{
+    AccelerationTicketCache.Reset();
+    const FAccelerationTicketTable* Row = AccelerationTicketDataTable
+        ? AccelerationTicketDataTable->FindRow<FAccelerationTicketTable>(TEXT("Minute"), TEXT("AccelerationTicket")) : nullptr;
+    if (!Row || !FMath::IsFinite(Row->SecondsPerTicket) || Row->SecondsPerTicket <= 0.0 ||
+        Row->DisplayName.IsEmpty() || Row->Icon.IsNull())
+    {
+        UE_LOG(LogTemp, Error, TEXT("[TableManagerSubsystem] DT_AccelerationTicket.Minute missing or invalid"));
+        return;
+    }
+    AccelerationTicketCache = *Row;
+}
+
+bool UTableManagerSubsystem::GetAccelerationTicket(FAccelerationTicketTable& OutData) const
+{
+    if (!AccelerationTicketCache.IsSet()) return false;
+    OutData = AccelerationTicketCache.GetValue();
+    return true;
+}
+
 bool UTableManagerSubsystem::GetInstantFinishBalance(FName FacilityType, FInstantFinishBalanceTable& OutData) const
 {
     const FInstantFinishBalanceTable* Row = InstantFinishBalanceCache.Find(FacilityType);
@@ -2451,8 +2353,10 @@ void UTableManagerSubsystem::InitializeSideContentTables()
     TrainingCourseBands.Empty();
     TrainingTopicsByCompany.Empty();
     SkylineFloorBands.Empty();
-    FusionProjectMap.Empty();
-    FusionProjectOrder.Empty();
+    SkylineTowers.Empty();
+    SkylineTowerOrder.Empty();
+    SkylineTenants.Empty();
+    SkylineTenantOrder.Empty();
 
     if (CompanyFeatureUnlockDataTable)
     {
@@ -2467,28 +2371,6 @@ void UTableManagerSubsystem::InitializeSideContentTables()
     else
     {
         UE_LOG(LogTemp, Warning, TEXT("[TableManager] DT_CompanyFeatureUnlock is missing; company features stay locked."));
-    }
-
-    if (FusionProjectDataTable)
-    {
-        for (const FName RowName : FusionProjectDataTable->GetRowNames())
-        {
-            if (const FFusionProjectTable* Row = FusionProjectDataTable->FindRow<FFusionProjectTable>(RowName, TEXT("InitializeSideContentTables"), false))
-            {
-                FusionProjectMap.Add(RowName, *Row);
-                FusionProjectOrder.Add(RowName);
-            }
-        }
-        FusionProjectOrder.Sort([this](const FName& A, const FName& B)
-        {
-            const int32 OrderA = FusionProjectMap.FindChecked(A).DisplayOrder;
-            const int32 OrderB = FusionProjectMap.FindChecked(B).DisplayOrder;
-            return OrderA != OrderB ? OrderA < OrderB : A.LexicalLess(B);
-        });
-    }
-    else
-    {
-        UE_LOG(LogTemp, Warning, TEXT("[TableManager] DT_FusionProject is missing; collaboration development is unavailable."));
     }
 
     // 에셋이 아직 없으면 조용히 빈 표로 둔다 — 사이드 컨텐츠 진입은 HQ 게이트가 먼저 막는다
@@ -2576,17 +2458,42 @@ void UTableManagerSubsystem::InitializeSideContentTables()
         }
         SkylineFloorBands.Sort([](const FSkylineFloorRow& A, const FSkylineFloorRow& B) { return A.MinFloor < B.MinFloor; });
     }
-}
 
-bool UTableManagerSubsystem::GetFusionProject(const FName& FusionKey, FFusionProjectTable& OutData) const
-{
-    if (const FFusionProjectTable* Found = FusionProjectMap.Find(FusionKey))
+    if (SkylineTowerDataTable)
     {
-        OutData = *Found;
-        return true;
+        for (const FName RowName : SkylineTowerDataTable->GetRowNames())
+        {
+            if (const FSkylineTowerRow* Row = SkylineTowerDataTable->FindRow<FSkylineTowerRow>(RowName, TEXT("InitializeSideContentTables"), false))
+            {
+                SkylineTowers.Add(RowName, *Row);
+                SkylineTowerOrder.Add(RowName);
+            }
+        }
+        SkylineTowerOrder.StableSort([this](const FName& A, const FName& B)
+        {
+            return SkylineTowers[A].SortOrder < SkylineTowers[B].SortOrder;
+        });
     }
-    OutData = FFusionProjectTable();
-    return false;
+    else
+    {
+        UE_LOG(LogTemp, Warning, TEXT("[TableManager] DT_SkylineTower is missing."));
+    }
+
+    if (SkylineTenantDataTable)
+    {
+        for (const FName RowName : SkylineTenantDataTable->GetRowNames())
+        {
+            if (const FSkylineTenantRow* Row = SkylineTenantDataTable->FindRow<FSkylineTenantRow>(RowName, TEXT("InitializeSideContentTables"), false))
+            {
+                SkylineTenants.Add(RowName, *Row);
+                SkylineTenantOrder.Add(RowName);
+            }
+        }
+    }
+    else
+    {
+        UE_LOG(LogTemp, Warning, TEXT("[TableManager] DT_SkylineTenant is missing."));
+    }
 }
 
 bool UTableManagerSubsystem::GetBusinessTripCard(const FName& CardKey, FBusinessTripCardTable& OutData) const
@@ -2629,6 +2536,19 @@ int32 UTableManagerSubsystem::GetSkylineMaxFloor() const
     int32 Max = 0;
     for (const FSkylineFloorRow& Band : SkylineFloorBands) Max = FMath::Max(Max, Band.MaxFloor);
     return Max;
+}
+
+TArray<FName> UTableManagerSubsystem::GetSkylineTenantKeys(ECompanyType Industry) const
+{
+    if (Industry == ECompanyType::None) return SkylineTenantOrder;
+
+    TArray<FName> Keys;
+    for (const FName& Key : SkylineTenantOrder)
+    {
+        const ECompanyType RowIndustry = SkylineTenants[Key].Industry;
+        if (RowIndustry == ECompanyType::None || RowIndustry == Industry) Keys.Add(Key);
+    }
+    return Keys;
 }
 
 const TArray<FSideDungeonLootRow>& UTableManagerSubsystem::GetSideDungeonLootRows(const FName& TableKey) const
@@ -2783,6 +2703,10 @@ void UTableManagerSubsystem::InitializePanelIntroTable()
         UE_LOG(LogTemp, Warning, TEXT("[TableManager] DT_PanelIntro 미로드 — 패널 최초 진입 안내 없음"));
         return;
     }
+    if (!TableManagerRowStructMatches<FPanelIntroTable>(PanelIntroDataTable, TEXT("DT_PanelIntro")))
+    {
+        return;
+    }
     for (const auto& Pair : PanelIntroDataTable->GetRowMap())
     {
         const FPanelIntroTable* Row = reinterpret_cast<const FPanelIntroTable*>(Pair.Value);
@@ -2810,6 +2734,10 @@ void UTableManagerSubsystem::InitializeHelpTable()
         UE_LOG(LogTemp, Warning, TEXT("[TableManager] DT_Help 미로드 ― 도움말 팝오버 없음"));
         return;
     }
+    if (!TableManagerRowStructMatches<FHelpTable>(HelpDataTable, TEXT("DT_Help")))
+    {
+        return;
+    }
     for (const auto& Pair : HelpDataTable->GetRowMap())
     {
         const FHelpTable* Row = reinterpret_cast<const FHelpTable*>(Pair.Value);
@@ -2829,6 +2757,10 @@ void UTableManagerSubsystem::InitializeCloudErrorTextTable()
     {
         // 미로드면 모든 코드가 공통 폴백 문구로 떨어진다 ― 조용히 빈 안내가 뜨는 것보다 낫다
         UE_LOG(LogTemp, Warning, TEXT("[TableManager] DT_CloudErrorText 미로드 ― 서버 오류 안내가 공통 문구로만 표시됨"));
+        return;
+    }
+    if (!TableManagerRowStructMatches<FCloudErrorTextTable>(CloudErrorTextDataTable, TEXT("DT_CloudErrorText")))
+    {
         return;
     }
     for (const auto& Pair : CloudErrorTextDataTable->GetRowMap())
@@ -2856,6 +2788,10 @@ void UTableManagerSubsystem::InitializeLoadingTipTable()
     {
         // 미로드면 전환 하단 밴드가 FLoadingTipRules::LastResort 한 줄로만 뜬다
         UE_LOG(LogTemp, Warning, TEXT("[TableManager] DT_LoadingTip 미로드 ― 전환 팁이 공통 문구로만 표시됨"));
+        return;
+    }
+    if (!TableManagerRowStructMatches<FLoadingTipTable>(LoadingTipDataTable, TEXT("DT_LoadingTip")))
+    {
         return;
     }
     for (const auto& Pair : LoadingTipDataTable->GetRowMap())
@@ -3119,6 +3055,60 @@ void UTableManagerSubsystem::GetAllCityPlotRows(TArray<FName>& OutIds) const
     CityPlotMap.GetKeys(OutIds);
 }
 
+// ========== City Map Table ==========
+
+void UTableManagerSubsystem::InitializeCityMapTables()
+{
+    CityMapPlotMap.Empty();
+
+    if (!CityMapConfig)
+    {
+        UE_LOG(LogTemp, Warning, TEXT("[TableManagerSubsystem] DA_CityMapConfig is nullptr! DataAsset may not exist yet."));
+    }
+
+    if (!CityMapPlotDataTable)
+    {
+        UE_LOG(LogTemp, Warning, TEXT("[TableManagerSubsystem] CityMapPlotDataTable is nullptr! DataTable may not exist yet."));
+        return;
+    }
+
+    for (const FName& RowName : CityMapPlotDataTable->GetRowNames())
+    {
+        if (const FCityMapPlotRow* Row = CityMapPlotDataTable->FindRow<FCityMapPlotRow>(RowName, TEXT("InitializeCityMapTables")))
+        {
+            CityMapPlotMap.Add(RowName, *Row);
+        }
+        else
+        {
+            UE_LOG(LogTemp, Warning, TEXT("[TableManager] CityMapPlot Row '%s' -> FindRow FAILED (wrong RowStruct?)"),
+                *RowName.ToString());
+        }
+    }
+
+    UE_LOG(LogTemp, Log, TEXT("[TableManagerSubsystem] CityMapPlot Table Initialized (%d entries)"), CityMapPlotMap.Num());
+}
+
+const FCityMapPlotRow* UTableManagerSubsystem::GetCityMapPlot(FName PlotId) const
+{
+    return CityMapPlotMap.Find(PlotId);
+}
+
+void UTableManagerSubsystem::GetAllCityMapPlotIds(TArray<FName>& Out) const
+{
+    CityMapPlotMap.GetKeys(Out);
+    Out.Sort([this](const FName& A, const FName& B)
+    {
+        const int32 OrderA = CityMapPlotMap.FindChecked(A).SortOrder;
+        const int32 OrderB = CityMapPlotMap.FindChecked(B).SortOrder;
+        return OrderA != OrderB ? OrderA < OrderB : A.LexicalLess(B);
+    });
+}
+
+const UCityMapConfig* UTableManagerSubsystem::GetCityMapConfig() const
+{
+    return CityMapConfig;
+}
+
 // ========== City Dressing Table ==========
 
 void UTableManagerSubsystem::InitializeCityDressingTable()
@@ -3201,6 +3191,27 @@ bool UTableManagerSubsystem::GetCityCompanyData(int32 BuildingKey, FCityCompanyD
     return false;
 }
 
+bool UTableManagerSubsystem::GetCityCompanyIndustryLook(const FCityCompanyData& Company, FCityCompanyIndustryLook& OutLook) const
+{
+    if (!Company.IndustryLabelKR.IsEmpty())
+    {
+        OutLook.Name = FText::FromString(Company.IndustryLabelKR);
+        OutLook.Accent = Company.BrandColor;
+        OutLook.Glyph = Company.IndustryGlyph;
+        return true;
+    }
+    bool bFound = false;
+    const FCompanyInfoTable Info = GetCompanyInfo(Company.Industry, bFound);
+    if (!bFound)
+    {
+        return false;
+    }
+    OutLook.Name = Info.DisplayName;
+    OutLook.Accent = Info.AccentColor;
+    OutLook.Glyph = Info.GlyphIcon;
+    return true;
+}
+
 // ========== Menu Unlock Table ==========
 
 void UTableManagerSubsystem::InitializeMenuUnlockTable()
@@ -3236,6 +3247,59 @@ FMenuUnlockData UTableManagerSubsystem::GetMenuUnlockData(FName ButtonName, bool
 
     bOutSuccess = false;
     return FMenuUnlockData();
+}
+
+FMenuUnlockData UTableManagerSubsystem::GetItemUnlockData(EItemType ItemType, bool& bOutFound) const
+{
+    const UEnum* ItemEnum = StaticEnum<EItemType>();
+    const FMenuUnlockData* Unlock = ItemEnum
+        ? MenuUnlockTable.Find(FName(*ItemEnum->GetNameStringByValue(static_cast<int64>(ItemType)))) : nullptr;
+    bOutFound = Unlock != nullptr;
+    return Unlock ? *Unlock : FMenuUnlockData();
+}
+
+bool UTableManagerSubsystem::IsItemUnlocked(EItemType ItemType) const
+{
+    bool bRowFound = false;
+    const FMenuUnlockData Unlock = GetItemUnlockData(ItemType, bRowFound);
+    if (!bRowFound && ItemUnlockRules::RequiresUnlockRow(ItemType) && !MissingUnlockRowWarned.Contains(ItemType))
+    {
+        MissingUnlockRowWarned.Add(ItemType);
+        const UEnum* ItemEnum = StaticEnum<EItemType>();
+        UE_LOG(LogTemp, Warning, TEXT("[TableManagerSubsystem] DT_MenuUnlock 에 %s 해금 행이 없어 잠가 둔다 (재임포트 확인)"),
+            ItemEnum ? *ItemEnum->GetNameStringByValue(static_cast<int64>(ItemType)) : TEXT("?"));
+    }
+    int32 HQLevel = 0;
+    if (bRowFound && Unlock.RequiredHQLevel > 0)
+    {
+        USaveLoadManager* SaveMgr = GetGameInstance() ? GetGameInstance()->GetSubsystem<USaveLoadManager>() : nullptr;
+        if (!SaveMgr)
+        {
+            return false;
+        }
+        HQLevel = SaveMgr->GetHQLevel();
+    }
+    return ItemUnlockRules::IsUnlocked(ItemType, bRowFound, Unlock.RequiredHQLevel, HQLevel);
+}
+
+bool UTableManagerSubsystem::IsShopRowUnlocked(const FShopItemTable& Row) const
+{
+    if (!IsItemUnlocked(Row.Item))
+    {
+        return false;
+    }
+    if (!Row.IsBundle())
+    {
+        return true;
+    }
+    for (const FShopBundleEntry& Grant : Row.BundleItems)
+    {
+        if (Grant.Item != EItemType::None && !IsItemUnlocked(Grant.Item))
+        {
+            return false;
+        }
+    }
+    return true;
 }
 
 // ========== Profile Image Table ==========
@@ -3573,39 +3637,6 @@ bool UTableManagerSubsystem::GetTradeOrderTierDisplay(ETradeOrderTier Tier, FTex
     return false;
 }
 
-// ========== Project Mode Display ==========
-
-void UTableManagerSubsystem::InitializeProjectModeDisplayTable()
-{
-    ProjectModeDisplayMap.Empty();
-    if (!ProjectModeDisplayDataTable)
-    {
-        UE_LOG(LogTemp, Warning, TEXT("[TableManagerSubsystem] ProjectModeDisplayDataTable is NULL — DT_ProjectModeDisplay 자산 누락"));
-        return;
-    }
-
-    for (const FName& RowName : ProjectModeDisplayDataTable->GetRowNames())
-    {
-        const FProjectModeDisplayRow* Row = ProjectModeDisplayDataTable->FindRow<FProjectModeDisplayRow>(RowName, TEXT("InitializeProjectModeDisplayTable"));
-        if (!Row) continue;
-        ProjectModeDisplayMap.Add(Row->Mode, *Row);
-    }
-
-    UE_LOG(LogTemp, Log, TEXT("[TableManagerSubsystem] ProjectModeDisplay Table Initialized (%d entries)"), ProjectModeDisplayMap.Num());
-}
-
-bool UTableManagerSubsystem::GetProjectModeDisplay(EProjectMode Mode, FString& OutPrefix, FString& OutSuffix) const
-{
-    if (const FProjectModeDisplayRow* Found = ProjectModeDisplayMap.Find(Mode))
-    {
-        OutPrefix = Found->Prefix;
-        OutSuffix = Found->Suffix;
-        return true;
-    }
-    return false;
-}
-
-
 // ========== Step Display Name Table ==========
 
 namespace
@@ -3828,7 +3859,7 @@ void UTableManagerSubsystem::InitializeLaunchLootTable()
                 UE_LOG(LogTemp, Warning, TEXT("[TableManagerSubsystem] LaunchLoot row '%s' TableKey '%s' 는 Low/Mid/High 밖 - 출시 롤이 절대 조회하지 않는다(CSV 오타 의심)"),
                     *RowName.ToString(), *Row->TableKey.ToString());
             }
-            // 재화·아이템 배타 계약 — 둘 다 채우면 RollAndGrant 의 저장 분기가 재화만 채워, 병합 술어가 매 롤 새 카드를 만든다
+            // 재화·아이템 배타 계약 — 둘 다 채우면 RollLoot 의 저장 분기가 재화만 채워, 병합 술어가 매 롤 새 카드를 만든다
             if (Row->ResourceType != EResourceType::None && Row->ItemType != EItemType::None)
             {
                 UE_LOG(LogTemp, Warning, TEXT("[TableManagerSubsystem] LaunchLoot row '%s' 가 ResourceType 과 ItemType 을 동시 지정 - 아이템이 무시된다(둘 중 하나만 채울 것)"),
@@ -3856,19 +3887,35 @@ const TArray<FLaunchLootTable>* UTableManagerSubsystem::GetLaunchLootEntries(FNa
 
 bool UTableManagerSubsystem::GetShopItemRow(FName RowName, FShopItemTable& OutRow) const
 {
-    if (const FShopItemTable* Found = ShopItemMap.Find(RowName))
+    if (const FShopItemTable* Found = FindShopItemRow(RowName))
     {
         OutRow = *Found;
         return true;
     }
+    return false;
+}
+
+const FShopItemTable* UTableManagerSubsystem::FindShopItemRow(FName RowName) const
+{
+    if (const FShopItemTable* Found = ShopItemMap.Find(RowName))
+    {
+        return Found;
+    }
 
     UE_LOG(LogTemp, Warning, TEXT("[TableManagerSubsystem] ShopItem row not found: %s"), *RowName.ToString());
-    return false;
+    return nullptr;
 }
 
 UTexture2D* UTableManagerSubsystem::GetItemIcon(EItemType ItemType, bool& bOutFound) const
 {
     bOutFound = false;
+    if (ItemType == EItemType::AccelerationTicket)
+    {
+        FAccelerationTicketTable Ticket;
+        UTexture2D* Icon = GetAccelerationTicket(Ticket) ? Ticket.Icon.LoadSynchronous() : nullptr;
+        bOutFound = Icon != nullptr;
+        return Icon;
+    }
     if (ItemType == EItemType::None)
     {
         return nullptr;
@@ -3889,6 +3936,7 @@ UTexture2D* UTableManagerSubsystem::GetItemIcon(EItemType ItemType, bool& bOutFo
 UObject* UTableManagerSubsystem::GetItemIconResource(EItemType ItemType, bool& bOutFound) const
 {
     bOutFound = false;
+    if (ItemType == EItemType::AccelerationTicket) return GetItemIcon(ItemType, bOutFound);
     if (ItemType == EItemType::None)
     {
         return nullptr;
@@ -3926,12 +3974,26 @@ bool UTableManagerSubsystem::GetShopItemByItemType(EItemType ItemType, FShopItem
     return false;
 }
 
+TArray<FName> UTableManagerSubsystem::GetAllShopItemRowsForTab(EShopTab Tab) const
+{
+    TArray<FName> Names;
+    for (const TPair<FName, FShopItemTable>& Pair : ShopItemMap)
+    {
+        if (Pair.Value.Tab == Tab)
+        {
+            Names.Add(Pair.Key);
+        }
+    }
+    return Names;
+}
+
 TArray<FName> UTableManagerSubsystem::GetShopItemRowsForTab(EShopTab Tab) const
 {
     TArray<TPair<FName, int32>> Found;
     for (const TPair<FName, FShopItemTable>& Pair : ShopItemMap)
     {
-        if (Pair.Value.Tab == Tab)
+        // 아직 해금되지 않은 아이템을 파는 행(묶음 구성품 포함)은 진열하지 않는다 ― 구매 재확인과 같은 판정
+        if (Pair.Value.Tab == Tab && IsShopRowUnlocked(Pair.Value))
         {
             Found.Emplace(Pair.Key, Pair.Value.SortOrder);
         }
@@ -4005,6 +4067,9 @@ UTexture2D* UTableManagerSubsystem::GetEventChoiceIcon(EChoiceArchetype Archetyp
     const TSoftObjectPtr<UTexture2D>* Found = EventChoiceIconMap.Find(Archetype);
     if (!Found || Found->IsNull())
     {
+        // 아키타입이 있는데 행·아이콘이 없으면 카드 아이콘이 조용히 숨는다 — DT 누락을 드러낸다
+        UE_LOG(LogTemp, Warning, TEXT("[TableManagerSubsystem] GetEventChoiceIcon: DT_EventChoiceIcon 에 아이콘 없음 (Archetype=%s)"),
+            *UEnum::GetValueAsString(Archetype));
         return nullptr;
     }
     return Found->LoadSynchronous();
@@ -4877,43 +4942,6 @@ void UTableManagerSubsystem::GetReviewComments(FName CommentSlot, ECompanyType I
     }
 }
 
-void UTableManagerSubsystem::InitializeBoostGambleTable()
-{
-    if (!BoostGambleDataTable)
-    {
-        UE_LOG(LogTemp, Warning, TEXT("[TableManagerSubsystem] BoostGambleDataTable is NULL - DT_BoostGamble 미생성 가능. GetRandomBoostGamble 는 false 반환(트리거 스킵)"));
-        return;
-    }
-
-    BoostGambleRows.Empty();
-    for (const FName& RowName : BoostGambleDataTable->GetRowNames())
-    {
-        const FBoostGambleRow* Row = BoostGambleDataTable->FindRow<FBoostGambleRow>(RowName, TEXT("InitializeBoostGambleTable"));
-        if (!Row) continue;
-        BoostGambleRows.Add(*Row);
-    }
-    UE_LOG(LogTemp, Log, TEXT("[TableManagerSubsystem] BoostGambleRows Initialized (%d entries)"), BoostGambleRows.Num());
-}
-
-bool UTableManagerSubsystem::GetRandomBoostGamble(ECompanyType Industry, FBoostGambleRow& OutRow) const
-{
-    const FString IndustryToken = CompanyTypeToRowToken(Industry);
-    TArray<const FBoostGambleRow*> Pool;
-    for (const FBoostGambleRow& Row : BoostGambleRows)
-    {
-        if (Row.Industry == IndustryToken)
-        {
-            Pool.Add(&Row);
-        }
-    }
-    if (Pool.Num() == 0)
-    {
-        return false;
-    }
-    OutRow = *Pool[FMath::RandRange(0, Pool.Num() - 1)];
-    return true;
-}
-
 void UTableManagerSubsystem::InitializeLaunchLootBandTable()
 {
     LaunchLootBandMap.Empty();
@@ -5065,4 +5093,125 @@ const FGachaIconBoundsRow* UTableManagerSubsystem::GetGachaIconBounds(const FSof
     if (const FGachaIconBoundsRow* Found = GachaIconBoundsTable.Find(TexturePath)) return Found;
     UE_LOG(LogTemp, Warning, TEXT("[GachaIconBounds] 행 없음: %s — DT_GachaIconBounds 재임포트 필요"), *TexturePath.ToString());
     return nullptr;
+}
+
+void UTableManagerSubsystem::InitializeGachaOddsTables()
+{
+    GachaRarityOdds.Empty();
+    if (GachaRarityOddsDataTable)
+    {
+        for (const FName RowName : GachaRarityOddsDataTable->GetRowNames())
+        {
+            const FGachaRarityOddsRow* Row = GachaRarityOddsDataTable->FindRow<FGachaRarityOddsRow>(RowName, TEXT("InitializeGachaOddsTables"));
+            if (!Row)
+            {
+                continue;
+            }
+            const float Sum = Row->GetSum();
+            if (!FMath::IsNearlyEqual(Sum, 100.f, 0.01f))
+            {
+                UE_LOG(LogTemp, Warning, TEXT("[GachaOdds] %s 확률 합계 %.4f%% ― 100%% 이어야 합니다, 행을 버립니다(DT_GachaRarityOdds)"),
+                    *RowName.ToString(), Sum);
+                continue;
+            }
+            const bool bNormalAnchorRow = RowName.ToString().StartsWith(GachaOddsRows::RecruitNormalPrefix);
+            if (bNormalAnchorRow != (Row->HRAnchor >= 0))
+            {
+                UE_LOG(LogTemp, Warning, TEXT("[GachaOdds] %s HRAnchor=%d ― 채용 일반 행만 0 이상, 나머지는 -1, 행을 버립니다"),
+                    *RowName.ToString(), Row->HRAnchor);
+                continue;
+            }
+            GachaRarityOdds.Add(RowName, *Row);
+        }
+    }
+    else
+    {
+        UE_LOG(LogTemp, Warning, TEXT("[GachaOdds] DT_GachaRarityOdds 없음 ― 모든 뽑기 확률표가 비어 있습니다"));
+    }
+
+    GachaPityRules.Empty();
+    if (GachaPityRuleDataTable)
+    {
+        for (const FName RowName : GachaPityRuleDataTable->GetRowNames())
+        {
+            const FGachaPityRuleRow* Row = GachaPityRuleDataTable->FindRow<FGachaPityRuleRow>(RowName, TEXT("InitializeGachaOddsTables"));
+            if (!Row)
+            {
+                continue;
+            }
+            if (Row->HardPity > 0 && Row->SoftPityStart >= Row->HardPity)
+            {
+                UE_LOG(LogTemp, Warning, TEXT("[GachaOdds] %s 천장 SoftPityStart(%d) >= HardPity(%d), 행을 버립니다(DT_GachaPityRule)"),
+                    *RowName.ToString(), Row->SoftPityStart, Row->HardPity);
+                continue;
+            }
+            GachaPityRules.Add(RowName, *Row);
+        }
+    }
+    else
+    {
+        UE_LOG(LogTemp, Warning, TEXT("[GachaOdds] DT_GachaPityRule 없음 ― 천장·마일리지 규칙이 비어 있습니다"));
+    }
+
+    // 표 자체가 없을 때는 위 Warning 하나로 충분하다
+    if (GachaRarityOddsDataTable)
+    {
+        const FName RequiredOdds[] = {
+            GachaOddsRows::RecruitAdvanced, GachaOddsRows::RecruitPremium,
+            GachaOddsRows::TraitNormal, GachaOddsRows::TraitAdvanced,
+            GachaOddsRows::SkinNormal, GachaOddsRows::SkinAdvanced,
+            GachaOddsRows::PotentialMain, GachaOddsRows::PotentialAdditional };
+        for (const FName& RowId : RequiredOdds)
+        {
+            if (!GachaRarityOdds.Contains(RowId))
+            {
+                UE_LOG(LogTemp, Warning, TEXT("[GachaOdds] 필수 확률 행 %s 없음 ― DT_GachaRarityOdds 재임포트 필요"), *RowId.ToString());
+            }
+        }
+        if (GetRecruitNormalAnchors().Num() == 0)
+        {
+            UE_LOG(LogTemp, Warning, TEXT("[GachaOdds] %s* 행 없음 ― 채용 일반 확률표가 비어 있습니다"), GachaOddsRows::RecruitNormalPrefix);
+        }
+    }
+    if (GachaPityRuleDataTable)
+    {
+        const FName RequiredPity[] = {
+            GachaOddsRows::PityRecruitAdvanced, GachaOddsRows::PityRecruitPremium,
+            GachaOddsRows::PityTrait, GachaOddsRows::PitySkin };
+        for (const FName& RowId : RequiredPity)
+        {
+            if (!GachaPityRules.Contains(RowId))
+            {
+                UE_LOG(LogTemp, Warning, TEXT("[GachaOdds] 필수 천장 행 %s 없음 ― DT_GachaPityRule 재임포트 필요"), *RowId.ToString());
+            }
+        }
+    }
+}
+
+const FGachaRarityOddsRow* UTableManagerSubsystem::FindGachaRarityOdds(FName RowId) const
+{
+    if (const FGachaRarityOddsRow* Found = GachaRarityOdds.Find(RowId)) return Found;
+    UE_LOG(LogTemp, Warning, TEXT("[GachaOdds] 확률 행 없음: %s ― DT_GachaRarityOdds 재임포트 필요"), *RowId.ToString());
+    return nullptr;
+}
+
+const FGachaPityRuleRow* UTableManagerSubsystem::FindGachaPityRule(FName RowId) const
+{
+    if (const FGachaPityRuleRow* Found = GachaPityRules.Find(RowId)) return Found;
+    UE_LOG(LogTemp, Warning, TEXT("[GachaOdds] 천장 행 없음: %s ― DT_GachaPityRule 재임포트 필요"), *RowId.ToString());
+    return nullptr;
+}
+
+TArray<const FGachaRarityOddsRow*> UTableManagerSubsystem::GetRecruitNormalAnchors() const
+{
+    TArray<const FGachaRarityOddsRow*> Anchors;
+    for (const TPair<FName, FGachaRarityOddsRow>& Pair : GachaRarityOdds)
+    {
+        if (Pair.Value.HRAnchor >= 0 && Pair.Key.ToString().StartsWith(GachaOddsRows::RecruitNormalPrefix))
+        {
+            Anchors.Add(&Pair.Value);
+        }
+    }
+    Anchors.Sort([](const FGachaRarityOddsRow& A, const FGachaRarityOddsRow& B) { return A.HRAnchor < B.HRAnchor; });
+    return Anchors;
 }

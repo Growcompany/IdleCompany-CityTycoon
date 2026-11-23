@@ -9,7 +9,6 @@
 namespace CloudCurrency
 {
 	const FName Diamond(TEXT("diamond"));
-	const FName Mileage(TEXT("mileage"));
 }
 
 namespace CloudErr
@@ -17,8 +16,6 @@ namespace CloudErr
 	const FName AuthRequired(TEXT("AUTH_REQUIRED"));
 	const FName AuthInvalid(TEXT("AUTH_INVALID"));
 	const FName AuthExpired(TEXT("AUTH_EXPIRED"));
-	const FName PlayFabTicketInvalid(TEXT("PLAYFAB_TICKET_INVALID"));
-	const FName PlayFabUnavailable(TEXT("PLAYFAB_UNAVAILABLE"));
 	const FName BadRequest(TEXT("BAD_REQUEST"));
 	const FName OpIdRequired(TEXT("OP_ID_REQUIRED"));
 	const FName OpIdMismatch(TEXT("OP_ID_MISMATCH"));
@@ -42,17 +39,24 @@ namespace CloudErr
 	const FName RankingThrottled(TEXT("RANKING_THROTTLED"));
 	const FName Maintenance(TEXT("MAINTENANCE"));
 	const FName Internal(TEXT("INTERNAL"));
+	const FName AccountBanned(TEXT("ACCOUNT_BANNED"));
+	const FName NameInvalid(TEXT("NAME_INVALID"));
+	const FName NameTaken(TEXT("NAME_TAKEN"));
+	const FName AccountNotLinked(TEXT("ACCOUNT_NOT_LINKED"));
+	const FName VersionConflict(TEXT("VERSION_CONFLICT"));
 
 	const TArray<FName>& AllCodes()
 	{
 		static const TArray<FName> Codes = {
-			AuthRequired, AuthInvalid, AuthExpired, PlayFabTicketInvalid, PlayFabUnavailable,
+			AuthRequired, AuthInvalid, AuthExpired,
 			BadRequest, OpIdRequired, OpIdMismatch, Forbidden, CatalogMismatch, CatalogInvalid,
 			InsufficientFunds, InsufficientItems, PurchaseLimit, BalanceOverflow, AlreadyClaimed,
 			NotClaimable, ClaimKeyInvalid, CouponNotFound, CouponExpired, CouponDisabled,
 			CouponExhausted, CouponAlreadyRedeemed, CouponRateLimited, ChatRateLimited,
 			RankingThrottled,
-			Maintenance, Internal
+			Maintenance, Internal,
+			AccountBanned,
+			NameInvalid, NameTaken, AccountNotLinked, VersionConflict
 		};
 		return Codes;
 	}
@@ -172,6 +176,91 @@ FName FCloudEconomyData::ItemTypeToName(EItemType ItemType)
 FString FCloudEconomyData::MakeOpId()
 {
 	return FGuid::NewGuid().ToString(EGuidFormats::DigitsWithHyphensLower);
+}
+
+bool FCloudEconomyData::IsServerTrackedResource(EResourceType ResourceType)
+{
+	return ResourceType == EResourceType::Diamond;
+}
+
+namespace CloudRewardSource
+{
+	FString Attendance()
+	{
+		return TEXT("attendance");
+	}
+
+	FString Mission(FName MissionID)
+	{
+		return FString::Printf(TEXT("mission:%s"), *MissionID.ToString());
+	}
+
+	FString Quest(FName QuestID, const FString& PeriodKey)
+	{
+		return PeriodKey.IsEmpty()
+			? FString::Printf(TEXT("quest:%s"), *QuestID.ToString())
+			: FString::Printf(TEXT("quest:%s:%s"), *QuestID.ToString(), *PeriodKey);
+	}
+
+	FString EventMilestone(const FString& EventID, int32 MilestoneIndex)
+	{
+		return FString::Printf(TEXT("event:%s:%d"), *EventID, MilestoneIndex);
+	}
+
+	FString Mail(const FString& MailID)
+	{
+		return FString::Printf(TEXT("mail:%s"), *MailID);
+	}
+
+	FString LaunchLoot(const FGuid& LaunchId)
+	{
+		return FString::Printf(TEXT("launch:%s"), *LaunchId.ToString(EGuidFormats::DigitsLower));
+	}
+
+	FString Acquisition(int32 CompanyKey)
+	{
+		return FString::Printf(TEXT("acquire:%d"), CompanyKey);
+	}
+
+	FString HQLevel(int32 Level)
+	{
+		return FString::Printf(TEXT("hq:%d"), Level);
+	}
+
+	FString BusinessTrip(FName CardKey, int64 StartUnix, int32 BuildingIndex)
+	{
+		return FString::Printf(TEXT("trip:%s:%lld:%d"), *CardKey.ToString(), StartUnix, BuildingIndex);
+	}
+
+	FString Training(int32 Course, const FGuid& RunId)
+	{
+		return FString::Printf(TEXT("train:%d:%s"), Course, *RunId.ToString(EGuidFormats::DigitsLower));
+	}
+
+	FString SkylineFloor(FName TowerKey, int32 Floor, const FString& WeekKey)
+	{
+		return FString::Printf(TEXT("skyline:%s:%d:%s"), *TowerKey.ToString(), Floor, *WeekKey);
+	}
+
+	FString RecruitCapacity(int32 FromCapacity, int32 ToCapacity)
+	{
+		return FString::Printf(TEXT("capacity:%d:%d"), FromCapacity, ToCapacity);
+	}
+
+	FString EquipmentStarter()
+	{
+		return TEXT("equipmentStarter");
+	}
+
+	FString EquipmentDismantle(const TArray<int32>& GradeCounts, const FGuid& OperationId)
+	{
+		TArray<FString> Counts;
+		for (const int32 Count : GradeCounts)
+		{
+			Counts.Add(FString::FromInt(FMath::Max(0, Count)));
+		}
+		return FString::Printf(TEXT("dismantle:%s:%s"), *FString::Join(Counts, TEXT("_")), *OperationId.ToString(EGuidFormats::DigitsLower));
+	}
 }
 
 namespace

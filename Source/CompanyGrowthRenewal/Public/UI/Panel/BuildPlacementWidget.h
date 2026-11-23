@@ -21,6 +21,7 @@ class COMPANYGROWTHRENEWAL_API UBuildPlacementWidget : public UCommonActivatable
 {
 	GENERATED_BODY()
 
+	UPROPERTY()
 	APlayerCamera* Player = nullptr;
 
 	virtual void NativeConstruct() override;

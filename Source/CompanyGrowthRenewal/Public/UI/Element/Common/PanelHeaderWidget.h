@@ -85,6 +85,15 @@ protected:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Panel Header|Appearance")
 	FName SideGradientKey;
 
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Panel Header|Appearance")
+	bool bShowTitleDividers = true;
+
+	UPROPERTY(meta = (BindWidget))
+	TObjectPtr<UWidget> TitleDividerLBox;
+
+	UPROPERTY(meta = (BindWidget))
+	TObjectPtr<UWidget> TitleDividerRBox;
+
 	UPROPERTY(meta = (BindWidget))
 	TObjectPtr<UCommonTextBlock> TitleText;
 

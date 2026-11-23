@@ -13,6 +13,7 @@
 #include "Table/EmployeeEquipmentTable.h"
 #include "Table/GoalTable.h"
 #include "Table/MissionTable.h"
+#include "Manager/MissionGuidePhases.h"
 #include "UObject/Package.h"
 #include "UObject/SavePackage.h"
 
@@ -251,7 +252,7 @@ namespace EmployeeExperienceTextAuthoring
 		{
 			return SyncTable<FMissionTable>(TEXT("DT_Mission"),
 				TEXT("/Game/CompanyGrowth/Table/Mission/DT_Mission.DT_Mission"),
-				33, TEXT("M16_LevelUp"), bApply, bPreflight, BackupDir, MergeMission);
+				TutorialMissionChainLength, TEXT("M16_LevelUp"), bApply, bPreflight, BackupDir, MergeMission);
 		};
 		if (bApply && (!Effects(true) || !Goal(true) || !Mission(true)))
 		{

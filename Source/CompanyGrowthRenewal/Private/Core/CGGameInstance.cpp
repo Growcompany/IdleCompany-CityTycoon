@@ -2,6 +2,7 @@
 
 
 #include "CGGameInstance.h"
+#include "Entity/Ambient/NightLightSwitchSubsystem.h"
 #include "AssetCompilingManager.h"
 #include "CoreGlobals.h"
 #include "Misc/CoreDelegates.h"
@@ -13,10 +14,12 @@
 #include "Manager/TableManagerSubsystem.h"
 #include "Manager/SaveLoadManager.h"
 #include "Data/CompanyDisplayNameRules.h"
-#include "Manager/PlayFabManagerSubsystem.h"
+#include "Data/RankingReadRules.h"
+#include "Manager/PlayerSessionSubsystem.h"
 #include "Manager/FirebaseAuthSubsystem.h"
 #include "Manager/LiveOpsSubsystem.h"
 #include "Manager/SoundManagerSubsystem.h"
+#include "GameMode/CGGameModeBase.h"
 #include "Manager/EntityManager.h"
 #include "Manager/ResourceItemManager.h"
 #include "Blueprint/UserWidget.h"
@@ -34,6 +37,7 @@
 #include "GameMode/OfficeGameMode.h"
 #include "Office/OfficeDistantBackdrop.h"
 #include "Office/OfficeRecruitmentFlowSubsystem.h"
+#include "Manager/OfficeStageProgressManager.h"
 #include "GameMode/CGGameModeBase.h"
 #include "Manager/SettingsManagerSubsystem.h"
 #include "MoviePlayer.h"
@@ -154,9 +158,9 @@ void UCGGameInstance::Init()
 		TEXT("/Game/CompanyGrowth/Font/NEXONLv1GothicRegular_Font.NEXONLv1GothicRegular_Font"))).LoadSynchronous();
 	TransitionTipLabelFont = TSoftObjectPtr<UFont>(FSoftObjectPath(
 		TEXT("/Game/CompanyGrowth/Font/NEXONLv1GothicBold_Font.NEXONLv1GothicBold_Font"))).LoadSynchronous();
-	// UIIcon 폴더는 DirectoriesToAlwaysCook 에 이미 있다 ― 추가 등록 불필요
+	// 전환 전용 전구를 로드해 연구소 원본의 표시를 바꾸지 않는다.
 	TransitionTipIcon = TSoftObjectPtr<UTexture2D>(FSoftObjectPath(
-		TEXT("/Game/CompanyGrowth/UI/Textures/UIIcon/TipBulb.TipBulb"))).LoadSynchronous();
+		TEXT("/Game/CompanyGrowth/UI/Textures/UIIcon/T_UIIcon_LoadingTipBulb.T_UIIcon_LoadingTipBulb"))).LoadSynchronous();
 	if (!TransitionTipBodyFont)
 	{
 		UE_LOG(LogTemp, Warning, TEXT("[LevelTransition] NEXON 폰트 미로드 ― 전환 팁 밴드가 안 그려짐"));
@@ -168,21 +172,20 @@ void UCGGameInstance::Init()
 			this, &UCGGameInstance::PrepareLevelLoadingScreen);
 	}
 
-	// 자동 게스트 로그인 (나중에 로그인 레벨로 대체 예정)
+	// 자동 게스트 로그인 ― 저장 토큰이 있으면 갱신, 없으면 Firebase 익명 게스트(설계 3단계 §3.2)
 	const bool bIsCf1IsolatedCapture = CGR::CF1CaptureSavePolicy::ShouldSuppressSaveWrites(
 		FCommandLine::Get(), FPaths::ProjectSavedDir());
 	if (UCGDevSettings::IsOfflineMode())
 	{
-		UE_LOG(LogTemp, Log, TEXT("[GameInstance] CG Dev local mode: PlayFab/Firebase login disabled"));
+		UE_LOG(LogTemp, Log, TEXT("[GameInstance] CG Dev local mode: Firebase sign-in disabled"));
 	}
 	else if (bIsCf1IsolatedCapture)
 	{
-		UE_LOG(LogTemp, Warning, TEXT("[GameInstance] CF1 isolated capture: automatic PlayFab guest login skipped"));
+		UE_LOG(LogTemp, Warning, TEXT("[GameInstance] CF1 isolated capture: automatic Firebase guest sign-in skipped"));
 	}
-	else if (UPlayFabManagerSubsystem* PlayFabMgr = GetSubsystem<UPlayFabManagerSubsystem>())
+	else if (UFirebaseAuthSubsystem* AuthMgr = GetSubsystem<UFirebaseAuthSubsystem>())
 	{
-		PlayFabLoginHandle = PlayFabMgr->OnLoginComplete.AddUObject(this, &UCGGameInstance::HandlePlayFabLoginComplete);
-		PlayFabMgr->LoginAsGuest();
+		AuthMgr->SignIn();
 	}
 
 	PostLoadMapHandle = FCoreUObjectDelegates::PostLoadMapWithWorld.AddUObject(
@@ -228,11 +231,6 @@ void UCGGameInstance::Shutdown()
 		GetMoviePlayer()->OnPrepareLoadingScreen().Remove(PrepareLoadingScreenHandle);
 	}
 	PrepareLoadingScreenHandle.Reset();
-	if (UPlayFabManagerSubsystem* PlayFabMgr = GetSubsystem<UPlayFabManagerSubsystem>())
-	{
-		PlayFabMgr->OnLoginComplete.Remove(PlayFabLoginHandle);
-	}
-	PlayFabLoginHandle.Reset();
 
 	FCoreUObjectDelegates::PostLoadMapWithWorld.Remove(PostLoadMapHandle);
 	FCoreDelegates::ApplicationWillEnterBackgroundDelegate.Remove(EnterBackgroundHandle);
@@ -241,23 +239,12 @@ void UCGGameInstance::Shutdown()
 	if (Instance == this) Instance = nullptr;
 }
 
-void UCGGameInstance::HandlePlayFabLoginComplete(bool bSuccess)
-{
-	if (!bSuccess || UCGDevSettings::IsOfflineMode())
-	{
-		return;
-	}
-
-	if (UFirebaseAuthSubsystem* AuthMgr = GetSubsystem<UFirebaseAuthSubsystem>())
-	{
-		AuthMgr->Exchange();
-	}
-}
-
 void UCGGameInstance::HandleAppEnterBackground()
 {
 	// 로컬 동기 작업만 — 서버 시간 조회 등 비동기는 서스펜드로 미전송이라 여기서 안 함
 	BackgroundEnterRealtime = FPlatformTime::Seconds();
+	// 방문 중 백그라운드 구간은 세션 열기의 서버 오프라인 초가 준다 ― 방문 자리 비움 시계는 여기서 멈춘다
+	VisitAway.EnterBackground(BackgroundEnterRealtime);
 	AccrueAwayFactoryProduction();
 	PauseAwayFactoryProduction();
 
@@ -270,6 +257,7 @@ void UCGGameInstance::HandleAppEnterBackground()
 
 void UCGGameInstance::HandleAppEnterForeground()
 {
+	VisitAway.EnterForeground(FPlatformTime::Seconds());
 	// 백그라운드 체류가 짧으면(60초 미만) catchup 불필요 — 이중 정산/서버 조회 낭비 방지
 	if (BackgroundEnterRealtime < 0.0)
 	{
@@ -295,10 +283,10 @@ void UCGGameInstance::HandleAppEnterForeground()
 	}
 
 	// warm resume — 프로세스가 살아 있던 채 오래 백그라운드였으면 오프라인 정산이 안 돌던 버그.
-	// StartOfflineGainsSequence 내부에 중복 시퀀스 가드(PendingTimeRequest/bAwaitingLastSyncResponse) 있어 재호출 안전.
-	if (UPlayFabManagerSubsystem* PlayFabMgr = GetSubsystem<UPlayFabManagerSubsystem>())
+	// resume 이 성공할 때까지 tick 을 잠그고, 진행 중 열기가 있으면 그 뒤에 이어 보낸다(재호출 안전).
+	if (UPlayerSessionSubsystem* Session = GetSubsystem<UPlayerSessionSubsystem>())
 	{
-		PlayFabMgr->StartOfflineGainsSequence();
+		Session->Open(ESessionOpenKind::Resume);
 	}
 
 	// 백그라운드 사이에 바뀐 운영 콘텐츠를 다시 받는다 (10분 스로틀은 그대로)
@@ -424,7 +412,7 @@ void UCGGameInstance::OnPostLoadMapWithWorld(UWorld* LoadedWorld)
 		if (bClearVisitDataAfterTravel)
 		{
 			VisitCitySnapshot = FCitySnapshot();
-			VisitTargetPlayFabId.Empty();
+			VisitTargetPid.Empty();
 			VisitTargetDisplayName.Empty();
 			bClearVisitDataAfterTravel = false;
 		}
@@ -465,6 +453,11 @@ void UCGGameInstance::OnPostLoadMapWithWorld(UWorld* LoadedWorld)
 		}
 	}
 
+	RefreshMusicForCurrentMap();
+}
+
+void UCGGameInstance::RefreshMusicForCurrentMap()
+{
 	USoundManagerSubsystem* SoundMgr = GetSubsystem<USoundManagerSubsystem>();
 	if (!SoundMgr)
 	{
@@ -485,9 +478,15 @@ EMusicType UCGGameInstance::ResolveMusicTypeForCurrentMap() const
 {
 	switch (CurrentMapType)
 	{
-	case ECurrentMapType::MainMap:        return EMusicType::Main;
+	case ECurrentMapType::MainMap:
+		if (const UWorld* MainWorld = GetWorld())
+		{
+			const ACGGameModeBase* MainGameMode = MainWorld->GetAuthGameMode<ACGGameModeBase>();
+			if (MainGameMode && MainGameMode->IsCityOpeningActive()) return EMusicType::None;
+		}
+		return EMusicType::Main;
 	case ECurrentMapType::WorldMap:       return EMusicType::WorldMap;
-	case ECurrentMapType::RecruitmentMap: return EMusicType::None;
+	case ECurrentMapType::SkylineMap:     return EMusicType::Skyline;
 	case ECurrentMapType::OfficeMap:
 		switch (CurrentBuildingCompanyType)
 		{
@@ -501,11 +500,6 @@ EMusicType UCGGameInstance::ResolveMusicTypeForCurrentMap() const
 		}
 	default: return EMusicType::None;
 	}
-}
-
-void UCGGameInstance::SetCurrentLevelScript(ACGLevelScriptBase* cgLevelScriptBase)
-{
-	CurrentLevelScript = cgLevelScriptBase;
 }
 
 
@@ -526,28 +520,39 @@ APlayerController* UCGGameInstance::GetCurrentPlayerController()
 
 void UCGGameInstance::TransitionToLevel(const FString& LevelName, int32 BackgroundIndex)
 {
+	TryTransitionToLevel(LevelName, BackgroundIndex);
+}
+
+bool UCGGameInstance::TryTransitionToLevel(const FString& LevelName, int32 BackgroundIndex)
+{
 	if (const UWorld* TransitionWorld = GetWorld())
 	{
 		if (const UOfficeRecruitmentFlowSubsystem* Flow = TransitionWorld->GetSubsystem<UOfficeRecruitmentFlowSubsystem>())
 		{
-			if (Flow->IsBusy()) return;
+			if (Flow->IsBusy()) return false;
 		}
 	}
 	if (LevelName.IsEmpty())
 	{
 		UE_LOG(LogTemp, Error, TEXT("[LevelTransition] Destination level is empty"));
-		return;
+		return false;
 	}
 	if (IsLevelTransitionActive())
 	{
 		UE_LOG(LogTemp, Log, TEXT("[LevelTransition] Ignored duplicate transition to %s"), *LevelName);
-		return;
+		return false;
+	}
+	// 개발 재시도 서버 차감의 응답을 받을 매니저는 오피스 월드 수명이다 ― 응답 전 오피스를 떠나는 전환은 경로와 무관하게 여기서 막는다(안내 1회)
+	if (CurrentMapType == ECurrentMapType::OfficeMap && UOfficeStageProgressManager::BlockOfficeExitWhileRetryPending(this))
+	{
+		return false;
 	}
 	if (BeginLevelTransition(LevelName, BackgroundIndex))
 	{
-		return;
+		return true;
 	}
 	PerformLevelTransition(LevelName, BackgroundIndex);
+	return true;
 }
 
 void UCGGameInstance::SetVisitMode(bool bInVisitMode)
@@ -560,6 +565,11 @@ void UCGGameInstance::SetVisitMode(bool bInVisitMode)
 		return;
 	}
 	bIsVisitMode = bInVisitMode;
+	// 전환 화면 없이 바로 옮겨 간 경로(뷰포트가 없는 실행) ― 방금 PerformLevelTransition 이 내 도시를 저장했다
+	if (bIsVisitMode)
+	{
+		BeginVisitAway();
+	}
 }
 
 bool UCGGameInstance::IsVisitMode() const
@@ -722,6 +732,11 @@ bool UCGGameInstance::TickLevelTransition(float DeltaTime)
 			{
 				PendingMainMapFocusBuildingIndex = INDEX_NONE;
 			}
+			// 방문 진입이 실패해 내 월드에 남았다 ― 다시 읽을 것이 없으니 멈춘 동안을 지금 정산하고 틱을 되살린다
+			if (!bIsVisitMode)
+			{
+				SettleVisitAway();
+			}
 			if (CurrentMapType == ECurrentMapType::MainMap || bIsVisitMode)
 			{
 				StopAwayFactoryProduction();
@@ -820,8 +835,15 @@ bool UCGGameInstance::IsLevelTransitionDestinationReady()
 		{
 			if (!CityMode->IsCityOpeningReadyForReveal()) return false;
 		}
+		// 첫 밤 발광의 셰이더 컴파일 끊김을 진입 막 뒤로 당긴다.
+		UNightLightSwitchSubsystem* NightLights = DestinationWorld->GetSubsystem<UNightLightSwitchSubsystem>();
+		if (NightLights && !NightLights->AdvanceWarmupGate()) { return false; }
 	}
 	else if (CurrentMapType == ECurrentMapType::WorldMap && (!UIManager || !IsValid(UIManager->UILegacyWorldMapLayer)))
+	{
+		return false;
+	}
+	else if (CurrentMapType == ECurrentMapType::SkylineMap && (!UIManager || !UIManager->IsSkylineScreenShown()))
 	{
 		return false;
 	}
@@ -1053,12 +1075,21 @@ void UCGGameInstance::PerformLevelTransition(const FString& LevelName, int32 Bac
 		bIsVisitMode = bPendingVisitMode;
 		bHasPendingVisitMode = false;
 	}
+	// 방문 진입 = 위 저장이 확정한 내 도시 상태에서 자리를 비운다. 귀환은 디스크를 다시 읽으므로 이 저장이 곧 귀환 지점이다
+	if (bEnteringVisitMode && bIsVisitMode)
+	{
+		if (!bSavedBeforeTravel && !VisitAway.bActive)
+		{
+			UE_LOG(LogTemp, Error, TEXT("[Visit] 방문 직전 저장 실패 ― 마지막 저장 뒤 바뀐 내 도시 상태는 귀환 때 되돌아간다"));
+		}
+		BeginVisitAway();
+	}
 
 	// 맵 타입 설정
 	if (LevelName.Contains(TEXT("Office")))
 	{
 		// 일반 건물 패널 선택 때는 수집하지 않고 MainMap에서 Office로 이동할 때 한 번 캡처한다.
-		// 채용 맵에서 돌아오는 경우에는 같은 입장 스냅샷을 유지한다.
+		// 도시가 아닌 맵에서 들어오는 경우에는 같은 입장 스냅샷을 유지한다.
 		if (CurrentMapType == ECurrentMapType::MainMap)
 		{
 			UWorld* SourceWorld = GetWorld();
@@ -1079,13 +1110,13 @@ void UCGGameInstance::PerformLevelTransition(const FString& LevelName, int32 Bac
 		}
 		CurrentMapType = ECurrentMapType::MainMap;
 	}
-	else if (LevelName.Contains(TEXT("Recruitment")))
-	{
-		CurrentMapType = ECurrentMapType::RecruitmentMap;
-	}
 	else if (LevelName.Contains(TEXT("World")))
 	{
 		CurrentMapType = ECurrentMapType::WorldMap;
+	}
+	else if (LevelName.Contains(TEXT("Skyline")))
+	{
+		CurrentMapType = ECurrentMapType::SkylineMap;
 	}
 	else
 	{
@@ -1246,9 +1277,20 @@ void UCGGameInstance::LoadGameAfterLevelStart()
         UEntityManager* EntityMgr = World->GetSubsystem<UEntityManager>();
         if (!EntityMgr) return;
 
+        // 남이 올린 데이터를 그대로 스폰한다 ― 서버와 같은 건물 상한을 한 번 더 지킨다(이중 방어)
+        const int32 SpawnCount = FMath::Min(VisitCitySnapshot.Buildings.Num(), FRankingReadRules::MaxCitySnapshotBuildings);
+        if (VisitCitySnapshot.Buildings.Num() > SpawnCount)
+        {
+            UE_LOG(LogTemp, Warning, TEXT("[GameInstance] Visit mode - snapshot has %d buildings, spawning first %d (cap)"),
+                VisitCitySnapshot.Buildings.Num(), SpawnCount);
+        }
+
         // 스냅샷 빌딩 → FBuildingEntitySaveData 변환
+        // 층 수·스케일은 서버 허용 범위가 넓다 ― 랭킹 미리보기와 같은 상한으로 잘라 스폰 비용을 묶는다
         TArray<FBuildingEntitySaveData> VisitBuildings;
-        for (int32 i = 0; i < VisitCitySnapshot.Buildings.Num(); ++i)
+        VisitBuildings.Reserve(SpawnCount);
+        int32 ClampedCount = 0;
+        for (int32 i = 0; i < SpawnCount; ++i)
         {
             const FCitySnapshotBuilding& SnapBldg = VisitCitySnapshot.Buildings[i];
 
@@ -1257,12 +1299,22 @@ void UCGGameInstance::LoadGameAfterLevelStart()
             EntityData.InteractableName = SnapBldg.InteractableName;
             EntityData.Location = SnapBldg.Location;
             EntityData.Rotation = SnapBldg.Rotation;
-            EntityData.Scale = SnapBldg.Scale;
-            EntityData.BuildingData.Body_Module_Copies = SnapBldg.Body_Module_Copies;
+            EntityData.Scale = FRankingReadRules::ClampVisitBuildingScale(SnapBldg.Scale);
+            EntityData.BuildingData.Body_Module_Copies = FRankingReadRules::ClampVisitBodyModuleCopies(SnapBldg.Body_Module_Copies);
             EntityData.BuildingData.AppliedSkinID = SnapBldg.AppliedSkinID;
             EntityData.BuildingData.CompanyType = SnapBldg.CompanyType;
+            if (EntityData.Scale != SnapBldg.Scale || EntityData.BuildingData.Body_Module_Copies != SnapBldg.Body_Module_Copies)
+            {
+                ++ClampedCount;
+            }
 
             VisitBuildings.Add(MoveTemp(EntityData));
+        }
+        if (ClampedCount > 0)
+        {
+            UE_LOG(LogTemp, Log, TEXT("[GameInstance] Visit mode - clamped floors/scale of %d buildings (floors<=%d, |scale| %.2f..%.0f)"),
+                ClampedCount, FRankingReadRules::MaxVisitBodyModuleCopies,
+                FRankingReadRules::MinVisitBuildingScale, FRankingReadRules::MaxVisitBuildingScale);
         }
 
         // 세이브 경로와 같은 복원 API 합류 (방문 도시도 동일 스폰 코드)
@@ -1286,6 +1338,30 @@ void UCGGameInstance::LoadGameAfterLevelStart()
             UE_LOG(LogTemp, Warning, TEXT("[GameInstance] No save data found or failed to load"));
         }
     }
+    // 방문에서 돌아왔다 ― 방문 직전 상태가 막 복원됐으니 비운 시간을 그 위에 정산한다
+    SettleVisitAway();
+}
+
+void UCGGameInstance::BeginVisitAway()
+{
+    if (VisitAway.Begin(FPlatformTime::Seconds(), BackgroundEnterRealtime >= 0.0))
+    {
+        UE_LOG(LogTemp, Log, TEXT("[Visit] 방문 자리 비움 시작 ― 귀환까지 운영·재출시 틱을 멈춘다"));
+    }
+}
+
+void UCGGameInstance::SettleVisitAway()
+{
+    if (!VisitAway.bActive)
+    {
+        return;
+    }
+    const double AwaySeconds = VisitAway.End(FPlatformTime::Seconds(), static_cast<double>(UPlayerSessionSubsystem::OfflineCapSeconds));
+    UE_LOG(LogTemp, Log, TEXT("[Visit] 방문 자리 비움 정산 %.0f초 ― 운영·재출시 틱을 다시 돌린다"), AwaySeconds);
+    if (USaveLoadManager* SaveLoadManager = GetSubsystem<USaveLoadManager>())
+    {
+        SaveLoadManager->SettleVisitAwayGains(static_cast<float>(AwaySeconds));
+    }
 }
 
 
@@ -1307,30 +1383,19 @@ void UCGGameInstance::ListEmployees()
     }
 }
 
-// ========== Recruitment System ==========
-
-void UCGGameInstance::TransitionToRecruitmentMap(const FGachaResultData& Result, int32 BackgroundIndex)
-{
-	PendingGachaResult = Result;
-	bHasPendingGachaResult = true;
-
-	UE_LOG(LogTemp, Log, TEXT("[GameInstance] 채용맵 전환 - 등급: %d, 티어: %d"),
-		static_cast<uint8>(Result.PotentialRarity), static_cast<uint8>(Result.UsedTier));
-
-	TransitionToLevel(TEXT("RecruitmentMap"), BackgroundIndex);
-}
-
-void UCGGameInstance::ReturnFromRecruitmentMap()
-{
-	bHasPendingGachaResult = false;
-
-	UE_LOG(LogTemp, Log, TEXT("[GameInstance] 채용맵에서 오피스맵으로 복귀 (BuildingIndex: %d)"),
-		CurrentManagedBuildingIndex);
-
-	TransitionToLevel(TEXT("OfficeMap"));
-}
-
 // ========== Office System ==========
+
+bool UCGGameInstance::EnterOffice(ABuildingBaseActor* Building)
+{
+	if (!IsValid(Building) || Building->IsActorBeingDestroyed() || IsLevelTransitionActive())
+	{
+		return false;
+	}
+	SetCurrentManagedBuilding(Building);
+	SetOfficeMode(EOfficeMode::Normal);
+	TransitionToLevel(TEXT("OfficeMap"));
+	return true;
+}
 
 void UCGGameInstance::SetCurrentManagedBuilding(ABuildingBaseActor* Building)
 {

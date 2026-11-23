@@ -103,6 +103,13 @@ FText BuildWorkstationEquipSummary(const FComputerSetupLevelData& Row)
 	return JoinItemNames(GetWorkstationEquipItems(Row));
 }
 
+FText BuildWorkstationMonitorSummary(const FComputerSetupLevelData& Row)
+{
+	TArray<EWorkstationEquipItem> Monitors = GetWorkstationEquipItems(Row);
+	Monitors.RemoveAll([](EWorkstationEquipItem Item) { return !IsMonitor(Item); });
+	return JoinItemNames(Monitors);
+}
+
 FWorkstationEquipDelta BuildWorkstationEquipDelta(
 	const FComputerSetupLevelData& CurrentRow, const FComputerSetupLevelData* NextRow)
 {

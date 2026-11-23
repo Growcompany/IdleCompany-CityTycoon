@@ -92,6 +92,10 @@ private:
 
 	// 메시지 수신 델리게이트 핸들
 	FDelegateHandle MessagesReceivedHandle;
+	FDelegateHandle LocalEchoRemovedHandle;
+
+	// 서버가 받지 않은 내 메시지 ― 목록에서 그 줄(과 앞 간격)만 지운다
+	void HandleLocalEchoRemoved(const FString& LocalEchoId);
 
 	// 전송 버튼 클릭
 	UFUNCTION()

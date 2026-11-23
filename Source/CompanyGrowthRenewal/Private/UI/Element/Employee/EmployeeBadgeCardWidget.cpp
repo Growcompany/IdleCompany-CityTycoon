@@ -1,67 +1,14 @@
 #include "UI/Element/Employee/EmployeeBadgeCardWidget.h"
 
 #include "CommonTextBlock.h"
+#include "Global/GlobalUtilFunctions.h"
 #include "Components/Image.h"
 #include "Data/EntityCardData.h"
 #include "Engine/Texture2D.h"
-#include "Entity/Officeworker/Officeworker.h"
 #include "Enum/LootBoxRarity.h"
-#include "HAL/FileManager.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
 #include "UI/Element/Employee/EmployeeRarityDisplay.h"
-
-namespace EmployeeBadgePortraitCache
-{
-	struct FEntry
-	{
-		TWeakObjectPtr<UTexture2D> Texture;
-		FDateTime ModificationTime;
-		int64 FileSize = 0;
-		FVector2D TargetSize = FVector2D::ZeroVector;
-	};
-
-	TMap<int32, FEntry>& Entries()
-	{
-		static TMap<int32, FEntry> Map;
-		return Map;
-	}
-}
-
-UTexture2D* UEmployeeBadgeCardWidget::GetCachedPortrait(int32 EmployeeId, const FVector2D& TargetSize)
-{
-	using namespace EmployeeBadgePortraitCache;
-	const FFileStatData Stat = IFileManager::Get().GetStatData(*AOfficeworker::GetPortraitFilePathForEmployee(EmployeeId));
-	if (!Stat.bIsValid)
-	{
-		Entries().Remove(EmployeeId);
-		return nullptr;
-	}
-	if (const FEntry* Found = Entries().Find(EmployeeId))
-	{
-		UTexture2D* Cached = Found->Texture.Get();
-		if (Cached && Found->ModificationTime == Stat.ModificationTime && Found->FileSize == Stat.FileSize
-			&& Found->TargetSize.Equals(TargetSize))
-		{
-			return Cached;
-		}
-	}
-
-	UTexture2D* Loaded = LoadPortraitTexture(EmployeeId, TargetSize);
-	if (Loaded)
-	{
-		FEntry& Entry = Entries().FindOrAdd(EmployeeId);
-		Entry.Texture = Loaded;
-		Entry.ModificationTime = Stat.ModificationTime;
-		Entry.FileSize = Stat.FileSize;
-		Entry.TargetSize = TargetSize;
-	}
-	else
-	{
-		Entries().Remove(EmployeeId);
-	}
-	return Loaded;
-}
 
 void UEmployeeBadgeCardWidget::NativeOnInitialized()
 {
@@ -77,7 +24,7 @@ void UEmployeeBadgeCardWidget::NativeConstruct()
 {
 	Super::NativeConstruct();
 
-	// 베이스 클릭 핸들러는 SetEmployeeInfo 가 채운 데이터로 쏘는데 사원증은 그 경로(매번 초상 디코드)를 타지 않는다.
+	// 베이스 클릭 핸들러는 SetEmployeeInfo 가 채운 데이터로 쏘는데 사원증은 그 경로를 타지 않는다.
 	// 같은 델리게이트를 자기 ID 로 쏜다 — 해제는 베이스 NativeDestruct 의 RemoveAll(this) 가 함께 한다
 	OnClicked().RemoveAll(this);
 	OnClicked().AddUObject(this, &ThisClass::HandleBadgeClicked);
@@ -85,7 +32,7 @@ void UEmployeeBadgeCardWidget::NativeConstruct()
 
 void UEmployeeBadgeCardWidget::NativeOnListItemObjectSet(UObject* ListItemObject)
 {
-	// 베이스 경로는 「Lv%d」·★ 칩을 쓰고 초상을 매번 디코드한다 — 목록에 넣더라도 사원증 표기를 지킨다
+	// 베이스 경로는 「Lv%d」·★ 칩을 쓴다 — 목록에 넣더라도 사원증 표기를 지킨다
 	IUserObjectListEntry::NativeOnListItemObjectSet(ListItemObject);
 	if (const UEntityCardData* CardData = Cast<UEntityCardData>(ListItemObject))
 	{
@@ -186,11 +133,10 @@ void UEmployeeBadgeCardWidget::ApplyPortrait(bool bOnBench)
 void UEmployeeBadgeCardWidget::ApplyTeam(const FEmployeeInstance& Employee, bool bOnBench)
 {
 	const int32 DisciplineSlot = GetPrimaryDisciplineSlot(Employee);
-	const int32 IconSlot = GetDisciplineIconSlot(DisciplineSlot, Employee.DisciplinePoints.Num());
-	UTexture2D* Glyph = TeamGlyphIcons.IsValidIndex(IconSlot) ? TeamGlyphIcons[IconSlot].LoadSynchronous() : nullptr;
+	UTexture2D* Glyph = UGlobalUtilFunctions::GetDisciplineIcon(DisciplineSlot, Employee.DisciplinePoints.Num());
 	if (DisciplineSlot != INDEX_NONE && !Glyph)
 	{
-		UE_LOG(LogTemp, Warning, TEXT("[EmployeeBadgeCard] 직능 %d 글리프 없음 — UIE_EmployeeBadgeCard CDO TeamGlyphIcons 확인"), DisciplineSlot);
+		UE_LOG(LogTemp, Warning, TEXT("[EmployeeBadgeCard] 직능 %d 글리프 없음 ― 공용 직무 아이콘 경로 확인"), DisciplineSlot);
 	}
 	if (TeamGlyph && Glyph)
 	{

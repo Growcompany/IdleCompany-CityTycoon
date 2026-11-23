@@ -34,9 +34,19 @@ namespace
 void UEventBannerWidget::SetEvent(const FLiveOpsEventDef& InDef, bool bInClaimable, int64 InNowUnix,
 	bool bInServerTimeValid)
 {
-	if (BannerPlate)
+	if (TypeIcon)
 	{
-		BannerPlate->SetColorAndOpacity(InDef.BannerColor);
+		if (const FSlateBrush* IconBrush = TypeIconBrushes.Find(InDef.Type))
+		{
+			TypeIcon->SetBrush(*IconBrush);
+			TypeIcon->SetVisibility(ESlateVisibility::HitTestInvisible);
+		}
+		else
+		{
+			TypeIcon->SetVisibility(ESlateVisibility::Collapsed);
+			UE_LOG(LogTemp, Warning, TEXT("[EventBanner] TypeIconBrushes missing event type %d"),
+				static_cast<int32>(InDef.Type));
+		}
 	}
 	if (TypeText)
 	{

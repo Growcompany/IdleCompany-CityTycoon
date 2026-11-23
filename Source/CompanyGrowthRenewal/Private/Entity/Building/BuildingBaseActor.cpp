@@ -2,6 +2,7 @@
 
 
 #include "Entity/Building/BuildingBaseActor.h"
+#include "Entity/Ambient/NightLightSwitchSubsystem.h"
 #include "Entity/Building/BuildingDefaultSkin.h"
 
 #include "Core/CGGameInstance.h"
@@ -250,6 +251,8 @@ FBuildingEntitySaveData ABuildingBaseActor::GetBuildingSaveData() const
 	SaveData.BuildingIndex = BuildingIndex;
 	SaveData.InteractableName = InteractableRowName;
 	SaveData.Location = GetActorLocation();
+	// 배치 프리뷰·재배치·착지 연출로 떠 있는 동안 저장돼도 공중 높이가 아니라 내려앉을 높이를 남긴다
+	SaveData.Location.Z = GetGroundedZ();
 	SaveData.Rotation = GetActorRotation();
 	SaveData.Scale = GetActorScale();
 
@@ -467,13 +470,7 @@ void ABuildingBaseActor::BeginPlay()
 			&& !bIsFloating && !bOccluderGhosted);
 	}
 
-	FOnTimelineFloat TimelineProgress;
-	TimelineProgress.BindUFunction(this, FName("Wooble_TimelineUpdate"));
-	FOnTimelineEvent TimelineFinished;
-	TimelineFinished.BindUFunction(this, FName("Wooble_TimelineFinished"));
-
-	Wooble_Timeline.AddInterpFloat(Wooble_Curve, TimelineProgress);
-	Wooble_Timeline.SetTimelineFinishedFunc(TimelineFinished);
+	// Wobble 타임라인은 부모 BeginPlay 가 이름 바인딩으로 연결하므로 이 클래스의 오버라이드가 그대로 호출된다.
 
 	// 창문 조명 색상 초기화
 	InitializeWindowLightColor();
@@ -489,6 +486,7 @@ void ABuildingBaseActor::BeginPlay()
 		bGlowVisible = (Cur >= Set) || (Cur < Rise);
 		ApplyNightVisibility(bGlowVisible);
 	}
+	UNightLightSwitchSubsystem::RegisterOwner(this, false, [this]() { ApplyNightVisibility(UNightLightSwitchSubsystem::IsLitFor(this, CachedTimeCycle.Get())); });
 }
 
 void ABuildingBaseActor::EndPlay(const EEndPlayReason::Type EndPlayReason)
@@ -501,6 +499,7 @@ void ABuildingBaseActor::EndPlay(const EEndPlayReason::Type EndPlayReason)
 	{
 		Clock->OnVisualTimeChanged.RemoveDynamic(this, &ABuildingBaseActor::HandleVisualTimeChanged);
 	}
+	UNightLightSwitchSubsystem::UnregisterOwner(this);
 
 	// 레벨 전환/철거 시 고스트 상태가 남지 않게 (핸들러가 못 따라오는 경로 대비)
 	SetOccluderGhost(false);
@@ -526,6 +525,7 @@ void ABuildingBaseActor::ApplyNightVisibility(bool bNight)
 
 void ABuildingBaseActor::HandleVisualTimeChanged()
 {
+	if (UNightLightSwitchSubsystem::Defer(this)) { return; }
 	if (const ATimeCycleManager* Clock = CachedTimeCycle.Get())
 	{
 		ApplyNightVisibility(Clock->IsVisualNight());
@@ -1857,6 +1857,17 @@ int64 ABuildingBaseActor::GetBaseBuildCostBricks() const
 {
 	const UGameInstance* GameInstance = GetGameInstance();
 	const UTableManagerSubsystem* TableMgr = GameInstance ? GameInstance->GetSubsystem<UTableManagerSubsystem>() : nullptr;
+	// 신축비와 분리한 증축 기준을 표시와 청구가 함께 읽는다.
+	if (TableMgr && !BuildingID.IsNone())
+	{
+		bool bFloorDataFound = false;
+		const FBuildingData FloorData = TableMgr->GetBuildingData(BuildingID, bFloorDataFound);
+		if (bFloorDataFound && FloorData.BuildCostBrick > 0)
+		{
+			return FloorData.BuildCostBrick;
+		}
+	}
+
 	FBuildableCardTable CardInfo;
 	if (TableMgr && !BuildingID.IsNone() && TableMgr->GetBuildableInfo(BuildingID, CardInfo))
 	{
@@ -1902,14 +1913,36 @@ float ABuildingBaseActor::GetVaultCapacity() const
 
 void ABuildingBaseActor::StartFloating(float Height, bool bImmediate)
 {
-	if (bIsFloating)
-	{
-		UE_LOG(LogTemp, Warning, TEXT("[Building] StartFloating - Already floating"));
-		return;
-	}
-
 	// 호출부는 고정 500cm 를 넘긴다 — 표시 배수를 곱해 줄어든 건물에서도 들어올림이 같은 비율로 보이게 한다.
 	Height *= AppliedMeshScale;
+
+	if (bIsFloating)
+	{
+		// 착지 도중 다시 띄우면 이번 착지는 끝나지 않으므로 착지 VFX 예약도 거둔다.
+		FloatingHeight = Height;
+		bFloatingUp = true;
+		bShouldPlayLandVFX = false;
+		if (bImmediate)
+		{
+			// 호출부가 액터를 새 지면 높이에 먼저 놓은 경우 — 그 높이를 착지 기준으로 다시 잡는다.
+			OriginalZ = GetActorLocation().Z;
+			FloatingAlpha = 1.0f;
+			const FVector CurrentLocation = GetActorLocation();
+			SetActorLocation(FVector(CurrentLocation.X, CurrentLocation.Y, OriginalZ + FloatingHeight));
+		}
+		else if (!GetWorldTimerManager().IsTimerActive(FloatingTimerHandle))
+		{
+			// 현재 높이는 공중이므로 기존 지면을 유지하고 상승만 재개한다.
+			GetWorldTimerManager().SetTimer(
+				FloatingTimerHandle,
+				this,
+				&ABuildingBaseActor::UpdateFloatingAnimation,
+				0.016f,
+				true
+			);
+		}
+		return;
+	}
 
 	bIsFloating = true;
 	bFloatingUp = true;

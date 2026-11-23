@@ -2,6 +2,7 @@
 
 #include "Manager/TradeOrderManager.h"
 #include "Manager/SaveLoadManager.h"
+#include "Manager/GameClockSubsystem.h"
 #include "Manager/TableManagerSubsystem.h"
 #include "Data/ProjectBoardData.h"
 #include "Data/GameSaveData.h"
@@ -11,6 +12,13 @@
 void UTradeOrderManager::Initialize(FSubsystemCollectionBase& Collection)
 {
 	Super::Initialize(Collection);
+
+	// 주문 만료 시각은 경제 시계 축 위에 있다 ― 아래 첫 보드 채움이 시계를 쓰므로 먼저 초기화를 보장한다
+	Collection.InitializeDependency<UGameClockSubsystem>();
+	if (UGameClockSubsystem* Clock = GetGameInstance()->GetSubsystem<UGameClockSubsystem>())
+	{
+		Clock->OnEconomyTimeRebased.AddUObject(this, &UTradeOrderManager::HandleEconomyTimeRebased);
+	}
 
 	// Ticker 등록 — WorldMapManager와 동일한 주기로 구동
 	TickerHandle = FTSTicker::GetCoreTicker().AddTicker(
@@ -33,6 +41,10 @@ void UTradeOrderManager::Deinitialize()
 	{
 		FTSTicker::GetCoreTicker().RemoveTicker(TickerHandle);
 		TickerHandle.Reset();
+	}
+	if (UGameClockSubsystem* Clock = GetGameInstance()->GetSubsystem<UGameClockSubsystem>())
+	{
+		Clock->OnEconomyTimeRebased.RemoveAll(this);
 	}
 	Super::Deinitialize();
 }
@@ -190,7 +202,7 @@ FTradeOrder UTradeOrderManager::FindMatchingOrder(ECompanyType Company, int32 Pr
 	bOutFound = false;
 
 	// VIP > Urgent > Normal 순으로 우선순위 검색
-	const FDateTime Now = FDateTime::UtcNow();
+	const FDateTime Now = GetEconomyNow();
 	const ETradeOrderTier Priority[] = { ETradeOrderTier::VIP, ETradeOrderTier::Urgent, ETradeOrderTier::Normal };
 
 	for (ETradeOrderTier Tier : Priority)
@@ -198,6 +210,8 @@ FTradeOrder UTradeOrderManager::FindMatchingOrder(ECompanyType Company, int32 Pr
 		for (const FTradeOrder& O : ActiveOrders)
 		{
 			if (O.Tier != Tier) continue;
+			// 납품은 수락한 주문만 받는다(ConsumeOrderQuantity 와 같은 기준) ― 미수락 주문의 배율·보석이 붙지 않게 한다
+			if (!O.bAccepted) continue;
 			if (O.CompanyType != Company) continue;
 			if (O.ProjectIndex != ProjectIndex) continue;
 			if (O.IsExpired(Now)) continue;
@@ -313,7 +327,7 @@ bool UTradeOrderManager::TickInternal(float DeltaTime)
 
 void UTradeOrderManager::ExpireOldOrders()
 {
-	const FDateTime Now = FDateTime::UtcNow();
+	const FDateTime Now = GetEconomyNow();
 	bool bRemoved = false;
 	bool bAcceptedExpired = false;
 
@@ -454,7 +468,8 @@ FTradeOrder UTradeOrderManager::CreateRandomOrder(ETradeOrderTier Tier, ECompany
 	}
 
 	Order.RemainingQuantity = Order.RequestedQuantity;
-	Order.ExpireTime = FDateTime::UtcNow() + FTimespan::FromHours(DurationHours);
+	Order.ExpireTime = GetEconomyNow() + FTimespan::FromHours(DurationHours);
+	Order.bCreatedOnUnverifiedTime = UGameClockSubsystem::IsEconomyTimeUnverifiedFor(GetGameInstance());
 
 	return Order;
 }
@@ -532,6 +547,37 @@ const FTradeOrderBalanceData& UTradeOrderManager::GetBalance() const
 	// TableMgr 미초기화 시 struct 헤더 기본값으로 폴백 (정적 인스턴스).
 	static const FTradeOrderBalanceData Fallback;
 	return Fallback;
+}
+
+FDateTime UTradeOrderManager::GetEconomyNow() const
+{
+	return UGameClockSubsystem::GetEconomyNowUtcFor(GetGameInstance());
+}
+
+void UTradeOrderManager::HandleEconomyTimeRebased(const FEconomyTimeRebase& Rebase)
+{
+	// 공백 전부터 있던 주문은 뒤로 간 몫만 당긴다(앞으로 건너뛴 공백은 실제로 흐른 시간이라 그대로 소모)
+	const FTimespan SettledShift = Rebase.Shift < FTimespan::Zero() ? Rebase.Shift : FTimespan::Zero();
+	const bool bVerified = !UGameClockSubsystem::IsEconomyTimeUnverifiedFor(GetGameInstance());
+	int32 Moved = 0;
+	for (FTradeOrder& Order : ActiveOrders)
+	{
+		const FTimespan OrderShift = Order.bCreatedOnUnverifiedTime ? Rebase.AfterGapShift : SettledShift;
+		if (!OrderShift.IsZero())
+		{
+			Order.ExpireTime += OrderShift;
+			++Moved;
+		}
+		if (bVerified)
+		{
+			Order.bCreatedOnUnverifiedTime = false;
+		}
+	}
+	if (Moved > 0)
+	{
+		UE_LOG(LogTemp, Log, TEXT("[TradeOrderManager] Economy clock rebase: shift=%.1fs afterGapShift=%.1fs orders=%d/%d"),
+			SettledShift.GetTotalSeconds(), Rebase.AfterGapShift.GetTotalSeconds(), Moved, ActiveOrders.Num());
+	}
 }
 
 void UTradeOrderManager::SaveGameData()

@@ -16,6 +16,7 @@
 #include "Manager/MineManager.h"
 #include "Manager/OverseasActions.h"
 #include "Manager/WorldFactoryManager.h"
+#include "Manager/SoundManagerSubsystem.h"
 #include "Enum/NotificationType.h"
 #include "Table/CountryInfoTable.h"
 #include "Table/ResourceInfo.h"
@@ -78,7 +79,6 @@ void UWorldMapBottomWidget::OnCollectAllClicked()
 	UGameInstance* GI = GetGameInstance();
 	if (!GI) return;
 
-	UMineManager* MineMgr = GI->GetSubsystem<UMineManager>();
 	UWorldFactoryManager* FactoryMgr = GI->GetSubsystem<UWorldFactoryManager>();
 	UTableManagerSubsystem* TableMgr = GI->GetSubsystem<UTableManagerSubsystem>();
 	UUIManagerSubsystem* UIMgr = GI->GetSubsystem<UUIManagerSubsystem>();
@@ -102,51 +102,14 @@ void UWorldMapBottomWidget::OnCollectAllClicked()
 
 	TArray<FString> Lines;
 
-	// 1. Mine — 정수 수량이 쌓인 라인 수령
-	if (MineMgr)
-	{
-		for (ECountryType Country : MineMgr->GetActiveCountries())
-		{
-			const FString CountryName = GetCountryDisplay(Country);
-			TArray<TPair<EResourceType, int64>> PerLineSummary;
-			for (const FMineLineState& Line : MineMgr->GetMineLines(Country))
-			{
-				FMineLineState LazyState;
-				if (MineMgr->GetLineState(Country, Line.Resource, LazyState) && LazyState.CurrentQty > 0)
-				{
-					PerLineSummary.Add(TPair<EResourceType, int64>(Line.Resource, LazyState.CurrentQty));
-				}
-			}
-			for (const TPair<EResourceType, int64>& Entry : PerLineSummary)
-			{
-				if (!MineMgr->ClaimResource(Country, Entry.Key)) continue;
-
-				FString ResName;
-				if (TableMgr)
-				{
-					bool bOk = false;
-					const FResourceInfo Info = TableMgr->GetResourceInfo(Entry.Key, bOk);
-					if (bOk && !Info.DisplayName.IsEmpty())
-					{
-						ResName = Info.DisplayName.ToString();
-					}
-				}
-				if (ResName.IsEmpty())
-				{
-					ResName = FString::Printf(TEXT("자원%d"), (int32)Entry.Key);
-				}
-				Lines.Add(FString::Printf(TEXT("[%s] %s %lld개 수집완료"), *CountryName, *ResName, Entry.Value));
-			}
-		}
-	}
-
-	// 2. Factory — completed 라인 수령
+	// 광산은 원자재 창고로 바로 들어오므로 받을 것은 완료된 공장 라인뿐이다.
 	if (FactoryMgr)
 	{
+		// 수령 전에 라인별 안내 문구를 잡아 둔다 — 수령에 성공한 라인은 목록에서 빠지므로 뒤에서 그것으로 성공을 가린다
+		TArray<TTuple<ECountryType, int32, FString>> Candidates;  // Country, LineId, 안내 문구
 		for (ECountryType Country : FactoryMgr->GetActiveCountries())
 		{
 			const FString CountryName = GetCountryDisplay(Country);
-			TArray<TTuple<int32, FString, int64>> PerLineSummary;  // LineId, ProductName, Qty
 			for (const FWorldFactoryLineState& Line : FactoryMgr->GetActiveLines(Country))
 			{
 				FWorldFactoryLineState LazyState;
@@ -155,26 +118,39 @@ void UWorldMapBottomWidget::OnCollectAllClicked()
 					const FString ProductName = LazyState.ProductName.IsEmpty()
 						? FString::Printf(TEXT("제품 %d"), LazyState.ProductIndex)
 						: LazyState.ProductName.ToString();
-					PerLineSummary.Add(MakeTuple(Line.LineId, ProductName, LazyState.CurrentQty));
+					Candidates.Add(MakeTuple(Country, Line.LineId,
+						FString::Printf(TEXT("[%s] %s %lld개 수집 완료"), *CountryName, *ProductName, LazyState.CurrentQty)));
 				}
 			}
-			for (const TTuple<int32, FString, int64>& Entry : PerLineSummary)
+		}
+
+		// 일괄 수령 경로 — 라인마다 저장하지 않고 끝에서 한 번만 저장한다
+		if (!Candidates.IsEmpty())
+		{
+			OverseasActions::ClaimAll(GI);
+		}
+		for (const TTuple<ECountryType, int32, FString>& Candidate : Candidates)
+		{
+			FWorldFactoryLineState AfterClaim;
+			if (!FactoryMgr->GetLineState(Candidate.Get<0>(), Candidate.Get<1>(), AfterClaim))
 			{
-				FactoryMgr->ClaimLine(Country, Entry.Get<0>());
-				Lines.Add(FString::Printf(TEXT("[%s] %s %lld개 수집완료"),
-					*CountryName, *Entry.Get<1>(), Entry.Get<2>()));
+				Lines.Add(Candidate.Get<2>());
 			}
 		}
 	}
 
 	if (Lines.Num() == 0)
 	{
-		UIMgr->ShowNotification(FText::FromString(TEXT("수집할 게 없습니다")), 3.0f, ENotificationType::Normal);
+		UIMgr->ShowNotification(FText::FromString(TEXT("받을 완제품이 없습니다")), 3.0f, ENotificationType::Normal);
 		return;
 	}
 
 	const FString Summary = FString::Join(Lines, TEXT("\n"));
-	UIMgr->ShowNotification(FText::FromString(Summary), 3.0f, ENotificationType::Success);
+	if (USoundManagerSubsystem* SoundMgr = GI->GetSubsystem<USoundManagerSubsystem>())
+	{
+		SoundMgr->PlaySound(TEXT("Production_Claim"));
+	}
+	UIMgr->ShowNotification(FText::FromString(Summary), 3.0f, ENotificationType::Success, false);
 }
 
 void UWorldMapBottomWidget::BindCollectBadgeEvents()
@@ -182,13 +158,6 @@ void UWorldMapBottomWidget::BindCollectBadgeEvents()
 	UGameInstance* GI = GetGameInstance();
 	if (!GI) return;
 
-	if (UMineManager* MineMgr = GI->GetSubsystem<UMineManager>())
-	{
-		MineMgr->OnLineCreated.AddUniqueDynamic(this, &UWorldMapBottomWidget::HandleMineLineCreated);
-		MineMgr->OnLineSaturated.AddUniqueDynamic(this, &UWorldMapBottomWidget::HandleMineLineSaturated);
-		MineMgr->OnResourceClaimed.AddUniqueDynamic(this, &UWorldMapBottomWidget::HandleMineResourceClaimed);
-		MineMgr->OnUpgradeChanged.AddUniqueDynamic(this, &UWorldMapBottomWidget::HandleMineUpgradeChanged);
-	}
 	if (UWorldFactoryManager* FactoryMgr = GI->GetSubsystem<UWorldFactoryManager>())
 	{
 		FactoryMgr->OnLineStarted.AddUniqueDynamic(this, &UWorldMapBottomWidget::HandleFactoryLineStarted);
@@ -208,13 +177,6 @@ void UWorldMapBottomWidget::UnbindCollectBadgeEvents()
 	UGameInstance* GI = GetGameInstance();
 	if (!GI) return;
 
-	if (UMineManager* MineMgr = GI->GetSubsystem<UMineManager>())
-	{
-		MineMgr->OnLineCreated.RemoveDynamic(this, &UWorldMapBottomWidget::HandleMineLineCreated);
-		MineMgr->OnLineSaturated.RemoveDynamic(this, &UWorldMapBottomWidget::HandleMineLineSaturated);
-		MineMgr->OnResourceClaimed.RemoveDynamic(this, &UWorldMapBottomWidget::HandleMineResourceClaimed);
-		MineMgr->OnUpgradeChanged.RemoveDynamic(this, &UWorldMapBottomWidget::HandleMineUpgradeChanged);
-	}
 	if (UWorldFactoryManager* FactoryMgr = GI->GetSubsystem<UWorldFactoryManager>())
 	{
 		FactoryMgr->OnLineStarted.RemoveDynamic(this, &UWorldMapBottomWidget::HandleFactoryLineStarted);
@@ -255,37 +217,11 @@ void UWorldMapBottomWidget::RefreshCollectBadge()
 
 	World->GetTimerManager().ClearTimer(CollectBadgeEtaHandle);
 
-	UMineManager* MineMgr = GI->GetSubsystem<UMineManager>();
 	UWorldFactoryManager* FactoryMgr = GI->GetSubsystem<UWorldFactoryManager>();
 
 	// 판정식은 OnCollectAllClicked 의 수령 조건과 글자 그대로 같아야 한다 — 갈리면 눌러도 0개인 거짓 약속이 된다.
 	const bool bAnyReady = OverseasActions::CountAllPending(GI) > 0;
 	double NextEtaSec = TNumericLimits<double>::Max();
-
-	if (MineMgr)
-	{
-		for (ECountryType Country : MineMgr->GetActiveCountries())
-		{
-			if (MineMgr->IsAutoClaimEnabled(Country)) continue;
-			const double RateMul = static_cast<double>(MineMgr->GetRateMultiplier(Country));
-			for (const FMineLineState& Line : MineMgr->GetMineLines(Country))
-			{
-				FMineLineState LazyState;
-				if (!MineMgr->GetLineState(Country, Line.Resource, LazyState)) continue;
-				if (LazyState.CurrentQty > 0)
-				{
-					continue;
-				}
-
-				const double RatePerSec = static_cast<double>(LazyState.BaseRatePerSecond) * RateMul;
-				const int64 LineMax = MineMgr->GetEffectiveMaxStorage(Country, Line.Resource);
-				if (RatePerSec <= 0.0 || LineMax <= 0) continue;
-
-				NextEtaSec = FMath::Min(NextEtaSec,
-					(1.0 - static_cast<double>(LazyState.PendingFraction)) / RatePerSec);
-			}
-		}
-	}
 
 	if (FactoryMgr)
 	{

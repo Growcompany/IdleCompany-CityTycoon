@@ -15,10 +15,15 @@
 #include "HAL/IConsoleManager.h"
 #include "Kismet/GameplayStatics.h"
 #include "Materials/MaterialInterface.h"
+#include "RenderUtils.h"
 #include "SceneView.h"
 #include "StaticMeshResources.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogAmbientBatch, Log, All);
+
+static TAutoConsoleVariable<int32> CVarAmbientBatchMode(
+	TEXT("cg.AmbientBatch.Mode"), -1,
+	TEXT("-1 = GPUScene 이 있는 플랫폼에서만 움직이는 수면 소품을 ISM 으로 묶는다(기본), 0 = 묶지 않음, 1 = 항상 묶음. 맵을 다시 열 때 적용."));
 
 namespace
 {
@@ -37,7 +42,13 @@ bool UAmbientMeshBatchSubsystem::ShouldCreateSubsystem(UObject* InOuter) const
 		return false;
 	}
 	const UWorld* OuterWorld = Cast<UWorld>(InOuter);
-	return OuterWorld && OuterWorld->IsGameWorld();
+	if (!OuterWorld || !OuterWorld->IsGameWorld())
+	{
+		return false;
+	}
+	// GPUScene 이 없으면 인스턴스 하나만 바꿔도 묶음 전체를 매 프레임 다시 만들고 칸 대응이 어긋나 깜빡인다 — 원본 액터가 각자 그리게 둔다.
+	const int32 Mode = CVarAmbientBatchMode.GetValueOnGameThread();
+	return Mode > 0 || (Mode < 0 && UseGPUScene(GMaxRHIShaderPlatform, OuterWorld->GetFeatureLevel()));
 }
 
 void UAmbientMeshBatchSubsystem::OnWorldBeginPlay(UWorld& InWorld)

@@ -7,7 +7,6 @@
 #include "Engine/DataTable.h"
 #include "Engine/StreamableManager.h"
 #include "Table/BuildableCardTable.h"
-#include "Table/EmployeeCardTable.h"
 #include "Enum/InteractableType.h"
 #include "Enum/WidgetType.h"
 #include "Enum/ResourceType.h"
@@ -31,14 +30,12 @@
 #include "Table/WorkstationTable.h"
 #include "Table/TierRankTitleTable.h"
 #include "Table/UIIconData.h"
-#include "Table/MoneyVFXTable.h"
 #include "Table/ProjectDataTable.h"
 #include "Table/ProjectGenreTable.h"
 #include "Table/IndustryProfileTable.h"
 #include "Table/CriticDisplayTable.h"
 #include "Table/ReviewCommentTable.h"
 #include "Enum/ProductionDiscipline.h"
-#include "Table/BoostGambleTable.h"
 #include "Table/VFXTable.h"
 #include "Table/TierUnlockData.h"
 #include "Table/CountryInfoTable.h"
@@ -54,9 +51,10 @@
 #include "Table/CompanyFeatureUnlockTable.h"
 #include "Table/SideDungeonLootTable.h"
 #include "Table/SkylineFloorTable.h"
+#include "Table/SkylineTowerTable.h"
+#include "Table/SkylineTenantTable.h"
 #include "Table/TrainingCourseTable.h"
 #include "Table/TrainingTopicTable.h"
-#include "Table/FusionProjectTable.h"
 #include "Table/LiveOpsTables.h"
 #include "Table/PanelIntroTable.h"
 #include "Table/HelpTable.h"
@@ -69,7 +67,6 @@
 #include "Table/QualityGradeDisplayTable.h"
 #include "Table/EmployeePotentialDisplayTable.h"
 #include "Table/TradeOrderTierDisplayTable.h"
-#include "Table/ProjectModeDisplayTable.h"
 #include "Table/StepDisplayNameTable.h"
 #include "Table/DisciplineDisplayTable.h"
 #include "Table/UIVFXTexTable.h"
@@ -80,6 +77,7 @@
 #include "Table/TradeOrderBalanceTable.h"
 #include "Table/MarketBalanceTable.h"
 #include "Table/InstantFinishBalanceTable.h"
+#include "Table/AccelerationTicketTable.h"
 #include "Data/BuildingEnhancementData.h"
 #include "Data/WorldFactoryUpgradeData.h"
 #include "Data/MineUpgradeData.h"
@@ -91,11 +89,14 @@
 #include "Table/OfficeStarterPresetTable.h"
 #include "Table/EventChoiceIconTable.h"
 #include "Table/CityPlotData.h"
+#include "Table/CityMapPlotRow.h"
+#include "Data/CityMapConfig.h"
 #include "Table/CityDressingData.h"
 #include "Table/CityCompanyData.h"
 #include "Table/EmployeeEquipmentTable.h"
 #include "Table/GachaBoxVisualTable.h"
 #include "Table/GachaIconBoundsTable.h"
+#include "Table/GachaOddsTable.h"
 #include "TableManagerSubsystem.generated.h"
 
 UCLASS()
@@ -130,6 +131,12 @@ public:
     const FGachaBoxVisualRow* GetGachaBoxVisual(EGachaBoxType BoxType) const;
     const FGachaIconBoundsRow* GetGachaIconBounds(const FSoftObjectPath& TexturePath) const;
 
+    // 뽑기 확률·천장 표 (행 이름 = GachaOddsRows). 행이 없으면 nullptr + Warning ― 코드 폴백 값 없음
+    const FGachaRarityOddsRow* FindGachaRarityOdds(FName RowId) const;
+    const FGachaPityRuleRow* FindGachaPityRule(FName RowId) const;
+    // Recruit_Normal_HR* 행을 HRAnchor 오름차순으로. 포인터는 다음 InitializeGachaOddsTables 전까지 유효
+    TArray<const FGachaRarityOddsRow*> GetRecruitNormalAnchors() const;
+
     /** Subsystem 초기화 */
     virtual void Initialize(FSubsystemCollectionBase& Collection) override;
     virtual void Deinitialize() override;
@@ -144,10 +151,6 @@ public:
 
     UFUNCTION(BlueprintCallable, Category = "Build")
     bool GetBuildableInfo(FName RowName, FBuildableCardTable& OutInfo) const;
-
-    // EmployeeCard
-    UFUNCTION(BlueprintCallable, Category = "Build")
-    TArray<FEmployeeCardTable> GetEmployeeCardInfos() const;
 
     // Interactable
 
@@ -264,16 +267,6 @@ public:
     UFUNCTION(BlueprintCallable, Category = "Workstation")
     TArray<FWorkstationCardTable> GetWorkstationCardsByType(EWorkstationType InWorkstationType) const;
 
-    // Workstation Item Skin Data
-    UFUNCTION(BlueprintCallable, Category = "Workstation")
-    TArray<FWorkstationItemSkinData> GetWorkstationItemSkinInfos() const;
-
-    UFUNCTION(BlueprintCallable, Category = "Workstation")
-    FWorkstationItemSkinData GetWorkstationItemSkinInfo(FName RowName, bool& bOutSuccess) const;
-
-    UFUNCTION(BlueprintCallable, Category = "Workstation")
-    TArray<FWorkstationItemSkinData> GetWorkstationItemSkinsBySlot(EWorkstationSlot Slot) const;
-
     /** 책상 선형 업그레이드 행. 누락 시 nullptr이며 코드 폴백을 만들지 않는다. */
     const FComputerSetupLevelData* FindWorkstationSetupLevelData(EComputerSetupLevel Level) const;
 
@@ -285,10 +278,6 @@ public:
 
     UFUNCTION(BlueprintCallable, Category = "UI Icon")
     TArray<FUIIconData> GetUIIconsByCategory(EUIIconCategory Category) const;
-
-    // Money VFX Data
-    UFUNCTION(BlueprintCallable, Category = "VFX")
-    FMoneyVFXTable GetMoneyVFXByAmount(int32 Amount, bool& bOutSuccess) const;
 
     // General VFX Data
     UFUNCTION(BlueprintCallable, Category = "VFX")
@@ -316,6 +305,16 @@ public:
     // Menu Unlock Data
     UFUNCTION(BlueprintCallable, Category = "Menu")
     FMenuUnlockData GetMenuUnlockData(FName ButtonName, bool& bOutSuccess) const;
+
+    // 아이템 해금 ― DT_MenuUnlock 에 아이템 enum 이름과 같은 행이 있으면 그 본사 레벨부터 쓰고 살 수 있다.
+    // 행이 없으면 일반 상품은 열림, 해금 행을 전제하는 아이템(ItemUnlockRules::RequiresUnlockRow)은 잠김 + Warning.
+    // 보상으로 받는 것은 막지 않는다.
+    bool IsItemUnlocked(EItemType ItemType) const;
+    // 상점 행 해금 = 대표 아이템과 지급하는 모든 아이템(묶음 구성품)이 해금됐다. 진열 필터와 구매 재확인이 같이 쓴다 ―
+    // 서버도 지급 아이템마다 해금을 본다(routes/shop.ts, 잠기면 409 NOT_CLAIMABLE)
+    bool IsShopRowUnlocked(const FShopItemTable& Row) const;
+    // 아이템 해금 행(없으면 bOutFound=false). 잠금 안내의 레벨 문구용
+    FMenuUnlockData GetItemUnlockData(EItemType ItemType, bool& bOutFound) const;
 
     // Profile Image Data
     UFUNCTION(BlueprintCallable, Category = "Profile")
@@ -353,9 +352,6 @@ public:
     bool GetCompanyFeatureUnlock(FName FeatureKey, FCompanyFeatureUnlockTable& OutData) const;
     const TArray<FName>& GetBusinessTripCardOrder() const { return BusinessTripCardOrder; }
 
-    bool GetFusionProject(const FName& FusionKey, FFusionProjectTable& OutData) const;
-    const TArray<FName>& GetFusionProjectOrder() const { return FusionProjectOrder; }
-
     // 사이드 컨텐츠 드랍표 (DT_SideDungeonLoot, TableKey 별). 없으면 빈 배열
     const TArray<FSideDungeonLootRow>& GetSideDungeonLootRows(const FName& TableKey) const;
 
@@ -372,11 +368,19 @@ public:
 
     int32 GetSkylineMaxFloor() const;
 
+    // 스카이라인 탑 (DT_SkylineTower). 키는 SortOrder 오름차순
+    TArray<FName> GetSkylineTowerKeys() const { return SkylineTowerOrder; }
+    const FSkylineTowerRow* GetSkylineTower(FName TowerKey) const { return SkylineTowers.Find(TowerKey); }
+
+    // 스카이라인 입주사 (DT_SkylineTenant), DT 행 순서. 산업 = None 행 + 그 산업 행 / None(콜라보 타워) = 전체 행
+    TArray<FName> GetSkylineTenantKeys(ECompanyType Industry) const;
+    const FSkylineTenantRow* GetSkylineTenant(FName TenantKey) const { return SkylineTenants.Find(TenantKey); }
+
     // 출석 보상표 (DT_Attendance — Day 1~28). 없으면 false
     bool GetAttendanceRow(int32 Day, FAttendanceTable& OutData) const;
     int32 GetAttendanceRowCount() const { return AttendanceRows.Num(); }
 
-    // 라이브옵스 콘텐츠 기본값 (DT_LiveOpsEvent / Notice / Mail — DT 행 순서). TitleData 가 오면 그쪽이 덮는다
+    // 라이브옵스 콘텐츠 기본값 (DT_LiveOpsEvent / Notice / Mail — DT 행 순서). 서버 운영 콘텐츠(config/liveops)가 오면 키 단위로 그쪽이 덮는다
     const TArray<FLiveOpsEventDef>& GetLiveOpsEvents() const { return LiveOpsEvents; }
     const TArray<FLiveOpsNoticeDef>& GetLiveOpsNotices() const { return LiveOpsNotices; }
     const TArray<FLiveOpsMailDef>& GetLiveOpsMails() const { return LiveOpsMails; }
@@ -435,6 +439,9 @@ public:
     UFUNCTION(BlueprintCallable, Category = "Project")
     TArray<FProjectData> GetProjectsByCompanyType(ECompanyType CompanyType) const;
 
+    // 위와 같은 목록(ProjectIndex 오름차순)을 복사 없이 참조로 돌려준다. 매 프레임 판정처럼 자주 도는 C++ 경로용.
+    const TArray<FProjectData>& GetProjectsByCompanyTypeRef(ECompanyType CompanyType) const;
+
     // ===== GDS Core Loop 데이터층 (착수 발견형) =====
 
     // 해당 산업에서 UnlockTier <= Tier 인 장르 목록 (착수 화면 발견형 노출용).
@@ -474,10 +481,6 @@ public:
         const TSet<FName>& ActiveContexts, int32 Count, const FReviewTokenValues& Tokens,
         TArray<FText>& OutNicks, TArray<FText>& OutComments) const;
 
-    // 산업에 맞는 부스트 도박 시나리오 1개 랜덤 반환. 매칭 행 없으면 false (트리거 스킵).
-    UFUNCTION(BlueprintCallable, Category = "Project")
-    bool GetRandomBoostGamble(ECompanyType Industry, FBoostGambleRow& OutRow) const;
-
     // 무역 주문서 밸런스 (단일 row "Default" 캐시본)
     UFUNCTION(BlueprintPure, Category = "Balance")
     const FTradeOrderBalanceData& GetTradeOrderBalance() const { return TradeOrderBalanceCache; }
@@ -486,6 +489,7 @@ public:
     const FMarketBalanceData& GetMarketBalance() const { return MarketBalanceCache; }
 
     bool GetInstantFinishBalance(FName FacilityType, FInstantFinishBalanceTable& OutData) const;
+    bool GetAccelerationTicket(FAccelerationTicketTable& OutData) const;
 
     // Department Display Name (산업별 부서 표시명)
     // 매핑 없으면 게임 기본값으로 폴백 (DepartmentToString)
@@ -511,10 +515,6 @@ public:
     // Trade Order Tier Label / Color (긴급/VIP/일반)
     UFUNCTION(BlueprintPure, Category = "TradeOrder")
     bool GetTradeOrderTierDisplay(ETradeOrderTier Tier, FText& OutLabel, FLinearColor& OutColor) const;
-
-    // Project Mode Prefix / Suffix (수주/자체개발)
-    UFUNCTION(BlueprintPure, Category = "Project")
-    bool GetProjectModeDisplay(EProjectMode Mode, FString& OutPrefix, FString& OutSuffix) const;
 
     // Step Display Name (산업 × variant × step → 표시명)
     // 1) {CompanyType}_{Variant} 우선 lookup
@@ -545,6 +545,9 @@ public:
     UFUNCTION(BlueprintCallable, Category = "Shop")
     bool GetShopItemRow(FName RowName, FShopItemTable& OutRow) const;
 
+    // 복사 없이 캐시 행을 가리킨다(카드마다 매번 부르는 판정용). 없으면 Warning 후 nullptr. 호출 범위 안에서만 쥘 것
+    const FShopItemTable* FindShopItemRow(FName RowName) const;
+
     // EItemType → 아이콘 (DT_ShopItem 역참조). 못 찾으면 nullptr + bOutFound=false.
     UFUNCTION(BlueprintCallable, Category = "Shop")
     UTexture2D* GetItemIcon(EItemType ItemType, bool& bOutFound) const;
@@ -557,9 +560,12 @@ public:
     UFUNCTION(BlueprintCallable, Category = "Shop")
     bool GetShopItemByItemType(EItemType ItemType, FShopItemTable& OutRow) const;
 
-    // 탭별 상품 RowName 목록 (SortOrder 오름차순)
+    // 탭별 진열 상품 RowName 목록 (해금된 아이템만, SortOrder 오름차순)
     UFUNCTION(BlueprintCallable, Category = "Shop")
     TArray<FName> GetShopItemRowsForTab(EShopTab Tab) const;
+
+    // 탭의 상품 RowName 전부 (해금 여부 무관, 순서 무관) ― 기간 구매 횟수 리셋처럼 진열과 상관없이 모든 행을 다룰 때
+    TArray<FName> GetAllShopItemRowsForTab(EShopTab Tab) const;
 
     // TableKey(Low/Mid/High)의 드랍 후보 목록. 없으면 nullptr
     const TArray<FLaunchLootTable>* GetLaunchLootEntries(FName TableKey) const;
@@ -641,6 +647,17 @@ public:
     UFUNCTION(BlueprintCallable, Category = "City Plot")
     void GetAllCityPlotRows(TArray<FName>& OutIds) const;
 
+    // ========== City Map (도시 지도) ==========
+
+    // 지도에 그릴 부지 사각형. 없으면 nullptr.
+    const FCityMapPlotRow* GetCityMapPlot(FName PlotId) const;
+
+    // SortOrder 오름차순(같으면 PlotId 사전순)
+    void GetAllCityMapPlotIds(TArray<FName>& Out) const;
+
+    // DA_CityMapConfig 가 없으면 nullptr
+    const UCityMapConfig* GetCityMapConfig() const;
+
     // ========== City Dressing (도시 거리·빈 부지 소품) ==========
 
     // PresetId → SlotId 순으로 정렬된 전체 패치 슬롯. 누락 행/메시는 호출자가 fail-closed로 건너뛴다.
@@ -652,6 +669,9 @@ public:
     // BuildingKey(BP_MB### 파싱값)로 회사 데이터 조회. 없으면 bOk=false + 기본값.
     UFUNCTION(BlueprintCallable, Category = "City Company")
     bool GetCityCompanyData(int32 BuildingKey, FCityCompanyData& OutData) const;
+
+    // 업종 칩·글리프·색. 회사 행의 IndustryLabelKR 이 있으면 그 행이, 없으면 DT_CompanyInfo 가 정한다. 둘 다 없으면 false.
+    bool GetCityCompanyIndustryLook(const FCityCompanyData& Company, FCityCompanyIndustryLook& OutLook) const;
 
 private:
 #if WITH_DEV_AUTOMATION_TESTS
@@ -688,15 +708,6 @@ private:
     TMap<FName, FBuildableCardTable> BuildTable;
 
     void InitializeBuildableTable();
-
-    // EmployeeCard에서 사용하는 정보
-    UPROPERTY(EditDefaultsOnly, Category = "EmployeeData")
-    UDataTable* EmployeeCardDataTable = nullptr;
-
-    UPROPERTY()
-    TMap<FName, FEmployeeCardTable> EmployeeCardTable;
-
-    void InitializeEmployeeCardTable();
 
     // Interactable Data Tables
     UPROPERTY(EditAnywhere, Category = "Data Tables")
@@ -817,13 +828,6 @@ private:
     UPROPERTY()
     TMap<FName, FWorkstationCardTable> WorkstationCardTable;
 
-    // Workstation Item Skin Data Table
-    UPROPERTY(EditAnywhere, Category = "Workstation")
-    UDataTable* WorkstationItemSkinDataTable = nullptr;
-
-    UPROPERTY()
-    TMap<FName, FWorkstationItemSkinData> WorkstationItemSkinTable;
-
     UPROPERTY()
     UDataTable* WorkstationSetupLevelDataTable = nullptr;
 
@@ -842,13 +846,6 @@ private:
 
     UPROPERTY()
     TMap<FName, FUIIconData> UIIconTable;
-
-    // Money VFX Data Table
-    UPROPERTY(EditAnywhere, Category = "VFX")
-    UDataTable* MoneyVFXDataTable = nullptr;
-
-    UPROPERTY()
-    TArray<FMoneyVFXTable> MoneyVFXTable;
 
     // Game Project Data Tables (산업별 6종 분리)
     // NOTE: 과거엔 Game 산업만 로드했으나, 모든 산업을 로드해야 TradeOrder/WorldMap 에서
@@ -875,6 +872,10 @@ private:
     // Key = FIntPoint(static_cast<int32>(CompanyType), ProjectIndex)
     UPROPERTY()
     TMap<FIntPoint, FProjectData> AllProjectTable;
+
+    // AllProjectTable 의 산업별 목록(ProjectIndex 오름차순). 같은 초기화에서 만든다.
+    // UHT는 중첩 컨테이너를 반영하지 못한다. 값은 UObject 강참조가 없는 행이다.
+    TMap<ECompanyType, TArray<FProjectData>> ProjectsByCompanyType;
 
     // ===== GDS Core Loop 데이터층 (착수 발견형) =====
 
@@ -925,15 +926,6 @@ private:
 
     static FString ApplyReviewTokens(const FString& In, const FReviewTokenValues& Tokens);
 
-    // Boost Gamble (부스트 도박 시나리오 풀 — 산업 인격)
-    UPROPERTY()
-    UDataTable* BoostGambleDataTable = nullptr;
-
-    UPROPERTY()
-    TArray<FBoostGambleRow> BoostGambleRows;
-
-    void InitializeBoostGambleTable();
-
     // Trade Order 밸런스 — 단일 row 직접 캐시
     UPROPERTY()
     UDataTable* TradeOrderBalanceDataTable = nullptr;
@@ -950,6 +942,11 @@ private:
 
     UPROPERTY()
     UDataTable* InstantFinishBalanceDataTable = nullptr;
+
+    UPROPERTY()
+    UDataTable* AccelerationTicketDataTable = nullptr;
+
+    TOptional<FAccelerationTicketTable> AccelerationTicketCache;
 
     UPROPERTY()
     TMap<FName, FInstantFinishBalanceTable> InstantFinishBalanceCache;
@@ -996,11 +993,6 @@ private:
     TArray<FName> BusinessTripCardOrder;
 
     UPROPERTY()
-    TObjectPtr<UDataTable> FusionProjectDataTable = nullptr;
-    TMap<FName, FFusionProjectTable> FusionProjectMap;
-    TArray<FName> FusionProjectOrder;
-
-    UPROPERTY()
     TObjectPtr<UDataTable> SideDungeonLootDataTable = nullptr;
     TMap<FName, TArray<FSideDungeonLootRow>> SideDungeonLootMap;
 
@@ -1016,6 +1008,19 @@ private:
     UPROPERTY()
     TObjectPtr<UDataTable> SkylineFloorDataTable = nullptr;
     TArray<FSkylineFloorRow> SkylineFloorBands;       // MinFloor 오름차순
+
+    UPROPERTY()
+    TObjectPtr<UDataTable> SkylineTowerDataTable = nullptr;
+    TMap<FName, FSkylineTowerRow> SkylineTowers;
+    TArray<FName> SkylineTowerOrder;                  // SortOrder 오름차순
+
+    UPROPERTY()
+    TObjectPtr<UDataTable> SkylineTenantDataTable = nullptr;
+    TMap<FName, FSkylineTenantRow> SkylineTenants;
+    TArray<FName> SkylineTenantOrder;                 // DT 행 순서
+
+    friend struct FSkylineTableTestAccessor;
+    friend struct FSkylineSubsystemTestAccessor;
 
     void InitializeSideContentTables();
 
@@ -1118,13 +1123,6 @@ private:
     UPROPERTY()
     TMap<ETradeOrderTier, FTradeOrderTierDisplayRow> TradeOrderTierDisplayMap;
 
-    // Project Mode Display Data Table
-    UPROPERTY(EditAnywhere, Category = "Project")
-    UDataTable* ProjectModeDisplayDataTable = nullptr;
-
-    UPROPERTY()
-    TMap<EProjectMode, FProjectModeDisplayRow> ProjectModeDisplayMap;
-
     // Step Display Name Data Table (산업 × variant × step → 표시명)
     UPROPERTY(EditAnywhere, Category = "StepDisplay")
     UDataTable* StepDisplayNameDataTable = nullptr;
@@ -1170,6 +1168,7 @@ private:
     TMap<FName, FShopItemTable> ShopItemMap;
 
     void InitializeShopItemTable();
+    friend struct FShopUnlockTableTestAccessor;
 
     // 출시 전리품 드랍 DataTable (TableKey별 엔트리 캐시)
     UPROPERTY()
@@ -1268,6 +1267,18 @@ private:
 
     void InitializeCityPlotTable();
 
+    // City Map DataTable (지도 위 부지 사각형) + 지도 설정 DataAsset
+    UPROPERTY()
+    UDataTable* CityMapPlotDataTable = nullptr;
+
+    UPROPERTY()
+    TMap<FName, FCityMapPlotRow> CityMapPlotMap;
+
+    UPROPERTY()
+    TObjectPtr<UCityMapConfig> CityMapConfig = nullptr;
+
+    void InitializeCityMapTables();
+
     // City Dressing DataTable (빈 부지 패치 슬롯). 직렬화된 Mesh 소프트 참조는 쿠커가 따라간다.
     UPROPERTY()
     UDataTable* CityDressingDataTable = nullptr;
@@ -1315,6 +1326,9 @@ private:
     UPROPERTY()
     TMap<FName, FMenuUnlockData> MenuUnlockTable;
 
+    // 해금 행을 전제하는 아이템의 행 누락 경고는 아이템마다 한 번만 찍는다(상점 갱신·자동 재출시 틱이 매번 묻는다)
+    mutable TSet<EItemType> MissingUnlockRowWarned;
+
     // Profile Image Data Table
     UPROPERTY()
     UDataTable* ProfileImageDataTable = nullptr;
@@ -1356,15 +1370,14 @@ private:
     void InitializeDecorationCatalog();
     void InitializeDecorationDataTable();
     void InitializeWorkstationCardTable();
-    void InitializeWorkstationItemSkinTable();
     void InitializeWorkstationSetupLevelTable();
     void InitializeWorkstationUpgradeTable();
     void InitializeUIIconTable();
-    void InitializeMoneyVFXTable();
     void InitializeGameProjectTable();
     void InitializeTradeOrderBalanceTable();
     void InitializeMarketBalanceTable();
     void InitializeInstantFinishBalanceTable();
+    void InitializeAccelerationTicketTable();
     void InitializeVFXTable();
     void InitializeTierUnlockTable();
     void InitializeCountryInfoTable();
@@ -1375,7 +1388,6 @@ private:
     void InitializeQualityGradeDisplayTable();
     void InitializeEmployeePotentialDisplayTables();
     void InitializeTradeOrderTierDisplayTable();
-    void InitializeProjectModeDisplayTable();
     void InitializeStepDisplayNameTable();
     void InitializeDisciplineDisplayTable();
     void InitializeUIVFXTexTable();
@@ -1408,5 +1420,12 @@ private:
     UPROPERTY() TObjectPtr<UDataTable> GachaIconBoundsDataTable = nullptr;
     UPROPERTY() TMap<FSoftObjectPath, FGachaIconBoundsRow> GachaIconBoundsTable;
     void InitializeGachaIconBoundsTable();
+
+    friend struct FGachaOddsTableTestAccessor;
+    UPROPERTY() TObjectPtr<UDataTable> GachaRarityOddsDataTable = nullptr;
+    UPROPERTY() TMap<FName, FGachaRarityOddsRow> GachaRarityOdds;
+    UPROPERTY() TObjectPtr<UDataTable> GachaPityRuleDataTable = nullptr;
+    UPROPERTY() TMap<FName, FGachaPityRuleRow> GachaPityRules;
+    void InitializeGachaOddsTables();
 
 };

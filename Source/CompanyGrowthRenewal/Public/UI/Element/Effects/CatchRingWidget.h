@@ -85,4 +85,7 @@ private:
 	UButton* HitButton = nullptr;
 
 	TWeakObjectPtr<AOfficeworker> Worker;
+
+	// 앵커 직원의 반응 컴포넌트 — 매 틱 끌기 판정에 쓰므로 직원이 바뀔 때만 찾아 둔다
+	TWeakObjectPtr<UEmployeeReactionComponent> WorkerReaction;
 };

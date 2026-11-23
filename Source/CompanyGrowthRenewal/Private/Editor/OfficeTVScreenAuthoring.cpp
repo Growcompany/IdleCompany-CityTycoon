@@ -29,6 +29,12 @@ namespace OfficeTVScreenAuthoring
 			UE_LOG(LogTemp, Error, TEXT("[OfficeTV] DT_WidgetClass or UIE_OfficeTVScreen is missing"));
 			return;
 		}
+		// 이 에디터에 남은 미저장 편집까지 비교 기준이 되어 같이 저장되지 않게 한다
+		if (Table->GetOutermost()->IsDirty())
+		{
+			UE_LOG(LogTemp, Error, TEXT("[OfficeTV] DT_WidgetClass has unsaved changes; save or discard them first"));
+			return;
+		}
 
 		const FName RowKey(TEXT("OfficeTVScreen"));
 		for (const TPair<FName, uint8*>& Pair : Table->GetRowMap())
@@ -81,6 +87,8 @@ namespace OfficeTVScreenAuthoring
 		Package->MarkPackageDirty();
 		FSavePackageArgs SaveArgs;
 		SaveArgs.TopLevelFlags = RF_Public | RF_Standalone;
+		// 기본값 GError 는 저장 실패(파일 잠김·읽기 전용)에서 에디터를 죽인다 ― 경고로 받고 false 를 보고한다
+		SaveArgs.Error = GWarn;
 		const FString Filename = FPackageName::LongPackageNameToFilename(
 			Package->GetName(), FPackageName::GetAssetPackageExtension());
 		const bool bSaved = UPackage::SavePackage(Package, nullptr, *Filename, SaveArgs);

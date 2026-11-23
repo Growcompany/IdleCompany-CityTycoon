@@ -7,13 +7,17 @@
 #include "CommonBorder.h"
 #include "Components/Image.h"
 #include "Components/Button.h"
+#include "Components/PanelWidget.h"
 #include "UI/Element/Buttons/ButtonWidget.h"
 #include "UI/Element/Buttons/CostActionButtonWidget.h"
 #include "UI/Element/Common/ResourceWidget.h"
 #include "Global/GlobalUtilFunctions.h"
 #include "Manager/ResourceItemManager.h"
 #include "Manager/SoundManagerSubsystem.h"
+#include "Manager/SettingsManagerSubsystem.h"
 #include "UI/UISoundTags.h"
+#include "TimerManager.h"
+#include "Rendering/DrawElements.h"
 #include "NiagaraSystemWidget.h"
 #include "NiagaraUIComponent.h"
 
@@ -29,8 +33,60 @@ void UUpgradeSlot::NativeConstruct()
 	Super::NativeConstruct();
 }
 
+void UUpgradeSlot::NativeDestruct()
+{
+	StopPurchaseFeedback();
+	Super::NativeDestruct();
+}
+
+int32 UUpgradeSlot::NativePaint(const FPaintArgs& Args, const FGeometry& AllottedGeometry,
+	const FSlateRect& MyCullingRect, FSlateWindowElementList& OutDrawElements,
+	int32 LayerId, const FWidgetStyle& InWidgetStyle, bool bParentEnabled) const
+{
+	const int32 DrawLayer = Super::NativePaint(Args, AllottedGeometry, MyCullingRect,
+		OutDrawElements, LayerId, InWidgetStyle, bParentEnabled);
+	if (!bPurchaseFeedbackActive || bPurchaseVisualsSuppressed || !IconImage
+		|| !IconImage->IsVisible() || PurchaseFeedbackElapsed >= .42f)
+	{
+		return DrawLayer;
+	}
+	const FGeometry IconGeometry = IconImage->GetCachedGeometry();
+	const FVector2D Size = IconGeometry.GetLocalSize();
+	if (Size.X <= 0.f || Size.Y <= 0.f) return DrawLayer;
+	const float Opacity = FMath::Sin(PI * FMath::Clamp(PurchaseFeedbackElapsed / .42f, 0.f, 1.f))
+		* .8f * InWidgetStyle.GetColorAndOpacityTint().A;
+	const FVector2D Centers[] = {
+		AllottedGeometry.AbsoluteToLocal(IconGeometry.LocalToAbsolute(Size * FVector2D(.2f, .22f))),
+		AllottedGeometry.AbsoluteToLocal(IconGeometry.LocalToAbsolute(Size * FVector2D(.76f, .18f))),
+		AllottedGeometry.AbsoluteToLocal(IconGeometry.LocalToAbsolute(Size * FVector2D(.82f, .72f)))
+	};
+	const double Radius = FMath::Clamp(FMath::Min(Size.X, Size.Y) * .06, 4.0, 8.0);
+	for (int32 Index = 0; Index < 3; ++Index)
+	{
+		const FLinearColor Color = FLinearColor::FromSRGBColor(Index == 1
+			? FColor(255, 215, 130) : FColor(255, 247, 222)).CopyWithNewOpacity(Opacity);
+		TArray<FVector2D> Stroke;
+		Stroke.Add(Centers[Index] + FVector2D(-Radius, 0.f));
+		Stroke.Add(Centers[Index] + FVector2D(Radius, 0.f));
+		FSlateDrawElement::MakeLines(OutDrawElements, DrawLayer + 1, AllottedGeometry.ToPaintGeometry(),
+			Stroke, ESlateDrawEffect::None, Color, true, 1.5f);
+		Stroke.Reset();
+		Stroke.Add(Centers[Index] + FVector2D(0.f, -Radius));
+		Stroke.Add(Centers[Index] + FVector2D(0.f, Radius));
+		FSlateDrawElement::MakeLines(OutDrawElements, DrawLayer + 1, AllottedGeometry.ToPaintGeometry(),
+			Stroke, ESlateDrawEffect::None, Color, true, 1.5f);
+	}
+	return DrawLayer + 1;
+}
+
 void UUpgradeSlot::ApplyDesignTimeSettings()
 {
+	if (IconPlate && IconPlateMaterialOverride)
+	{
+		IconPlate->SetStyle(nullptr);
+		IconPlate->SetBrushFromMaterial(IconPlateMaterialOverride);
+	}
+
 	// 아이콘 설정
 	if (IconImage && Icon.ToSoftObjectPath().IsValid())
 	{
@@ -77,6 +133,7 @@ void UUpgradeSlot::ApplyDesignTimeSettings()
 	{
 		LockedOverlay->SetVisibility(bPreviewLocked ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
 	}
+	ApplyValueRowLockVisibility(bPreviewLocked);
 
 	// 버튼 텍스트 설정
 	if (UpgradeBtn && !ButtonText.IsEmpty())
@@ -88,6 +145,19 @@ void UUpgradeSlot::ApplyDesignTimeSettings()
 	if (SecondaryValueText)
 	{
 		SecondaryValueText->SetVisibility(ESlateVisibility::Collapsed);
+	}
+}
+
+void UUpgradeSlot::ApplyValueRowLockVisibility(bool bIsLocked)
+{
+	if (!bHideValuesWhenLocked || !CurrentValueText)
+	{
+		return;
+	}
+	// 현재 값·화살표·다음 값·증가분은 한 행(부모 상자)에 묶여 있다 ― Hidden 이라 행 높이는 그대로
+	if (UPanelWidget* ValueRow = CurrentValueText->GetParent())
+	{
+		ValueRow->SetVisibility(bIsLocked ? ESlateVisibility::Hidden : ESlateVisibility::SelfHitTestInvisible);
 	}
 }
 
@@ -150,7 +220,10 @@ void UUpgradeSlot::UpdateInfo(int32 Level, float CurrentValue, float NextValue, 
 		// Small percentage gains keep their precision even when totals use compact notation.
 		if (bAbbreviateValue && (ValueUnit != TEXT("%") || FMath::Abs(Value) >= 10.f))
 		{
-			return UGlobalUtilFunctions::AbbreviateNumberFloat(Value);
+			// 금액 슬롯은 1만 미만에서도 원 아래 소수를 내지 않는다(1만 이상 경로와 같은 내림)
+			return bIsInteger
+				? UGlobalUtilFunctions::AbbreviateNumber(static_cast<int64>(FMath::FloorToDouble(Value)))
+				: UGlobalUtilFunctions::AbbreviateNumberFloat(Value);
 		}
 		return bIsInteger
 			? FText::AsNumber(FMath::RoundToInt(Value))
@@ -216,6 +289,7 @@ void UUpgradeSlot::UpdateInfo(int32 Level, float CurrentValue, float NextValue, 
 	{
 		LockedOverlay->SetVisibility(bIsLocked ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
 	}
+	ApplyValueRowLockVisibility(bIsLocked);
 
 	// 비용 업데이트 및 활성화/비활성화 (UpgradeBtnWidget 사용)
 	if (UpgradeBtn)
@@ -267,6 +341,16 @@ void UUpgradeSlot::SetIconTexture(UTexture2D* InTexture)
 	}
 }
 
+void UUpgradeSlot::SetIconPlateMaterial(UMaterialInterface* InMaterial)
+{
+	IconPlateMaterialOverride = InMaterial;
+	if (IconPlate && IconPlateMaterialOverride)
+	{
+		IconPlate->SetStyle(nullptr);
+		IconPlate->SetBrushFromMaterial(IconPlateMaterialOverride);
+	}
+}
+
 void UUpgradeSlot::SetRuntimePresentation(const FText& InTitle, const FText& InDescription,
 	EResourceType InCostResourceType)
 {
@@ -301,6 +385,11 @@ void UUpgradeSlot::PlayUpgradeEffect(bool bPlaySound)
 		return;
 	}
 
+	PlayUpgradeSound();
+}
+
+void UUpgradeSlot::PlayUpgradeSound()
+{
 	if (UGameInstance* GI = GetGameInstance())
 	{
 		if (USoundManagerSubsystem* SM = GI->GetSubsystem<USoundManagerSubsystem>())
@@ -308,6 +397,154 @@ void UUpgradeSlot::PlayUpgradeEffect(bool bPlaySound)
 			SM->PlayUISound(CGUISoundTags::UpgradeSuccess);
 		}
 	}
+}
+
+void UUpgradeSlot::PlayPurchaseFeedback(bool bPlaySound)
+{
+	if (bPurchaseFeedbackActive || !GetWorld()) return;
+	bPurchaseFeedbackActive = true;
+	bPurchaseVisualsSuppressed = USettingsManagerSubsystem::IsReduceMotion(this);
+	PurchaseFeedbackStartTime = GetWorld()->GetTimeSeconds();
+	PurchaseFeedbackElapsed = 0.f;
+	if (bPurchaseVisualsSuppressed)
+	{
+		if (bPlaySound) PlayUpgradeSound();
+	}
+	else
+	{
+		bPurchaseNiagaraActivated = UpgradeNiagaraEffect != nullptr;
+		PlayUpgradeEffect(bPlaySound);
+	}
+	if (!bPurchaseVisualsSuppressed)
+	{
+		if (IconImage)
+		{
+			IconOriginalTransform = IconImage->GetRenderTransform();
+			IconOriginalPivot = IconImage->GetRenderTransformPivot();
+			IconImage->SetRenderTransformPivot(FVector2D(.5f, .5f));
+			bIconFeedbackCaptured = true;
+		}
+		PlayCurrentValuePulse();
+	}
+	GetWorld()->GetTimerManager().SetTimer(PurchaseFeedbackTimer, this,
+		&UUpgradeSlot::TickPurchaseFeedback, .016f, true);
+	TickPurchaseFeedback();
+}
+
+void UUpgradeSlot::TickPurchaseFeedback()
+{
+	if (!GetWorld())
+	{
+		StopPurchaseFeedback();
+		return;
+	}
+	PurchaseFeedbackElapsed = static_cast<float>(GetWorld()->GetTimeSeconds() - PurchaseFeedbackStartTime);
+	if (!bPurchaseVisualsSuppressed && USettingsManagerSubsystem::IsReduceMotion(this))
+	{
+		bPurchaseVisualsSuppressed = true;
+		if (bIconFeedbackCaptured && IconImage)
+		{
+			IconImage->SetRenderTransform(IconOriginalTransform);
+			IconImage->SetRenderTransformPivot(IconOriginalPivot);
+		}
+		bIconFeedbackCaptured = false;
+		StopCurrentValuePulse();
+		if (bPurchaseNiagaraActivated && UpgradeNiagaraEffect)
+		{
+			UpgradeNiagaraEffect->DeactivateSystem();
+			if (UNiagaraUIComponent* ParticleComponent = UpgradeNiagaraEffect->GetNiagaraComponent())
+			{
+				ParticleComponent->DeactivateImmediate();
+			}
+		}
+		bPurchaseNiagaraActivated = false;
+	}
+	if (PurchaseFeedbackElapsed >= .42f)
+	{
+		StopPurchaseFeedback();
+		return;
+	}
+	if (!bPurchaseVisualsSuppressed && bIconFeedbackCaptured && IconImage)
+	{
+		const float T = FMath::Clamp(PurchaseFeedbackElapsed / .28f, 0.f, 1.f);
+		FWidgetTransform Transform = IconOriginalTransform;
+		Transform.Scale *= 1.f + .1f * FMath::Sin(PI * T);
+		IconImage->SetRenderTransform(Transform);
+	}
+	Invalidate(EInvalidateWidgetReason::Paint);
+}
+
+void UUpgradeSlot::StopPurchaseFeedback()
+{
+	if (GetWorld()) GetWorld()->GetTimerManager().ClearTimer(PurchaseFeedbackTimer);
+	if (bIconFeedbackCaptured && IconImage)
+	{
+		IconImage->SetRenderTransform(IconOriginalTransform);
+		IconImage->SetRenderTransformPivot(IconOriginalPivot);
+	}
+	if (bPurchaseNiagaraActivated && UpgradeNiagaraEffect)
+	{
+		UpgradeNiagaraEffect->DeactivateSystem();
+		if (UNiagaraUIComponent* ParticleComponent = UpgradeNiagaraEffect->GetNiagaraComponent())
+		{
+			ParticleComponent->DeactivateImmediate();
+		}
+	}
+	StopCurrentValuePulse();
+	bPurchaseFeedbackActive = false;
+	bPurchaseVisualsSuppressed = false;
+	bIconFeedbackCaptured = false;
+	bPurchaseNiagaraActivated = false;
+	PurchaseFeedbackElapsed = 0.f;
+	Invalidate(EInvalidateWidgetReason::Paint);
+}
+
+void UUpgradeSlot::PlayCurrentValuePulse()
+{
+	if (!CurrentValueText || !GetWorld() || USettingsManagerSubsystem::IsReduceMotion(this)
+		|| bCurrentValuePulseActive) return;
+	CurrentValueOriginalTransform = CurrentValueText->GetRenderTransform();
+	CurrentValueOriginalPivot = CurrentValueText->GetRenderTransformPivot();
+	CurrentValueText->SetRenderTransformPivot(FVector2D(.5f, .5f));
+	bCurrentValuePulseActive = true;
+	CurrentValuePulseElapsed = 0.f;
+	CurrentValuePulseStartTime = GetWorld()->GetTimeSeconds();
+	GetWorld()->GetTimerManager().SetTimer(CurrentValuePulseTimer, this,
+		&UUpgradeSlot::TickCurrentValuePulse, .016f, true);
+	TickCurrentValuePulse();
+}
+
+void UUpgradeSlot::TickCurrentValuePulse()
+{
+	if (!CurrentValueText || !GetWorld() || USettingsManagerSubsystem::IsReduceMotion(this))
+	{
+		StopCurrentValuePulse();
+		return;
+	}
+	CurrentValuePulseElapsed = static_cast<float>(GetWorld()->GetTimeSeconds() - CurrentValuePulseStartTime);
+	constexpr float Duration = .28f;
+	if (CurrentValuePulseElapsed >= Duration)
+	{
+		StopCurrentValuePulse();
+		return;
+	}
+	const float T = CurrentValuePulseElapsed / Duration;
+	const float Scale = 1.f + .12f * FMath::Sin(PI * T);
+	FWidgetTransform Transform = CurrentValueOriginalTransform;
+	Transform.Scale *= Scale;
+	CurrentValueText->SetRenderTransform(Transform);
+}
+
+void UUpgradeSlot::StopCurrentValuePulse()
+{
+	if (GetWorld()) GetWorld()->GetTimerManager().ClearTimer(CurrentValuePulseTimer);
+	if (bCurrentValuePulseActive && CurrentValueText)
+	{
+		CurrentValueText->SetRenderTransform(CurrentValueOriginalTransform);
+		CurrentValueText->SetRenderTransformPivot(CurrentValueOriginalPivot);
+	}
+	CurrentValuePulseElapsed = 0.f;
+	bCurrentValuePulseActive = false;
 }
 
 UButton* UUpgradeSlot::GetRawButton() const

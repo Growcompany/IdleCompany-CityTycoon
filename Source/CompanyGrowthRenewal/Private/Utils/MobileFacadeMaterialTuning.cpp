@@ -6,7 +6,8 @@
 #include "Materials/MaterialInstance.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
-#include "UObject/UObjectGlobals.h"
+#include "UObject/SoftObjectPath.h"
+#include "UObject/SoftObjectPtr.h"
 
 namespace
 {
@@ -32,8 +33,7 @@ namespace
 			return nullptr;
 		}
 
-		UTextureCube* Loaded = LoadObject<UTextureCube>(
-			nullptr, ReflectionCubemapPath, nullptr, LOAD_NoWarn | LOAD_Quiet);
+		UTextureCube* Loaded = TSoftObjectPtr<UTextureCube>(FSoftObjectPath(ReflectionCubemapPath)).LoadSynchronous();
 		if (!Loaded)
 		{
 			bAssetMissing = true;

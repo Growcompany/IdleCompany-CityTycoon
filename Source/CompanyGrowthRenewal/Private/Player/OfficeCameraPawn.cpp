@@ -1226,61 +1226,16 @@ void AOfficeCameraPawn::ApplyCameraBand(float InPitch, float OutPitch, float InF
 	MovementInputHandler->ApplyZoomSettings(); // 현재 줌값 기준 즉시 반영
 }
 
-FSkylineClimbCameraOffset FSkylineClimbCameraOffset::Compute(const int32 ClearedCount)
-{
-	FSkylineClimbCameraOffset Out;
-	const int32 Count = FMath::Max(0, ClearedCount);
-	Out.LiftCm = FMath::Min(Count * LiftPerFloorCm, MaxLiftCm);
-	Out.PullBackCm = FMath::Min(Count * PullBackPerFloorCm, MaxPullBackCm);
-	return Out;
-}
-
-void AOfficeCameraPawn::SetSkylineClimbFloors(const int32 ClearedCount)
-{
-	TargetClimbOffset = FSkylineClimbCameraOffset::Compute(ClearedCount);
-}
-
-void AOfficeCameraPawn::UpdateSkylineClimbOffset(const float DeltaTime)
-{
-	if (FMath::IsNearlyEqual(AppliedClimbOffset.LiftCm, TargetClimbOffset.LiftCm, 0.5f)
-		&& FMath::IsNearlyEqual(AppliedClimbOffset.PullBackCm, TargetClimbOffset.PullBackCm, 0.5f))
-	{
-		return;
-	}
-
-	const float PreviousLift = AppliedClimbOffset.LiftCm;
-	AppliedClimbOffset.LiftCm =
-		FMath::FInterpTo(AppliedClimbOffset.LiftCm, TargetClimbOffset.LiftCm, DeltaTime, 3.0f);
-	AppliedClimbOffset.PullBackCm =
-		FMath::FInterpTo(AppliedClimbOffset.PullBackCm, TargetClimbOffset.PullBackCm, DeltaTime, 3.0f);
-
-	// 절대 위치가 아니라 증분만 준다 — 초기 프레이밍이 정한 자리를 덮어쓰지 않는다
-	AddActorWorldOffset(FVector(0.0f, 0.0f, AppliedClimbOffset.LiftCm - PreviousLift));
-
-	// 후퇴는 절대값으로 쓴다 — SocketOffset 은 생성자 이후 아무도 안 건드려 기준이 안정적이고,
-	// 줌이 모는 TargetArmLength 를 피해야 보간끼리 싸우지 않는다
-	if (SpringArm)
-	{
-		if (!bClimbSocketBaseCaptured)
-		{
-			ClimbSocketBaseX = SpringArm->SocketOffset.X;
-			bClimbSocketBaseCaptured = true;
-		}
-		SpringArm->SocketOffset.X = ClimbSocketBaseX - AppliedClimbOffset.PullBackCm + AppliedPresentationPullCm;
-	}
-}
-
 void AOfficeCameraPawn::PlayPresentationPullIn(const float Fraction, const float Duration)
 {
 	if (!SpringArm || !GetWorld()) return;
-	if (!bClimbSocketBaseCaptured)
+	if (!bPresentationSocketBaseCaptured)
 	{
-		ClimbSocketBaseX = SpringArm->SocketOffset.X;
-		bClimbSocketBaseCaptured = true;
+		PresentationSocketBaseX = SpringArm->SocketOffset.X;
+		bPresentationSocketBaseCaptured = true;
 	}
 	// 카메라~초점 거리 = 팔 길이 − 소켓 전진량(연출 당김은 빼고 잰다)
-	const float BaseOffsetX = ClimbSocketBaseX - AppliedClimbOffset.PullBackCm;
-	const float ViewDistance = FMath::Max(0.f, SpringArm->TargetArmLength - BaseOffsetX);
+	const float ViewDistance = FMath::Max(0.f, SpringArm->TargetArmLength - PresentationSocketBaseX);
 	PresentationPullFromCm = AppliedPresentationPullCm;
 	PresentationPullToCm = ViewDistance * FMath::Clamp(Fraction, 0.f, 0.5f);
 	PresentationPullDuration = FMath::Max(0.01f, Duration);
@@ -1303,7 +1258,7 @@ void AOfficeCameraPawn::UpdatePresentationPull()
 	const float PullAlpha = FMath::Clamp(static_cast<float>((GetWorld()->GetRealTimeSeconds() - PresentationPullStartTime) / PresentationPullDuration), 0.f, 1.f);
 	const float Eased = 1.f - FMath::Pow(1.f - PullAlpha, 3.f);
 	AppliedPresentationPullCm = FMath::Lerp(PresentationPullFromCm, PresentationPullToCm, Eased);
-	SpringArm->SocketOffset.X = ClimbSocketBaseX - AppliedClimbOffset.PullBackCm + AppliedPresentationPullCm;
+	SpringArm->SocketOffset.X = PresentationSocketBaseX + AppliedPresentationPullCm;
 	if (PullAlpha >= 1.f) PresentationPullStartTime = -1.0;
 }
 
@@ -1324,11 +1279,6 @@ void AOfficeCameraPawn::Tick(float DeltaTime)
 
 	Super::Tick(DeltaTime); // PlayerCamera의 Tick 호출 (MovementInputHandler의 MoveTracking이 경계 처리함)
 
-	// 등반 고도 보간 — 배치/벽편집 중에는 사용자 조작이 우선이다
-	if (!bIsInWallEditMode && !bIsInWorkstationPlacementMode && !bIsInDecorationPlacementMode)
-	{
-		UpdateSkylineClimbOffset(DeltaTime);
-	}
 	UpdatePresentationPull();
 
 	// 벽 편집 모드에서 카메라 회전 보간

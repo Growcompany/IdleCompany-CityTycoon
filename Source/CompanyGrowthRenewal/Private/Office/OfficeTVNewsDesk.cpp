@@ -247,6 +247,12 @@ void UOfficeTVNewsDesk::HandleLevelUp(int32 EmployeeId, int32 NewLevel)
 void UOfficeTVNewsDesk::HandleHire(const FString& EmployeeId)
 {
 	const int32 Id = FCString::Atoi(*EmployeeId);
+	// 이 방송은 초상화 촬영 완료 신호라 기존 직원의 외형 재촬영(사무실 입장 backfill)에도 온다.
+	// 데스크가 이미 아는 직원은 새 식구가 아니다.
+	if (KnownLevels.Contains(Id))
+	{
+		return;
+	}
 	FOfficeTVBroadcastFrame Frame;
 	if (OfficeTVBroadcastSource::BuildNewHire(World.Get(), Id, Frame))
 	{

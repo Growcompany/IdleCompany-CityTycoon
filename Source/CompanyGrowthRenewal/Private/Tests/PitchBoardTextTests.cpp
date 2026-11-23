@@ -162,4 +162,76 @@ bool FCGRRoundsToLevelUpTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FCGRPitchTeamOutlookTipTest,
+	"CGR.Pitch.TeamOutlookTip",
+	EAutomationTestFlags::ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FCGRPitchTeamOutlookTipTest::RunTest(const FString& Parameters)
+{
+	auto R = [](const TCHAR* DiscName, float Score, float Target, int32 Percent)
+	{
+		FOutlookTipRow Out; Out.Name = FText::FromString(DiscName); Out.Score = Score; Out.Target = Target; Out.Percent = Percent; return Out;
+	};
+	const TArray<FOutlookTipRow> Rows = { R(TEXT("기획"), 49.4f, 61.f, 81), R(TEXT("개발"), 112.4f, 73.f, 154) };
+	const FString Base = TEXT("기획  49.4 / 목표 61  81%\n개발  112.4 / 목표 73  154%\n\n필요한 분야가 모두 목표의 50% 이상이면 출시할 수 있습니다.");
+
+	TestEqual(TEXT("장비 없음"), BuildTeamOutlookTip(Rows, .5f, false), Base);
+	TestEqual(TEXT("조건부 장비 줄 추가"), BuildTeamOutlookTip(Rows, .5f, true),
+		Base + TEXT("\n조건부 장비 효과는 예상 점수·등급·수익에 포함되지 않습니다."));
+	// 빈 문자열이어야 툴팁이 안 열린다 — 장비 줄도 혼자 남지 않는다
+	TestEqual(TEXT("행 0개 = 빈 문자열"), BuildTeamOutlookTip(TArray<FOutlookTipRow>(), .5f, true), FString());
+	{
+		const TArray<FOutlookTipRow> Qa = { R(TEXT("QA"), 10.f, 12.5f, 80) };
+		FString FirstLine;
+		FString RestLines;
+		BuildTeamOutlookTip(Qa, .5f, false).Split(TEXT("\n"), &FirstLine, &RestLines);
+		TestEqual(TEXT("목표 비정수 = 소수 1자리"), FirstLine, FString(TEXT("QA  10.0 / 목표 12.5  80%")));
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FCGRPitchBoardTutorialSelectionTest,
+	"CGR.Pitch.TutorialProjectSelection",
+	EAutomationTestFlags::ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FCGRPitchBoardTutorialSelectionTest::RunTest(const FString& Parameters)
+{
+	FPitchBoardEntry Entry;
+	Entry.bHasOutlook = true;
+	Entry.bGateRisk = false;
+	for (int32 RequiredProject : { 1, 2, 3 })
+	{
+		int32 SelectableCount = 0;
+		for (int32 ProjectIndex = 1; ProjectIndex <= 10; ++ProjectIndex)
+		{
+			Entry.ProjectIndex = ProjectIndex;
+			const ETileVerdict Verdict = ClassifyTile(Entry, false, false, RequiredProject);
+			TestEqual(TEXT("목표 외 기획안은 표시하되 잠금"), (int32)Verdict,
+				(int32)(ProjectIndex == RequiredProject ? ETileVerdict::Pass : ETileVerdict::Locked));
+			if (Verdict != ETileVerdict::Locked) ++SelectableCount;
+		}
+		TestEqual(TEXT("현재 단계에서 튜토리얼 대상 하나만 선택 가능"), SelectableCount, 1);
+	}
+
+	Entry.ProjectIndex = 2;
+	Entry.bGateRisk = true;
+	TestEqual(TEXT("대상은 예상 미달이어도 선택 가능"), (int32)ClassifyTile(Entry, false, false, 2), (int32)ETileVerdict::Short);
+	Entry.bHasOutlook = false;
+	TestEqual(TEXT("대상은 전망 없음이어도 선택 가능"), (int32)ClassifyTile(Entry, false, false, 2), (int32)ETileVerdict::Wait);
+	Entry.bHasOutlook = true;
+	Entry.bGateRisk = false;
+	Entry.bDeveloped = true;
+	TestEqual(TEXT("대상 재개발 허용"), (int32)ClassifyTile(Entry, false, false, 2), (int32)ETileVerdict::Redevelop);
+	TestEqual(TEXT("대상도 미해금 단계는 잠금"), (int32)ClassifyTile(Entry, true, false, 2), (int32)ETileVerdict::Locked);
+	TestEqual(TEXT("미리보기보다 튜토리얼 대상 제한 우선"), (int32)ClassifyTile(Entry, false, true, 3), (int32)ETileVerdict::Locked);
+	TestEqual(TEXT("일반 보드는 기존 재개발 판정 유지"), (int32)ClassifyTile(Entry, false, false), (int32)ETileVerdict::Redevelop);
+	TestEqual(TEXT("제약 0이면 다른 기획안도 선택 가능"), (int32)ClassifyTile(Entry, false, false, 0), (int32)ETileVerdict::Redevelop);
+	TestEqual(TEXT("음수 제약도 일반 선택 유지"), (int32)ClassifyTile(Entry, false, false, -1), (int32)ETileVerdict::Redevelop);
+	TestEqual(TEXT("일반 보드 미리보기 유지"), (int32)ClassifyTile(Entry, false, true, 0), (int32)ETileVerdict::Preview);
+	return true;
+}
+
+
 #endif

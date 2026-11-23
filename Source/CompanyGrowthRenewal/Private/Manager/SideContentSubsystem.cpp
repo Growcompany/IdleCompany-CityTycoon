@@ -1,18 +1,18 @@
 #include "Manager/SideContentSubsystem.h"
 
 #include "Data/RewardGrant.h"
+#include "Data/CloudEconomyData.h"
 #include "Data/SideContentRules.h"
 #include "Manager/EmployeeManager.h"
 #include "Manager/GameClockSubsystem.h"
 #include "Manager/SaveLoadManager.h"
 #include "Data/GameSaveData.h"
 #include "Table/BusinessTripCardTable.h"
+#include "Table/MenuUnlockData.h"
 #include "Table/SideDungeonLootTable.h"
 #include "Table/SkylineFloorTable.h"
+#include "Table/SkylineTowerTable.h"
 #include "Manager/TableManagerSubsystem.h"
-#include "Core/CGGameInstance.h"
-#include "Engine/World.h"
-#include "GameMode/OfficeGameMode.h"
 
 namespace
 {
@@ -39,6 +39,8 @@ void USideContentSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 		if (UGameClockSubsystem* Clock = GI->GetSubsystem<UGameClockSubsystem>())
 		{
 			Clock->OnDayKeyChanged.AddUObject(this, &USideContentSubsystem::HandleDayKeyChanged);
+			Clock->OnWeekKeyChanged.AddUObject(this, &USideContentSubsystem::HandleWeekKeyChanged);
+			Clock->OnServerTimeValidityChanged.AddUObject(this, &USideContentSubsystem::HandleServerTimeValidityChanged);
 		}
 	}
 }
@@ -48,7 +50,12 @@ void USideContentSubsystem::Deinitialize()
 	if (UGameInstance* GI = GetGameInstance())
 	{
 		if (USaveLoadManager* SaveMgr = GI->GetSubsystem<USaveLoadManager>()) SaveMgr->OnGameDataLoaded.RemoveAll(this);
-		if (UGameClockSubsystem* Clock = GI->GetSubsystem<UGameClockSubsystem>()) Clock->OnDayKeyChanged.RemoveAll(this);
+		if (UGameClockSubsystem* Clock = GI->GetSubsystem<UGameClockSubsystem>())
+		{
+			Clock->OnDayKeyChanged.RemoveAll(this);
+			Clock->OnWeekKeyChanged.RemoveAll(this);
+			Clock->OnServerTimeValidityChanged.RemoveAll(this);
+		}
 	}
 	Super::Deinitialize();
 }
@@ -72,6 +79,8 @@ void USideContentSubsystem::HandleGameDataLoaded()
 		// 로드 직후 즉시 저장 금지(BACKEND_PLAYBOOK §2.6) — 리필 결과는 지연 저장으로 나간다
 		RefillEntriesForDay(Clock->GetDayKey(), /*bShouldSave=*/false);
 	}
+	// 주 키도 첫 폴링에서는 방송되지 않는다 — 지난주 세이브를 여기서 따라잡는다(지연 저장)
+	RolloverSkylineWeekIfNeeded(/*bShouldSave=*/false);
 	OnSideContentChanged.Broadcast();
 }
 
@@ -132,6 +141,7 @@ int32 USideContentSubsystem::GetHQLevel() const
 
 void USideContentSubsystem::RequestSave()
 {
+	++SaveRequestCount;
 	if (UGameInstance* GI = GetGameInstance())
 	{
 		if (USaveLoadManager* SaveMgr = GI->GetSubsystem<USaveLoadManager>()) SaveMgr->SaveGameData();
@@ -176,20 +186,6 @@ FSideBuildingState& USideContentSubsystem::FindOrAddBuilding(int32 BuildingIndex
 	FSideBuildingState NewState;
 	NewState.BuildingIndex = BuildingIndex;
 	return Save.Buildings[Save.Buildings.Add(NewState)];
-}
-
-void USideContentSubsystem::PruneMissingBuildings(const TArray<int32>& ExistingBuildingIndices)
-{
-	const int32 Removed = Save.Buildings.RemoveAll([&ExistingBuildingIndices](const FSideBuildingState& S)
-	{
-		return !ExistingBuildingIndices.Contains(S.BuildingIndex);
-	});
-
-	if (Removed > 0)
-	{
-		RequestSave();
-		OnSideContentChanged.Broadcast();
-	}
 }
 
 void USideContentSubsystem::RefreshDispatchCardsIfNewDay(FSideBuildingState& State)
@@ -396,7 +392,12 @@ bool USideContentSubsystem::ClaimDispatch(int32 BuildingIndex, TArray<FMissionRe
 			TableMgr->GetSideDungeonLootRows(Row.LootTableKey), Row.LootStage, Row.LootRolls, GetHQLevel(), Rng, CompanyLevel);
 	}
 
-	if (Rewards.Num() > 0) FRewardGrant::Commit(GI, Rewards);
+	// 서버 경제는 출장 1회(카드·시작 시각·건물) 출처로 받는다 ― 서버는 끝난 출장인지와 드랍 표 상한을 본다
+	if (Rewards.Num() > 0)
+	{
+		FRewardGrant::CommitRolled(GI, Rewards,
+			{ FRolledRewardSource{ CloudRewardSource::BusinessTrip(CardKey, State.DispatchSlot.StartUnix, BuildingIndex), Rewards } });
+	}
 
 	// 확정 보상 = 보낸 직원 각자의 경험치. AddExperience 가 ExpGain 스탯 배율을 적용해 각 직원에게 적립한다.
 	if (bHasRow && Row.ExperienceReward > 0.0f)
@@ -537,7 +538,12 @@ bool USideContentSubsystem::Challenge(int32 BuildingIndex, TArray<FMissionReward
 
 	const int32 Course = GetCurrentCourse(BuildingIndex);
 	OutRewards = RollTrainingLoot(BuildingIndex, Course);
-	if (OutRewards.Num() > 0) FRewardGrant::Commit(GetGameInstance(), OutRewards);
+	// 서버 경제는 입장권 1장 = 실행 GUID 1개 출처로 받는다 ― 입장권 차감과 저널이 아래 저장 한 번에 실린다
+	if (OutRewards.Num() > 0)
+	{
+		FRewardGrant::CommitRolled(GetGameInstance(), OutRewards,
+			{ FRolledRewardSource{ CloudRewardSource::Training(Course, FGuid::NewGuid()), OutRewards } });
+	}
 
 	FSideBuildingState& State = FindOrAddBuilding(BuildingIndex);
 	State.CourseBest = Course;   // 방금 깬 과정이 최고 과정이 된다
@@ -561,7 +567,11 @@ bool USideContentSubsystem::SweepTraining(int32 BuildingIndex, TArray<FMissionRe
 	if (Best <= 0) return false;   // 아직 깬 과정이 없으면 줄 보상 자체가 없다
 
 	OutRewards = RollTrainingLoot(BuildingIndex, Best);
-	if (OutRewards.Num() > 0) FRewardGrant::Commit(GetGameInstance(), OutRewards);
+	if (OutRewards.Num() > 0)
+	{
+		FRewardGrant::CommitRolled(GetGameInstance(), OutRewards,
+			{ FRolledRewardSource{ CloudRewardSource::Training(Best, FGuid::NewGuid()), OutRewards } });
+	}
 
 	FSideBuildingState& State = FindOrAddBuilding(BuildingIndex);
 	State.CourseEntries = FMath::Max(0, State.CourseEntries - 1);
@@ -573,291 +583,485 @@ bool USideContentSubsystem::SweepTraining(int32 BuildingIndex, TArray<FMissionRe
 
 // ─────────────────────────────── 스카이라인 ───────────────────────────────
 
-float USideContentSubsystem::GetFloorRequirement(int32 Floor) const
+UTableManagerSubsystem* USideContentSubsystem::GetSkylineTables() const
 {
-	if (Floor <= 0) return 0.0f;
-
+	if (SkylineEnvOverride.IsSet()) return SkylineEnvOverride->Tables;
 	UGameInstance* GI = GetGameInstance();
-	UTableManagerSubsystem* TableMgr = GI ? GI->GetSubsystem<UTableManagerSubsystem>() : nullptr;
-	if (!TableMgr) return 0.0f;
-
-	const FSkylineFloorRow* Band = TableMgr->FindSkylineFloorBand(Floor);
-	if (!Band) return 0.0f;
-
-	const float Base = Band->RequiredBase * FMath::Pow(Band->RequiredMul, static_cast<float>(Floor - 1));
-	return IsBossFloor(Floor) ? Base * Band->BossMul : Base;
+	return GI ? GI->GetSubsystem<UTableManagerSubsystem>() : nullptr;
 }
 
-bool USideContentSubsystem::IsBossFloor(int32 Floor) const
+FSkylineEnv USideContentSubsystem::GetSkylineEnv() const
 {
-	if (Floor <= 0) return false;
+	if (SkylineEnvOverride.IsSet()) return SkylineEnvOverride.GetValue();
 
+	FSkylineEnv Env;
 	UGameInstance* GI = GetGameInstance();
-	UTableManagerSubsystem* TableMgr = GI ? GI->GetSubsystem<UTableManagerSubsystem>() : nullptr;
-	if (!TableMgr) return false;
+	if (!GI) return Env;
 
-	const FSkylineFloorRow* Band = TableMgr->FindSkylineFloorBand(Floor);
-	return Band && Band->BossEvery > 0 && (Floor % Band->BossEvery) == 0;
-}
+	Env.Tables = GI->GetSubsystem<UTableManagerSubsystem>();
+	Env.HQLevel = GetHQLevel();
+	Env.RequiredHQLevel = ReadSkylineRequiredHQLevel(Env.Tables);
 
-int32 USideContentSubsystem::GetNextBossFloor() const
-{
-	const int32 MaxFloor = GetSkylineMaxFloor();
-	for (int32 Floor = Save.BestFloor + 1; Floor <= MaxFloor; ++Floor)
+	// 등반은 가상 경기라 배치·벤치·출장 모두 후보다 — 소속 건물의 산업만 본다(스펙 §2.2)
+	if (UEmployeeManager* EmployeeMgr = GI->GetSubsystem<UEmployeeManager>())
 	{
-		if (IsBossFloor(Floor)) return Floor;
+		Env.Roster = &EmployeeMgr->GetAllEmployeesRef();
+		for (const FEmployeeInstance& Employee : *Env.Roster)
+		{
+			const int32 BuildingIndex = Employee.AssignedBuildingIndex;
+			if (BuildingIndex == INDEX_NONE || Env.BuildingIndustry.Contains(BuildingIndex)) continue;
+			Env.BuildingIndustry.Add(BuildingIndex, EmployeeMgr->GetCompanyTypeForBuilding(BuildingIndex));
+		}
 	}
-	return 0;
+
+	USaveLoadManager* SaveMgr = GI->GetSubsystem<USaveLoadManager>();
+	if (Env.Tables && SaveMgr)
+	{
+		for (const FName& TowerKey : Env.Tables->GetSkylineTowerKeys())
+		{
+			const FSkylineTowerRow* Tower = Env.Tables->GetSkylineTower(TowerKey);
+			if (!Tower || Tower->bAllStar || Tower->Industry == ECompanyType::None) continue;
+			if (SaveMgr->IsIndustryAvailable(Tower->Industry)) Env.AvailableIndustries.Add(Tower->Industry);
+			if (SaveMgr->IsIndustryUnlocked(Tower->Industry)) Env.UnlockedIndustries.Add(Tower->Industry);
+		}
+	}
+	return Env;
+}
+
+const FSkylineTowerRow* USideContentSubsystem::FindSkylineTower(const UTableManagerSubsystem* Tables, FName TowerKey) const
+{
+	const FSkylineTowerRow* Tower = Tables ? Tables->GetSkylineTower(TowerKey) : nullptr;
+	if (!Tower)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[SideContent] DT_SkylineTower 에 '%s' 행이 없음"), *TowerKey.ToString());
+	}
+	return Tower;
+}
+
+FSkylineCurve USideContentSubsystem::GetSkylineCurve(const UTableManagerSubsystem* Tables, const FSkylineTowerRow& Tower) const
+{
+	return Tower.ToCurve(Tables ? Tables->GetSkylineMaxFloor() : 0);
+}
+
+TArray<FSkylineAce> USideContentSubsystem::GetIndustryAces(const FSkylineEnv& Env, ECompanyType Industry) const
+{
+	TArray<FEmployeeInstance> Candidates;
+	if (Env.Roster)
+	{
+		for (const FEmployeeInstance& Employee : *Env.Roster)
+		{
+			const ECompanyType* EmployeeIndustry = Env.BuildingIndustry.Find(Employee.AssignedBuildingIndex);
+			if (EmployeeIndustry && *EmployeeIndustry == Industry) Candidates.Add(Employee);
+		}
+	}
+	return FSideContentRules::SelectIndustryAces(Candidates, Industry, GetDisciplineCountForCompany(Industry));
+}
+
+TArray<ECompanyType> USideContentSubsystem::GetCollabIndustries(const FSkylineEnv& Env) const
+{
+	TArray<ECompanyType> Industries;
+	if (!Env.Tables) return Industries;
+
+	for (const FName& TowerKey : Env.Tables->GetSkylineTowerKeys())
+	{
+		const FSkylineTowerRow* Tower = Env.Tables->GetSkylineTower(TowerKey);
+		if (!Tower || Tower->bAllStar || Tower->Industry == ECompanyType::None) continue;
+		if (Env.AvailableIndustries.Contains(Tower->Industry)) Industries.AddUnique(Tower->Industry);
+	}
+	Industries.Sort();
+	return Industries;
+}
+
+TArray<FSkylineAce> USideContentSubsystem::BuildSkylineAces(const FSkylineEnv& Env, const FSkylineTowerRow& Tower) const
+{
+	if (!Tower.bAllStar) return GetIndustryAces(Env, Tower.Industry);
+
+	static const TArray<FEmployeeInstance> NoRoster;
+	return FSideContentRules::SelectCollabBuildings(Env.Roster ? *Env.Roster : NoRoster, Env.BuildingIndustry, GetCollabIndustries(Env));
+}
+
+TArray<FSkylineAce> USideContentSubsystem::GetSkylineAces(FName TowerKey) const
+{
+	const FSkylineEnv Env = GetSkylineEnv();
+	const FSkylineTowerRow* Tower = FindSkylineTower(Env.Tables, TowerKey);
+	return Tower ? BuildSkylineAces(Env, *Tower) : TArray<FSkylineAce>();
+}
+
+float USideContentSubsystem::GetSkylineTeamPower(FName TowerKey) const
+{
+	float Sum = 0.0f;
+	for (const FSkylineAce& Ace : GetSkylineAces(TowerKey)) Sum += Ace.Power;
+	return Sum;
+}
+
+int32 USideContentSubsystem::GetSkylineBestFloor(FName TowerKey) const
+{
+	const FSkylineTowerProgress* Progress = Save.SkylineTowers.Find(TowerKey);
+	return Progress ? Progress->BestFloor : 0;
 }
 
 int32 USideContentSubsystem::GetSkylineMaxFloor() const
 {
-	UGameInstance* GI = GetGameInstance();
-	UTableManagerSubsystem* TableMgr = GI ? GI->GetSubsystem<UTableManagerSubsystem>() : nullptr;
+	const UTableManagerSubsystem* TableMgr = GetSkylineTables();
 	return TableMgr ? TableMgr->GetSkylineMaxFloor() : 0;
 }
 
 FText USideContentSubsystem::GetFloorTenantName(int32 Floor) const
 {
-	UGameInstance* GI = GetGameInstance();
-	UTableManagerSubsystem* TableMgr = GI ? GI->GetSubsystem<UTableManagerSubsystem>() : nullptr;
+	const UTableManagerSubsystem* TableMgr = GetSkylineTables();
 	if (!TableMgr) return FText::GetEmpty();
 
 	const FSkylineFloorRow* Band = TableMgr->FindSkylineFloorBand(Floor);
 	return Band ? Band->TenantName : FText::GetEmpty();
 }
 
-float USideContentSubsystem::GetSkylineRevenueMultiplier() const
+// 곡선만 보는 조회는 층 카드마다 불린다 — 직원 명부까지 모으는 GetSkylineEnv 를 타지 않고 표만 본다
+float USideContentSubsystem::GetSkylineRequirement(FName TowerKey, int32 Floor) const
 {
-	return 1.0f + 0.01f * static_cast<float>(Save.BestFloor / 10);
+	const UTableManagerSubsystem* Tables = GetSkylineTables();
+	const FSkylineTowerRow* Tower = FindSkylineTower(Tables, TowerKey);
+	return Tower ? FSideContentRules::SkylineRequirement(GetSkylineCurve(Tables, *Tower), Floor) : 0.0f;
 }
 
-float USideContentSubsystem::GetSkylineTeamPower(int32 BuildingIndex) const
+bool USideContentSubsystem::IsSkylineBossFloor(FName TowerKey, int32 Floor) const
 {
-	// 기술 연구소와 같은 모집단·같은 계산이다. 두 화면이 같은 건물에 다른 파워를 보이면 그 자체가 결함이다.
-	return GetTrainingTeamPower(BuildingIndex);
+	const UTableManagerSubsystem* Tables = GetSkylineTables();
+	const FSkylineTowerRow* Tower = FindSkylineTower(Tables, TowerKey);
+	if (!Tower) return false;
+
+	const FSkylineCurve Curve = GetSkylineCurve(Tables, *Tower);
+	return Floor <= Curve.MaxFloor && FSideContentRules::IsSkylineBoss(Curve, Floor);
 }
 
-TArray<int32> USideContentSubsystem::GetSkylineCandidateBuildings() const
+int32 USideContentSubsystem::GetSkylineNextBossFloor(FName TowerKey) const
 {
-	TArray<int32> Result;
+	const UTableManagerSubsystem* Tables = GetSkylineTables();
+	const FSkylineTowerRow* Tower = FindSkylineTower(Tables, TowerKey);
+	if (!Tower) return 0;
 
-	UGameInstance* GI = GetGameInstance();
-	USaveLoadManager* SaveMgr = GI ? GI->GetSubsystem<USaveLoadManager>() : nullptr;
-	USaveGame_GameData* SaveData = SaveMgr ? SaveMgr->GetCurrentSaveData() : nullptr;
-	if (!SaveData) return Result;
-
-	// 소유 권위는 Buildings 다 — OfficeDataMap 은 오피스 진입 시점에 지연 생성돼 소유 판정에 쓸 수 없다.
-	// 파워를 비교자 안에서 부르면 GetEmployeesInBuilding 이 명부를 값으로 돌려주므로 비교 한 번마다 배열이 복사된다 — 미리 뽑아 둔다.
-	TArray<TPair<int32, float>> Scored;
-	Scored.Reserve(SaveData->GameData.Buildings.Num());
-	for (const FBuildingEntitySaveData& Building : SaveData->GameData.Buildings)
+	const FSkylineCurve Curve = GetSkylineCurve(Tables, *Tower);
+	for (int32 Floor = GetSkylineBestFloor(TowerKey) + 1; Floor <= Curve.MaxFloor; ++Floor)
 	{
-		if (Building.BuildingIndex == INDEX_NONE) continue;
-		Scored.Emplace(Building.BuildingIndex, GetSkylineTeamPower(Building.BuildingIndex));
+		if (FSideContentRules::IsSkylineBoss(Curve, Floor)) return Floor;
+	}
+	return 0;
+}
+
+ESkylineBlockReason USideContentSubsystem::GetSkylineBlockReason(FName TowerKey) const
+{
+	return ComputeSkylineBlockReason(GetSkylineEnv(), TowerKey);
+}
+
+int32 USideContentSubsystem::ReadSkylineRequiredHQLevel(const UTableManagerSubsystem* Tables)
+{
+	// 행 이름 = 메뉴 타일 위젯 이름(UMenuPanelWidget::RefreshLocks 가 같은 키로 잠근다)
+	static const FName SkylineMenuUnlockRow(TEXT("SkylineTile"));
+	if (!Tables) return 0;
+	bool bFound = false;
+	const FMenuUnlockData Row = Tables->GetMenuUnlockData(SkylineMenuUnlockRow, bFound);
+	if (!bFound)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[SideContent] DT_MenuUnlock 에 SkylineTile 행 없음 ― 스카이라인 본사 잠금 없음"));
+		return 0;
+	}
+	return Row.RequiredHQLevel;
+}
+
+int32 USideContentSubsystem::GetSkylineRequiredHQLevel() const
+{
+	return GetSkylineEnv().RequiredHQLevel;
+}
+
+int32 USideContentSubsystem::GetSkylineTowerRequiredHQLevel(FName TowerKey) const
+{
+	// 명부까지 모으는 GetSkylineEnv 대신 표 두 개만 본다 — 탭마다 불린다
+	const UTableManagerSubsystem* Tables = GetSkylineTables();
+	const int32 Global = SkylineEnvOverride.IsSet() ? SkylineEnvOverride->RequiredHQLevel : ReadSkylineRequiredHQLevel(Tables);
+	const FSkylineTowerRow* Tower = FindSkylineTower(Tables, TowerKey);
+	return FMath::Max(Global, Tower ? Tower->RequiredHQLevel : 0);
+}
+
+TArray<FName> USideContentSubsystem::CollectSkylineVisibleTowers(const FSkylineEnv& Env) const
+{
+	TArray<FName> Towers;
+	if (!Env.Tables) return Towers;
+	for (const FName& TowerKey : Env.Tables->GetSkylineTowerKeys())
+	{
+		const FSkylineTowerRow* Tower = Env.Tables->GetSkylineTower(TowerKey);
+		if (!Tower) continue;
+		if (!Tower->bAllStar && !Env.AvailableIndustries.Contains(Tower->Industry)) continue;
+		Towers.Add(TowerKey);
+	}
+	return Towers;
+}
+
+TArray<FName> USideContentSubsystem::GetSkylineVisibleTowers() const
+{
+	return CollectSkylineVisibleTowers(GetSkylineEnv());
+}
+
+FName USideContentSubsystem::ResolveSkylineInitialTower() const
+{
+	const FSkylineEnv Env = GetSkylineEnv();
+	const TArray<FName> Towers = CollectSkylineVisibleTowers(Env);
+	// 저장된 탑도 지금 잠겼으면(빌딩 업종이 줄었다 등) 건너뛴다 ― 잠긴 탑으로 시작하면 첫 화면이 빨간 띠다
+	if (Towers.Contains(Save.LastSkylineTower) && !IsSkylineTowerLockReason(ComputeSkylineBlockReason(Env, Save.LastSkylineTower)))
+	{
+		return Save.LastSkylineTower;
+	}
+	for (const FName& TowerKey : Towers)
+	{
+		if (!IsSkylineTowerLockReason(ComputeSkylineBlockReason(Env, TowerKey))) return TowerKey;
+	}
+	return Towers.Num() > 0 ? Towers[0] : NAME_None;
+}
+
+ESkylineBlockReason USideContentSubsystem::ComputeSkylineBlockReason(const FSkylineEnv& Env, FName TowerKey) const
+{
+	if (Env.HQLevel < Env.RequiredHQLevel) return ESkylineBlockReason::HQLocked;
+
+	const FSkylineTowerRow* Tower = FindSkylineTower(Env.Tables, TowerKey);
+	if (!Tower) return ESkylineBlockReason::IndustryLocked;
+	if (Env.HQLevel < Tower->RequiredHQLevel) return ESkylineBlockReason::HQLocked;
+
+	if (!Tower->bAllStar && (!Env.AvailableIndustries.Contains(Tower->Industry) || !Env.UnlockedIndustries.Contains(Tower->Industry)))
+	{
+		return ESkylineBlockReason::IndustryLocked;
+	}
+	const TArray<FSkylineAce> Aces = BuildSkylineAces(Env, *Tower);
+	if (Tower->bAllStar && Aces.FilterByPredicate([](const FSkylineAce& Ace) { return !Ace.IsEmpty(); }).Num() < 2)
+	{
+		return ESkylineBlockReason::IndustryLocked;
 	}
 
-	Scored.Sort([](const TPair<int32, float>& A, const TPair<int32, float>& B) { return A.Value > B.Value; });
-
-	Result.Reserve(Scored.Num());
-	for (const TPair<int32, float>& Entry : Scored) Result.Add(Entry.Key);
-	return Result;
-}
-
-int32 USideContentSubsystem::GetSkylineBuildingIndex() const
-{
-	const TArray<int32> Candidates = GetSkylineCandidateBuildings();
-	if (Candidates.Num() == 0) return INDEX_NONE;
-
-	// 건물이 팔리거나 철거되면 저장된 인덱스가 남는다 — 목록에 없으면 자동 선택으로 되돌린다
-	if (Candidates.Contains(Save.SkylineBuildingIndex)) return Save.SkylineBuildingIndex;
-	return Candidates[0];   // 정렬이 파워 내림차순이라 이게 곧 "제일 센 회사"
-}
-
-void USideContentSubsystem::SetSkylineBuildingIndex(int32 BuildingIndex)
-{
-	if (Save.SkylineBuildingIndex == BuildingIndex) return;
-
-	Save.SkylineBuildingIndex = BuildingIndex;
-	RequestSave();
-	OnSideContentChanged.Broadcast();
-}
-
-int32 USideContentSubsystem::ComputeSkylineReach(int32 BuildingIndex) const
-{
-	const int32 MaxFloor = GetSkylineMaxFloor();
-	if (MaxFloor <= 0) return Save.BestFloor;
-
-	const float Power = GetSkylineTeamPower(BuildingIndex);
-
-	int32 Floor = Save.BestFloor;
-	while (Floor < MaxFloor)
+	float TeamPower = 0.0f;
+	float StrongestAce = 0.0f;
+	for (const FSkylineAce& Ace : Aces)
 	{
-		const float Required = GetFloorRequirement(Floor + 1);
-		if (Required <= 0.0f || Power < Required) break;   // 밴드가 없으면 판정 자체가 성립하지 않는다
-		++Floor;
+		TeamPower += Ace.Power;
+		if (!Ace.IsEmpty()) StrongestAce = FMath::Max(StrongestAce, Ace.Power);
 	}
-	return Floor;
-}
+	if (!Aces.ContainsByPredicate([](const FSkylineAce& Ace) { return !Ace.IsEmpty(); })) return ESkylineBlockReason::NoAce;
 
-ESkylineBlockReason USideContentSubsystem::GetSkylineBlockReason(int32 BuildingIndex) const
-{
-	if (GetHQLevel() < 2) return ESkylineBlockReason::HQLocked;
-	if (BuildingIndex == INDEX_NONE) return ESkylineBlockReason::NoBuilding;
-
-	UGameInstance* GI = GetGameInstance();
-	UEmployeeManager* EmployeeMgr = GI ? GI->GetSubsystem<UEmployeeManager>() : nullptr;
-	if (!EmployeeMgr || !EmployeeMgr->HasAnyEmployeeInBuilding(BuildingIndex)) return ESkylineBlockReason::NoCrew;
-
-	const int32 MaxFloor = GetSkylineMaxFloor();
-	if (MaxFloor > 0 && Save.BestFloor >= MaxFloor) return ESkylineBlockReason::MaxFloor;
+	const FSkylineCurve Curve = GetSkylineCurve(Env.Tables, *Tower);
+	const int32 Best = GetSkylineBestFloor(TowerKey);
+	if (Curve.MaxFloor > 0 && Best >= Curve.MaxFloor) return ESkylineBlockReason::MaxFloor;
 
 	if (Save.SkylineEntries <= 0) return ESkylineBlockReason::NoEntry;
 
-	// 입장권보다 뒤에 본다 — 표가 있어도 못 오르는 상태와 표가 없는 상태는 문구가 다르다
-	if (ComputeSkylineReach(BuildingIndex) <= Save.BestFloor) return ESkylineBlockReason::PowerShort;
+	// 가장 유리한 조건(최강 에이스가 걸림)으로도 못 넘을 때만 막는다. 보스 층은 조건이 없어 팀 파워 그대로다.
+	// 여기를 통과해도 굴린 조건이 안 맞으면 0층 등반이 될 수 있다 — 그때 입장권은 줄지 않는다(Climb).
+	const int32 NextFloor = Best + 1;
+	const float Required = FSideContentRules::SkylineRequirement(Curve, NextFloor);
+	const float ConditionBonus = FSideContentRules::IsSkylineBoss(Curve, NextFloor)
+		? 0.0f : FSideContentRules::SkylineConditionBonus(StrongestAce, Curve.ConditionMul);
+	if (Required <= 0.0f || TeamPower + ConditionBonus < Required) return ESkylineBlockReason::PowerShort;
 
 	return ESkylineBlockReason::None;
 }
 
-TArray<FMissionReward> USideContentSubsystem::RollSkylineLoot(int32 Floor) const
+TArray<FMissionReward> USideContentSubsystem::RollSkylineLoot(const FSkylineEnv& Env, const FSkylineTowerRow& Tower, FName TowerKey, int32 Floor) const
 {
-	UGameInstance* GI = GetGameInstance();
-	UTableManagerSubsystem* TableMgr = GI ? GI->GetSubsystem<UTableManagerSubsystem>() : nullptr;
+	UTableManagerSubsystem* TableMgr = Env.Tables;
 	if (!TableMgr) return TArray<FMissionReward>();
 
 	const FSkylineFloorRow* Band = TableMgr->FindSkylineFloorBand(Floor);
-	if (!Band) return TArray<FMissionReward>();
-
-	// 층 보상은 1회성이라 같은 층이면 언제 깨든 같아야 한다 — 시드에 시각을 섞지 않는다(기술 연구소와 반대)
-	FRandomStream Rng(static_cast<int32>((static_cast<int64>(Floor) * 2654435761ll) & 0x7FFFFFFFll));
-
-	TArray<FMissionReward> Rewards = FSideContentRules::RollLoot(
-		TableMgr->GetSideDungeonLootRows(TEXT("Skyline")), Floor, Band->Rolls, GetHQLevel(), Rng);
-
-	if (IsBossFloor(Floor) && !Band->BossLootKey.IsNone())
+	if (!Band)
 	{
-		Rewards.Append(FSideContentRules::RollLoot(
-			TableMgr->GetSideDungeonLootRows(Band->BossLootKey), Floor, 1, GetHQLevel(), Rng));
+		UE_LOG(LogTemp, Warning, TEXT("[SideContent] DT_SkylineFloor 에 %d층 밴드가 없음 — 보상 없음"), Floor);
+		return TArray<FMissionReward>();
+	}
+
+	// 첫 돌파 보상은 탑 x 층 1회라 언제 깨든 같아야 한다 — 시드에 시각을 섞지 않는다. FName 해시는 실행마다 달라 문자열로 섞는다.
+	const uint32 Mixed = (static_cast<uint32>(Floor) * 2654435761u) ^ GetTypeHash(TowerKey.ToString());
+	FRandomStream Rng(static_cast<int32>(Mixed & 0x7FFFFFFFu));
+
+	TArray<FMissionReward> Rewards;
+	if (Tower.LootKey.IsNone())
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[SideContent] DT_SkylineTower '%s' 의 LootKey 가 비어 있음"), *TowerKey.ToString());
+	}
+	else
+	{
+		Rewards = FSideContentRules::RollLoot(TableMgr->GetSideDungeonLootRows(Tower.LootKey), Floor, Band->Rolls, Env.HQLevel, Rng);
+	}
+
+	if (!Tower.BossLootKey.IsNone() && FSideContentRules::IsSkylineBoss(GetSkylineCurve(Env.Tables, Tower), Floor))
+	{
+		Rewards.Append(FSideContentRules::RollLoot(TableMgr->GetSideDungeonLootRows(Tower.BossLootKey), Floor, 1, Env.HQLevel, Rng));
 	}
 
 	// 마일스톤은 해당 층의 각 행을 확정 지급한다. 한 풀로 굴리면 다이아와 스킨이 서로를 대체한다.
-	for (const FSideDungeonLootRow& Milestone : TableMgr->GetSideDungeonLootRows(TEXT("SkylineMilestone")))
+	if (!Tower.MilestoneLootKey.IsNone())
 	{
-		Rewards.Append(FSideContentRules::RollLoot({Milestone}, Floor, 1, GetHQLevel(), Rng));
+		for (const FSideDungeonLootRow& Milestone : TableMgr->GetSideDungeonLootRows(Tower.MilestoneLootKey))
+		{
+			Rewards.Append(FSideContentRules::RollLoot({Milestone}, Floor, 1, Env.HQLevel, Rng));
+		}
 	}
 	return Rewards;
 }
 
-bool USideContentSubsystem::Climb(int32 BuildingIndex, FSkylineRunResult& OutResult)
+bool USideContentSubsystem::Climb(FName TowerKey, FSkylineRunResult& OutResult)
 {
+	// 주 방송을 기다리지 않는다 — 지난주 기록 위에서 판정·지급하면 초기화가 한 등반만큼 늦는다. 저장은 등반 끝 RequestSave 가 덮으므로 지연
+	RolloverSkylineWeekIfNeeded(/*bShouldSave=*/false);
+
 	OutResult = FSkylineRunResult();
-	OutResult.BuildingIndex = BuildingIndex;
-	OutResult.FromFloor = Save.BestFloor;
-	OutResult.ReachedFloor = Save.BestFloor;
+	OutResult.TowerKey = TowerKey;
 
-	if (!bLoaded) return false;
+	const int32 Best = GetSkylineBestFloor(TowerKey);
+	OutResult.FromFloor = Best;
+	OutResult.ReachedFloor = Best;
 
-	const ESkylineBlockReason Reason = GetSkylineBlockReason(BuildingIndex);
+	const FSkylineEnv Env = GetSkylineEnv();
+	const FSkylineTowerRow* Tower = FindSkylineTower(Env.Tables, TowerKey);
+	if (!Tower) return false;
 
 	// 못 오르는 것도 화면에는 그려야 한다 — 막힌 층과 요구치를 채워 돌려주고 false 로 "소모 없음"을 알린다
-	OutResult.TeamPower = GetSkylineTeamPower(BuildingIndex);
-	OutResult.StopFloor = (Save.BestFloor < GetSkylineMaxFloor()) ? Save.BestFloor + 1 : 0;
-	OutResult.StopRequirement = GetFloorRequirement(OutResult.StopFloor);
-	if (Reason != ESkylineBlockReason::None) return false;
+	const FSkylineCurve Curve = GetSkylineCurve(Env.Tables, *Tower);
+	OutResult.Aces = BuildSkylineAces(Env, *Tower);
+	for (const FSkylineAce& Ace : OutResult.Aces) OutResult.TeamPower += Ace.Power;
+	OutResult.StopFloor = (Best < Curve.MaxFloor) ? Best + 1 : 0;
+	OutResult.StopRequirement = FSideContentRules::SkylineRequirement(Curve, OutResult.StopFloor);
 
-	const int32 Reached = ComputeSkylineReach(BuildingIndex);
+	if (!bLoaded) return false;
+	if (ComputeSkylineBlockReason(Env, TowerKey) != ESkylineBlockReason::None) return false;
 
-	for (int32 Floor = Save.BestFloor + 1; Floor <= Reached; ++Floor)
+	// 등반마다 새 시드 — 같은 층이라도 조건·입주사가 달라진다(스펙 §2.4). 굴린 값은 결과에 담겨 화면은 재생만 한다.
+	FRandomStream Rng(FMath::Rand());
+	OutResult.Floors = FSideContentRules::SimulateSkylineClimb(
+		OutResult.Aces, Curve, Best, Rng, Env.Tables->GetSkylineTenantKeys(Tower->Industry));
+
+	FSkylineTowerProgress& Progress = Save.SkylineTowers.FindOrAdd(TowerKey);
+	// 서버 경제는 층마다 (탑 x 층 x 주) 출처로 받는다 ― 주 키는 위 롤오버가 맞춘 이번 주다
+	TArray<FRolledRewardSource> FloorSources;
+	for (const FSkylineFloorBeat& Beat : OutResult.Floors)
 	{
-		OutResult.ClearedFloors.Add(Floor);
-		if (IsBossFloor(Floor)) OutResult.ClearedBossFloors.Add(Floor);
+		if (!Beat.bPassed) break;
 
-		// 1회성이므로 이미 받은 층은 건너뛴다. BestFloor 가 아니라 이 목록이 지급 권위다.
-		if (Save.ClaimedFloorRewards.Contains(Floor)) continue;
+		OutResult.ReachedFloor = Beat.Floor;
+		OutResult.ClearedFloors.Add(Beat.Floor);
+		if (Beat.bBoss) OutResult.ClearedBossFloors.Add(Beat.Floor);
 
-		OutResult.Rewards.Append(RollSkylineLoot(Floor));
-		Save.ClaimedFloorRewards.Add(Floor);
+		// BestFloor 가 아니라 이 목록이 지급 권위다 — 치트로 최고 층을 내려도 같은 층을 두 번 주지 않는다
+		if (Progress.ClaimedFloorRewards.Contains(Beat.Floor)) continue;
+		const TArray<FMissionReward> FloorRewards = RollSkylineLoot(Env, *Tower, TowerKey, Beat.Floor);
+		OutResult.Rewards.Append(FloorRewards);
+		if (!Save.SkylineWeekKey.IsEmpty() && FRewardGrant::HasServerShare(FloorRewards))
+		{
+			FloorSources.Add(FRolledRewardSource{ CloudRewardSource::SkylineFloor(TowerKey, Beat.Floor, Save.SkylineWeekKey), FloorRewards });
+		}
+		Progress.ClaimedFloorRewards.Add(Beat.Floor);
 	}
 
-	if (OutResult.Rewards.Num() > 0) FRewardGrant::Commit(GetGameInstance(), OutResult.Rewards);
+	if (OutResult.Rewards.Num() > 0) FRewardGrant::CommitRolled(GetGameInstance(), OutResult.Rewards, FloorSources);
 
-	OutResult.ReachedFloor = Reached;
-	OutResult.StopFloor = (Reached < GetSkylineMaxFloor()) ? Reached + 1 : 0;
-	OutResult.StopRequirement = GetFloorRequirement(OutResult.StopFloor);
+	const int32 Reached = OutResult.ReachedFloor;
+	OutResult.StopFloor = (Reached < Curve.MaxFloor) ? Reached + 1 : 0;
+	OutResult.StopRequirement = FSideContentRules::SkylineRequirement(Curve, OutResult.StopFloor);
 
-	Save.BestFloor = Reached;
-	Save.SkylineEntries = FMath::Max(0, Save.SkylineEntries - 1);
-	Save.SkylineBuildingIndex = BuildingIndex;   // 다음 진입의 기본 선택이 된다
+	Progress.BestFloor = Reached;
+	if (OutResult.DidClimb()) Save.SkylineEntries = FMath::Max(0, Save.SkylineEntries - 1);
+	Save.LastSkylineTower = TowerKey;
 
 	RequestSave();
 	OnSideContentChanged.Broadcast();
 	return true;
 }
 
-bool USideContentSubsystem::PrepareSkylineOfficeRun(int32 BuildingIndex)
+void USideContentSubsystem::SetLastSkylineTower(FName TowerKey)
 {
-	const UCGGameInstance* GI = Cast<UCGGameInstance>(GetGameInstance());
-	if (!bLoaded || !GI || GI->GetCurrentMapType() != ECurrentMapType::MainMap
-		|| SkylineOfficeBuildingIndex != INDEX_NONE
-		|| !GetSkylineCandidateBuildings().Contains(BuildingIndex)
-		|| GetSkylineBlockReason(BuildingIndex) != ESkylineBlockReason::None)
-	{
-		return false;
-	}
-	SkylineOfficeBuildingIndex = BuildingIndex;
-	SkylineOfficeRun = FSkylineRunResult();
-	bSkylineOfficeRunStarted = false;
-	bReturnToSkylineLobby = false;
-	return true;
+	// 탭 전환마다 동기 저장·전체 갱신은 과하다 ― 다음 등반 저장이나 맵 전환 직전 저장이 함께 싣는다
+	Save.LastSkylineTower = TowerKey;
 }
 
-bool USideContentSubsystem::StartSkylineOfficeRun(FSkylineRunResult& OutResult)
-{
-	OutResult = FSkylineRunResult();
-	const UCGGameInstance* GI = Cast<UCGGameInstance>(GetGameInstance());
-	const AOfficeGameMode* Office = GetWorld() ? GetWorld()->GetAuthGameMode<AOfficeGameMode>() : nullptr;
-	if (!GI || GI->GetOfficeMode() != EOfficeMode::Skyline || !GI->IsInOfficeMap()
-		|| SkylineOfficeBuildingIndex == INDEX_NONE
-		|| GI->GetCurrentManagedBuildingIndex() != SkylineOfficeBuildingIndex
-		|| !Office || !Office->CanStartSkylineDevelopment())
-	{
-		return false;
-	}
-	if (!bSkylineOfficeRunStarted)
-	{
-		bSkylineOfficeRunStarted = true;
-		Climb(SkylineOfficeBuildingIndex, SkylineOfficeRun);
-	}
-	OutResult = SkylineOfficeRun;
-	return OutResult.DidClimb();
-}
-
-void USideContentSubsystem::FinishSkylineOfficeRun()
-{
-	SkylineOfficeBuildingIndex = INDEX_NONE;
-	SkylineOfficeRun = FSkylineRunResult();
-	bSkylineOfficeRunStarted = false;
-	bReturnToSkylineLobby = true;
-}
-
-bool USideContentSubsystem::ConsumeSkylineLobbyReturn()
-{
-	const bool bReturn = bReturnToSkylineLobby;
-	bReturnToSkylineLobby = false;
-	return bReturn;
-}
-
-void USideContentSubsystem::DebugSetSkyline(int32 BestFloor, int32 Entries)
+void USideContentSubsystem::DebugSetSkyline(FName TowerKey, int32 BestFloor, int32 Entries)
 {
 	if (BestFloor >= 0)
 	{
-		Save.BestFloor = BestFloor;
+		FSkylineTowerProgress& Progress = Save.SkylineTowers.FindOrAdd(TowerKey);
+		Progress.BestFloor = BestFloor;
 		// 건너뛴 층의 보상까지 준 것으로 쳐야 치트로 올린 뒤 내려와도 같은 층을 두 번 받지 않는다
-		for (int32 Floor = 1; Floor <= BestFloor; ++Floor) Save.ClaimedFloorRewards.AddUnique(Floor);
+		for (int32 Floor = 1; Floor <= BestFloor; ++Floor) Progress.ClaimedFloorRewards.AddUnique(Floor);
 	}
 	if (Entries >= 0) { Save.SkylineEntries = Entries; }
 
+	RequestSave();
+	OnSideContentChanged.Broadcast();
+}
+
+void USideContentSubsystem::HandleWeekKeyChanged(const FString&) { RolloverSkylineWeekIfNeeded(/*bShouldSave=*/true); }
+
+// 첫 로그인의 서버 시각 도착 — 로드가 먼저 끝났어도 그때는 권위 키가 없어 보류됐다
+void USideContentSubsystem::HandleServerTimeValidityChanged(bool bValid)
+{
+	if (bValid) RolloverSkylineWeekIfNeeded(/*bShouldSave=*/false);
+}
+
+bool USideContentSubsystem::ReadSkylineWeekKey(FString& OutWeekKey) const
+{
+	OutWeekKey.Reset();
+	if (SkylineEnvOverride.IsSet())
+	{
+		if (SkylineEnvOverride->bServerTimeValid) OutWeekKey = SkylineEnvOverride->WeekKey;
+		return !OutWeekKey.IsEmpty();
+	}
+	const UGameInstance* GI = GetGameInstance();
+	const UGameClockSubsystem* Clock = GI ? GI->GetSubsystem<UGameClockSubsystem>() : nullptr;
+	// 키는 권위 시각에서만 쓴다 — 로컬 폴백 키로 지우면 남의 주 경계로 기록과 보상이 날아간다(퀘스트와 같은 규칙)
+	if (!Clock || !Clock->IsServerTimeValid()) return false;
+	OutWeekKey = Clock->GetWeekKey();
+	return !OutWeekKey.IsEmpty();
+}
+
+bool USideContentSubsystem::RolloverSkylineWeekIfNeeded(bool bShouldSave)
+{
+	// 로드 전 Save 는 기본값이다 — 여기서 키를 잡으면 실제 세이브의 지난주 기록을 못 지운다
+	if (!bLoaded) return false;
+	FString WeekKey;
+	if (!ReadSkylineWeekKey(WeekKey) || Save.SkylineWeekKey == WeekKey) return false;
+
+	// 첫 실행(빈 키)은 키만 잡는다 — QuestSubsystem::RolloverIfNeeded 와 같은 처리
+	const bool bFirstKey = Save.SkylineWeekKey.IsEmpty();
+	Save.SkylineWeekKey = WeekKey;
+	if (!bFirstKey) ResetSkylineTowers();
+	UE_LOG(LogTemp, Log, TEXT("[SideContent] 스카이라인 주 %s%s"), *WeekKey, bFirstKey ? TEXT(" (첫 키)") : TEXT(" — 탑 기록 초기화"));
+
+	// 로드/유효성 전환 경로에서 즉시 저장하면 아직 로드를 소화 못 한 매니저를 스냅샷한다
+	if (bShouldSave)
+	{
+		RequestSave();
+	}
+	else if (UGameInstance* GI = GetGameInstance())
+	{
+		if (USaveLoadManager* SaveMgr = GI->GetSubsystem<USaveLoadManager>()) SaveMgr->RequestDeferredSave();
+	}
+	OnSideContentChanged.Broadcast();
+	return true;
+}
+
+void USideContentSubsystem::ResetSkylineTowers()
+{
+	// 항목째 비운다 — 진행이 없는 탑 = 0층·수령 없음. 입장권·마지막 탑은 주와 무관하다
+	Save.SkylineTowers.Reset();
+}
+
+void USideContentSubsystem::EnsureSkylineWeekCurrent()
+{
+	RolloverSkylineWeekIfNeeded(/*bShouldSave=*/true);
+}
+
+int64 USideContentSubsystem::GetSkylineWeeklyResetSeconds() const
+{
+	const UGameInstance* GI = GetGameInstance();
+	const UGameClockSubsystem* Clock = GI ? GI->GetSubsystem<UGameClockSubsystem>() : nullptr;
+	return Clock ? Clock->GetSecondsUntilWeekRoll() : 0;
+}
+
+void USideContentSubsystem::DebugResetSkylineWeek()
+{
+	ResetSkylineTowers();
 	RequestSave();
 	OnSideContentChanged.Broadcast();
 }

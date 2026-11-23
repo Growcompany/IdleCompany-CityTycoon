@@ -154,6 +154,26 @@ bool FOverseasSubsystemEmptySpecTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOverseasSubsystemPortStockTest, "CGR.Overseas.Subsystem.PortStockUpdatesLive",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+bool FOverseasSubsystemPortStockTest::RunTest(const FString& Parameters)
+{
+	FDioSubsystemFixture F;
+	if (!TestNotNull(TEXT("subsystem"), F.Subsystem)) { return false; }
+	F.Specs[ECountryType::USA].Port.WarehouseQuantity = 10;
+	F.Subsystem->BeginLiveView(ECountryType::USA, FIntPoint(800, 600), EDioramaModule::Port);
+	AOverseasDioramaStage* Stage = F.Subsystem->GetStageForTest();
+	if (!TestNotNull(TEXT("stage"), Stage)) { return false; }
+	TestEqual(TEXT("initial quantity"), Stage->GetBuiltSpec().Port.WarehouseQuantity, static_cast<int64>(10));
+	F.Specs[ECountryType::USA].Port.WarehouseQuantity = 11;
+	F.Subsystem->MarkDirty(ECountryType::USA);
+	F.Subsystem->BeginLiveView(ECountryType::USA, FIntPoint(800, 600), EDioramaModule::Port);
+	F.TickTimes(1);
+	TestEqual(TEXT("pending update survives repeat open"), Stage->GetBuiltSpec().Port.WarehouseQuantity, static_cast<int64>(11));
+	TestFalse(TEXT("stock update stays live"), Stage->IsBuiltMiniature());
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOverseasSubsystemSwitchTest, "CGR.Overseas.Subsystem.SwitchCountryLive",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
 bool FOverseasSubsystemSwitchTest::RunTest(const FString& Parameters)
@@ -175,6 +195,35 @@ bool FOverseasSubsystemSwitchTest::RunTest(const FString& Parameters)
 		}
 	}
 	TestEqual(TEXT("one live capture"), Capturing, 1);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOverseasSubsystemHoldBoostTest, "CGR.Overseas.Subsystem.HoldBoostCountryLifetime",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+bool FOverseasSubsystemHoldBoostTest::RunTest(const FString& Parameters)
+{
+	FDioSubsystemFixture F;
+	if (!TestNotNull(TEXT("subsystem"), F.Subsystem)) { return false; }
+	F.Subsystem->SetHoldBoostCountry(ECountryType::Korea);
+	F.Subsystem->BeginLiveView(ECountryType::Korea, FIntPoint(800, 600), EDioramaModule::Factory);
+	AOverseasDioramaStage* Stage = F.Subsystem->GetStageForTest();
+	if (!TestNotNull(TEXT("stage"), Stage)) { return false; }
+	TestEqual(TEXT("opening held country applies boost"), Stage->GetProductionSpeedMultiplier(), 2.f);
+	F.Specs[ECountryType::Korea].Factory.AutomationTier = 3;
+	F.Subsystem->MarkDirty(ECountryType::Korea);
+	F.TickTimes(1);
+	TestEqual(TEXT("rebuild preserves hold"), Stage->GetProductionSpeedMultiplier(), 2.f);
+	F.Subsystem->BeginLiveView(ECountryType::Japan, FIntPoint(800, 600), EDioramaModule::Factory);
+	TestEqual(TEXT("different country is normal"), Stage->GetProductionSpeedMultiplier(), 1.f);
+	F.Subsystem->SetHoldBoostCountry(ECountryType::Japan);
+	TestEqual(TEXT("current country accelerates"), Stage->GetProductionSpeedMultiplier(), 2.f);
+	F.Subsystem->EndLiveView();
+	TestEqual(TEXT("exit clears speed"), Stage->GetProductionSpeedMultiplier(), 1.f);
+	F.Subsystem->BeginLiveView(ECountryType::Japan, FIntPoint(800, 600), EDioramaModule::Factory);
+	TestEqual(TEXT("reopen does not restore old hold"), Stage->GetProductionSpeedMultiplier(), 1.f);
+	F.Subsystem->SetHoldBoostCountry(ECountryType::Japan);
+	F.Subsystem->SetHoldBoostCountry(ECountryType::None);
+	TestEqual(TEXT("release restores normal"), Stage->GetProductionSpeedMultiplier(), 1.f);
 	return true;
 }
 

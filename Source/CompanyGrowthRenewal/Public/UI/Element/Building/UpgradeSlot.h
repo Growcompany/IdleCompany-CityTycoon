@@ -15,6 +15,7 @@ class UButtonWidget;
 class UCostActionButtonWidget;
 class UResourceWidget;
 class UNiagaraSystemWidget;
+class UMaterialInterface;
 
 /**
  * 재사용 가능한 업그레이드 슬롯 위젯
@@ -50,7 +51,7 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Upgrade Config")
 	bool bIsInteger = false;
 
-	// 금액처럼 자릿수가 폭주하는 값 — 만/억/조로 축약해 슬롯 폭을 지킨다. 켜면 bIsInteger 는 무시된다
+	// 금액처럼 자릿수가 폭주하는 값 — 만/억/조로 축약해 슬롯 폭을 지킨다. bIsInteger 와 같이 켜면 1만 미만도 정수(원 단위)
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Upgrade Config")
 	bool bAbbreviateValue = false;
 
@@ -69,13 +70,24 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Upgrade Config")
 	bool bPreviewLocked = false;
 
+	// 잠금 문구가 값 줄 자리에 놓이는 WBP 용 — 잠긴 동안 값 줄을 숨겨 문구와 겹치지 않게 한다
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Upgrade Config")
+	bool bHideValuesWhenLocked = false;
+
 protected:
 	virtual void NativePreConstruct() override;
 	virtual void NativeConstruct() override;
+	virtual void NativeDestruct() override;
+	virtual int32 NativePaint(const FPaintArgs& Args, const FGeometry& AllottedGeometry,
+		const FSlateRect& MyCullingRect, FSlateWindowElementList& OutDrawElements,
+		int32 LayerId, const FWidgetStyle& InWidgetStyle, bool bParentEnabled) const override;
 
 	// 바인딩된 위젯들
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
 	UImage* IconImage;
+
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
+	UCommonBorder* IconPlate;
 
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
 	UCommonTextBlock* DescriptionText;
@@ -135,6 +147,9 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Upgrade")
 	void SetIconTexture(UTexture2D* InTexture);
 
+	UFUNCTION(BlueprintCallable, Category = "Upgrade")
+	void SetIconPlateMaterial(UMaterialInterface* InMaterial);
+
 	// 데이터 행이 소유하는 제목/설명/비용 재화를 런타임에 주입한다.
 	UFUNCTION(BlueprintCallable, Category = "Upgrade")
 	void SetRuntimePresentation(const FText& InTitle, const FText& InDescription, EResourceType InCostResourceType);
@@ -142,6 +157,10 @@ public:
 	// 업그레이드 성공 시 파티클 + 사운드 효과 재생. bPlaySound=false 면 시각만 (별도 사운드 사용 시 중복 방지)
 	UFUNCTION(BlueprintCallable, Category = "Upgrade")
 	void PlayUpgradeEffect(bool bPlaySound = true);
+	void PlayPurchaseFeedback(bool bPlaySound = true);
+	void StopPurchaseFeedback();
+	void PlayCurrentValuePulse();
+	void StopCurrentValuePulse();
 
 	// 홀드 중 재구매 펀치 억제 패스스루. 패널의 Start/StopHold 에서 쌍으로 호출할 것
 	UFUNCTION(BlueprintCallable, Category = "Upgrade")
@@ -155,9 +174,31 @@ public:
 
 private:
 	void ApplyDesignTimeSettings();
+	void ApplyValueRowLockVisibility(bool bIsLocked);
+
+	UPROPERTY(Transient)
+	TObjectPtr<UMaterialInterface> IconPlateMaterialOverride = nullptr;
 
 	// 홀드 연타 시 동일 문자열 SetText 스킵용
 	FString CachedDeltaString;
 
 	FText LevelBadgeOverride;
+	FTimerHandle CurrentValuePulseTimer;
+	float CurrentValuePulseElapsed = 0.f;
+	double CurrentValuePulseStartTime = 0.0;
+	bool bCurrentValuePulseActive = false;
+	FWidgetTransform CurrentValueOriginalTransform;
+	FVector2D CurrentValueOriginalPivot = FVector2D(.5f, .5f);
+	void TickCurrentValuePulse();
+	FTimerHandle PurchaseFeedbackTimer;
+	double PurchaseFeedbackStartTime = 0.0;
+	float PurchaseFeedbackElapsed = 0.f;
+	bool bPurchaseFeedbackActive = false;
+	bool bPurchaseVisualsSuppressed = false;
+	bool bIconFeedbackCaptured = false;
+	bool bPurchaseNiagaraActivated = false;
+	FWidgetTransform IconOriginalTransform;
+	FVector2D IconOriginalPivot = FVector2D(.5f, .5f);
+	void TickPurchaseFeedback();
+	void PlayUpgradeSound();
 };

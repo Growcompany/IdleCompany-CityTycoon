@@ -2,6 +2,7 @@
 
 
 #include "Manager/SpawnManager.h"
+#include "Utils/CGTimerUtils.h"
 
 #include "NavigationSystem.h"
 #include "EngineUtils.h" // TActorIterator (레벨 배치 부지 수집)
@@ -20,6 +21,8 @@
 #include "Entity/Plot/CityPlotWalkwayManager.h"
 #include "Entity/Ambient/VacantPlotDressingManager.h"
 #include "Table/CityPlotData.h"
+#include "Player/Components/PlotPlacementRules.h"
+#include "Global/CityPlotRules.h"
 
 namespace
 {
@@ -38,15 +41,9 @@ namespace
 		return FMath::Sqrt(GapX * GapX + GapY * GapY);
 	}
 
-	// 레벨 배치 부지는 인접 게이트를 면제한다 — 되돌릴 때 여기 한 곳만 false 로.
-	// 리버워크 39부지는 블록이 촘촘해(최대 대각 간극 4,040) 간극 판정이 성립하지만, 손으로 놓는 부지는
-	// 도로를 사이에 두고 5,000 을 넘기 쉽고 그러면 시작 부지 다음부터 전부 도달 불가가 된다.
-	// 부지가 소수일 때 확장 병목은 가격 사다리가 맡는다(회사 인수 게이트도 같은 이유로 2026-06-28 제거).
-	constexpr bool bAuthoredPlotsBypassAdjacency = true;
-
 	bool IsAdjacencyExempt(const ACityPlotActor* Plot)
 	{
-		return bAuthoredPlotsBypassAdjacency && Plot && Plot->IsAuthoredInLevel();
+		return CityPlotRules::bAuthoredPlotsBypassAdjacency && Plot && Plot->IsAuthoredInLevel();
 	}
 }
 
@@ -102,9 +99,9 @@ void USpawnManager::Initialize(FSubsystemCollectionBase& Collection)
 
 void USpawnManager::Deinitialize()
 {
-	if (UWorld* world = GetWorld())
+	if (FTimerManager* Timers = CGTimer::GetLive(GetWorld()))
 	{
-		world->GetTimerManager().ClearTimer(CheckNavMeshAndAsyncLoadTimerHandle);
+		Timers->ClearTimer(CheckNavMeshAndAsyncLoadTimerHandle);
 	}
 }
 
@@ -168,9 +165,9 @@ AInteractableBaseActor* USpawnManager::SpawnNewBuilding(const FInteractableInfo&
 
 void USpawnManager::ClearSpawnerTimer()
 {
-	if (UWorld* world = GetWorld())
+	if (FTimerManager* Timers = CGTimer::GetLive(GetWorld()))
 	{
-		world->GetTimerManager().ClearTimer(CheckNavMeshAndAsyncLoadTimerHandle);
+		Timers->ClearTimer(CheckNavMeshAndAsyncLoadTimerHandle);
 	}
 }
 
@@ -455,6 +452,8 @@ int32 USpawnManager::DebugOwnAllPlots()
 
 ACityPlotActor* USpawnManager::GetOwnedPlotAt(const FVector& WorldPos) const
 {
+	ACityPlotActor* BestPlot = nullptr;
+	const FVector2D XY(WorldPos.X, WorldPos.Y);
 	for (const TPair<FName, ACityPlotActor*>& Pair : SpawnedPlots)
 	{
 		ACityPlotActor* Plot = Pair.Value;
@@ -463,16 +462,66 @@ ACityPlotActor* USpawnManager::GetOwnedPlotAt(const FVector& WorldPos) const
 			continue;
 		}
 
-		// 부지는 ZeroRotator 축정렬(설계 §11.3) → 월드 XY AABB 검사. Extent = 격자 반경.
-		const FVector Center = Plot->GetCenter();
-		const FVector2D Extent = Plot->GetExtent();
-		if (FMath::Abs(WorldPos.X - Center.X) <= Extent.X &&
-			FMath::Abs(WorldPos.Y - Center.Y) <= Extent.Y)
+		TArray<FBox2D> Rectangles;
+		Plot->GetBuildableRectangles(Rectangles);
+		if (Rectangles.ContainsByPredicate([&XY](const FBox2D& Rect) { return Rect.IsInsideOrOn(XY); })
+			&& (!BestPlot || Pair.Key.LexicalLess(BestPlot->GetPlotId())))
 		{
-			return Plot;
+			BestPlot = Plot;
 		}
 	}
-	return nullptr;
+	return BestPlot;
+}
+
+void USpawnManager::GetConnectedOwnedPlotRectangles(FName SeedPlotId, TArray<FBox2D>& OutRectangles,
+	TArray<FName>* OutPlotIds) const
+{
+	OutRectangles.Reset();
+	if (OutPlotIds) { OutPlotIds->Reset(); }
+	const ACityPlotActor* SeedPlot = GetSpawnedPlotById(SeedPlotId);
+	if (!SeedPlot || !SeedPlot->IsOwned()) { return; }
+	SeedPlot->GetBuildableRectangles(OutRectangles);
+	TSet<FName> IncludedIds = { SeedPlotId };
+	bool bAdded = true;
+	while (bAdded)
+	{
+		bAdded = false;
+		for (const TPair<FName, ACityPlotActor*>& Pair : SpawnedPlots)
+		{
+			if (IncludedIds.Contains(Pair.Key) || !IsValid(Pair.Value) || !Pair.Value->IsOwned()) { continue; }
+			TArray<FBox2D> CandidateRects;
+			Pair.Value->GetBuildableRectangles(CandidateRects);
+			bool bConnected = false;
+			for (const FBox2D& Candidate : CandidateRects)
+			{
+				bConnected |= OutRectangles.ContainsByPredicate([&Candidate](const FBox2D& Existing)
+				{
+					return FPlotPlacementRules::AreRegionsConnected(Existing, Candidate);
+				});
+			}
+			if (bConnected)
+			{
+				OutRectangles.Append(CandidateRects);
+				IncludedIds.Add(Pair.Key);
+				bAdded = true;
+			}
+		}
+	}
+	if (OutPlotIds)
+	{
+		*OutPlotIds = IncludedIds.Array();
+		OutPlotIds->Sort(FNameLexicalLess());
+	}
+}
+
+bool USpawnManager::IsFootprintOnOwnedPlots(const FVector2D& Center, const FVector2D& HalfExtent) const
+{
+	if (HalfExtent.GetMin() <= 0.0 || Center.ContainsNaN() || HalfExtent.ContainsNaN()) { return false; }
+	const ACityPlotActor* Anchor = GetOwnedPlotAt(FVector(Center.X, Center.Y, 0));
+	if (!Anchor) { return false; }
+	TArray<FBox2D> Rectangles;
+	GetConnectedOwnedPlotRectangles(Anchor->GetPlotId(), Rectangles);
+	return FPlotPlacementRules::IsRectangleCovered(FBox2D(Center - HalfExtent, Center + HalfExtent), Rectangles);
 }
 
 ACityPlotActor* USpawnManager::GetSpawnedPlotById(FName InPlotId) const
@@ -615,14 +664,16 @@ void USpawnManager::RestorePlotOwnership(const TArray<FName>& OwnedPlotIds)
 
 void USpawnManager::NoteOwnedPlot(FName InPlotId)
 {
-	if (!InPlotId.IsNone())
+	if (InPlotId.IsNone() || OwnedPlotIdLedger.Contains(InPlotId))
 	{
-		OwnedPlotIdLedger.Add(InPlotId);
+		return;
 	}
+	OwnedPlotIdLedger.Add(InPlotId);
+	OnPlotOwned.Broadcast(InPlotId);
 }
 
 bool USpawnManager::FindFreeFootprintOnPlot(FName InPlotId, FVector2D Footprint, FTransform& OutTransform,
-	const TArray<FVector>& AlreadyPlanned) const
+	const TArray<FVector>& AlreadyPlanned, bool bIgnoreExistingBuildings) const
 {
 #if !UE_BUILD_SHIPPING
 	ACityPlotActor* Plot = GetSpawnedPlotById(InPlotId);
@@ -638,7 +689,7 @@ bool USpawnManager::FindFreeFootprintOnPlot(FName InPlotId, FVector2D Footprint,
 	const FVector2D Extent = Plot->GetExtent();
 
 	TArray<ABuildingBaseActor*> Existing;
-	if (const UWorld* W = GetWorld())
+	if (const UWorld* W = bIgnoreExistingBuildings ? nullptr : GetWorld())
 	{
 		if (UEntityManager* EntityMgr = W->GetSubsystem<UEntityManager>())
 		{

@@ -6,6 +6,7 @@
 #include "Blueprint/WidgetBlueprintLibrary.h"
 #include "Blueprint/WidgetLayoutLibrary.h"
 #include "CommonTextBlock.h"
+#include "Components/Image.h"
 #include "Containers/Ticker.h"
 #include "Core/CGGameInstance.h"
 #include "Data/EmployeeTypes.h"
@@ -189,7 +190,8 @@ namespace OfficeRosterQA
 				const UOfficeRosterRowWidget* Row = Panel->GetRow(Index);
 				if (!Row) { continue; }
 				TSharedRef<FJsonObject> Line = MakeShared<FJsonObject>();
-				Line->SetStringField(TEXT("count"), Row->GetCountTextForTest()->GetText().ToString());
+				const UObject* Icon = Row->GetIconForTest()->GetBrush().GetResourceObject();
+				Line->SetStringField(TEXT("icon"), Icon ? Icon->GetPathName() : FString());
 				Line->SetStringField(TEXT("power"), Row->GetPowerTextForTest()->GetText().ToString());
 				Rows.Add(MakeShared<FJsonValueObject>(Line));
 			}

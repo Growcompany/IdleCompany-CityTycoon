@@ -21,8 +21,6 @@ class COMPANYGROWTHRENEWAL_API UUIBase : public UCommonActivatableWidget
 	GENERATED_BODY()
 	
 private:
-	bool OnlyUIInput = false;
-
 	// 닫힘 사운드 단일 hook — 표시 위젯 변경 시 스택 카운트가 줄었으면 닫힘으로 판정.
 	// X버튼/Back/Esc/프로그래매틱 어느 경로로 닫혀도 1회만 재생 (열림 사운드는 Push* 에서 재생)
 	void HandlePromptStackDisplayChanged(UCommonActivatableWidget* NewDisplayedWidget);
@@ -85,11 +83,18 @@ namespace CGBackNav
 	// 자기 뒤로가기 처리기를 가진 창은 이게 true 일 때만 받는다 ― 동시에 열린 형제 창의 처리 순서가 정해져 있지 않아 아래 창이 먼저 닫힐 수 있다
 	COMPANYGROWTHRENEWAL_API bool IsTopWindow(const UWidget& Widget);
 
+	// 자기 처리기를 가진 창이 맨 위가 아닐 때 쓴다 ― 엔진은 처리기 반환값을 버리고 입력을 소비하므로, 맨 위 창의 닫기 수단을 대신 누른다
+	COMPANYGROWTHRENEWAL_API bool ForwardToTopWindow(const UWidget& Context);
+
 	// 창 안에서 지금 누를 수 있는 닫기 수단: 공용 X(나중에 그려지는 것) → 취소·뒤로·나가기·받기 버튼 → 바깥 딤(bAllowBackdrop)
 	COMPANYGROWTHRENEWAL_API UWidget* FindDismissControl(UWidget& Window, bool bAllowBackdrop = true);
 
 	// 튜토리얼이 화면 입력을 막는 동안에는 짚는 대상이 Press 일 때만 허용 ― 구멍 밖 X 를 못 누르는 것과 같다
 	COMPANYGROWTHRENEWAL_API bool IsBlockedByGuide(const UWidget& Context, const UWidget* Press);
+
+	// 자기 뒤로가기 처리기를 가진 창 공용: 튜토리얼이 이 창의 닫기 수단을 못 누르게 막는 중이면 true ― 뒤로가기를 삼키고 아무것도 하지 않는다.
+	// BackControl = 이 창의 뒤로가기가 대신하는 버튼(없으면 FindDismissControl 로 찾는다)
+	COMPANYGROWTHRENEWAL_API bool IsCloseBlockedByGuide(UWidget& Window, const UWidget* BackControl = nullptr);
 
 	// 사람이 그 버튼을 누른 것과 같은 처리기를 부른다
 	COMPANYGROWTHRENEWAL_API void Press(UWidget& Control);

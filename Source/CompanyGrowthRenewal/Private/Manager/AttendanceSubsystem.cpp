@@ -8,6 +8,7 @@
 #include "Data/AttendanceRules.h"
 #include "Table/AttendanceTable.h"
 #include "Data/RewardGrant.h"
+#include "Data/CloudEconomyData.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogAttendance, Log, All);
 
@@ -112,7 +113,8 @@ bool UAttendanceSubsystem::ClaimToday()
 		return false;
 	}
 
-	FRewardGrant::Commit(GI, Row.Rewards);
+	// 서버 경제는 서버가 일차를 다시 센다 ― 응답 state.attendance 가 이 로컬 표시를 서버 값으로 맞춘다
+	FRewardGrant::Commit(GI, Row.Rewards, { CloudRewardSource::Attendance() });
 
 	FAttendanceRules::ApplyClaim(Save, TodayKey);
 	if (USaveLoadManager* SaveMgr = GI->GetSubsystem<USaveLoadManager>()) SaveMgr->SaveGameData();

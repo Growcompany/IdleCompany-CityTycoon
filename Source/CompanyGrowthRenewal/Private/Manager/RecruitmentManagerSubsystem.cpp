@@ -1,6 +1,7 @@
 // Fill out your copyright notice in the Description page of Project Settings.
 
 #include "Manager/RecruitmentManagerSubsystem.h"
+#include "Utils/CGTimerUtils.h"
 #include "Manager/MissionManagerSubsystem.h"
 #include "Manager/EmployeeManager.h"
 #include "Entity/Officeworker/FunnyOfficeworker.h"  // ResolveGachaTier (코스메틱 등급)
@@ -19,12 +20,17 @@
 #include "Data/EmployeeTypes.h"
 #include "Data/EmployeePotentialData.h"
 #include "Data/RecruitmentCapacityTicketRules.h"
+#include "Data/RewardGrant.h"
 #include "Table/BuildingData.h"
+#include "Table/GachaOddsTable.h"
 #include "Table/MissionTable.h"
 #include "Utils/GachaBatchMath.h"
+#include "Utils/GachaOddsMath.h"
 #include "Manager/CloudEconomySubsystem.h"
 #include "Data/CloudEconomyData.h"
+#include "Global/CGDevSettings.h"
 #include "Dom/JsonObject.h"
+#include "TimerManager.h"
 
 namespace
 {
@@ -35,16 +41,58 @@ namespace
 
 	// `/wallet/spend` 프리미엄은 meta.count 만큼 마일리지를 준다. 다이아는 단일 전용이라 항상 1
 	const int32 PremiumSpendMileageCount = 1;
+
+	// 저장된 영수증을 환급 판정이 받는 결과 목록 모양으로 펼친다(직원 ID·등급·티어·건물만 쓴다)
+	TArray<FGachaResultData> MakePaidResultsFromReceipt(const FRecruitPullReceipt& Receipt)
+	{
+		TArray<FGachaResultData> PaidResults;
+		PaidResults.Reserve(Receipt.EmployeeIDs.Num());
+		for (int32 RollIndex = 0; RollIndex < Receipt.EmployeeIDs.Num(); ++RollIndex)
+		{
+			FGachaResultData& Result = PaidResults.AddDefaulted_GetRef();
+			Result.ResultEmployee.EmployeeID = Receipt.EmployeeIDs[RollIndex];
+			Result.PotentialRarity = Receipt.Rarities.IsValidIndex(RollIndex) ? Receipt.Rarities[RollIndex] : ELootBoxRarity::Common;
+			Result.UsedTier = Receipt.Tier;
+			Result.TargetBuildingIndex = Receipt.BuildingIndex;
+		}
+		return PaidResults;
+	}
 }
 
 void URecruitmentManagerSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 {
 	Super::Initialize(Collection);
+	Collection.InitializeDependency<USaveLoadManager>();
+	Collection.InitializeDependency<UCloudEconomySubsystem>();
+
+	if (UGameInstance* GI = GetGameInstance())
+	{
+		if (USaveLoadManager* SaveMgr = GI->GetSubsystem<USaveLoadManager>())
+		{
+			SaveMgr->OnGameDataLoaded.AddUObject(this, &URecruitmentManagerSubsystem::HandleGameDataLoaded);
+		}
+		if (UCloudEconomySubsystem* Cloud = GI->GetSubsystem<UCloudEconomySubsystem>())
+		{
+			Cloud->OnEconomyReady.AddUObject(this, &URecruitmentManagerSubsystem::HandleEconomyReady);
+		}
+	}
 	UE_LOG(LogTemp, Log, TEXT("[RecruitmentManager] Initialized (Gacha System)"));
 }
 
 void URecruitmentManagerSubsystem::Deinitialize()
 {
+	if (UGameInstance* GI = GetGameInstance())
+	{
+		if (USaveLoadManager* SaveMgr = GI->GetSubsystem<USaveLoadManager>())
+		{
+			SaveMgr->OnGameDataLoaded.RemoveAll(this);
+		}
+		if (UCloudEconomySubsystem* Cloud = GI->GetSubsystem<UCloudEconomySubsystem>())
+		{
+			Cloud->OnEconomyReady.RemoveAll(this);
+		}
+		if (FTimerManager* Timers = CGTimer::GetLive(GI)) Timers->ClearAllTimersForObject(this);
+	}
 	Super::Deinitialize();
 }
 
@@ -150,8 +198,15 @@ int32 URecruitmentManagerSubsystem::ReconcilePermanentCapacityTickets(bool bShou
 		return 0;
 	}
 
+	FMissionReward TicketReward;
+	TicketReward.ItemType = EItemType::RecruitTicketNormal;
+	TicketReward.ItemAmount = Decision.GrantCount;
+	const TArray<FMissionReward> Rewards{TicketReward};
+
+	// 서버 경제는 늘어난 정원 구간 (기존 적립, 새 적립] 을 출처로 받는다 ― 서버는 자기 적립 수위를 넘는 몫만 준다
 	SaveData->GameData.CreditedPermanentEmployeeCapacity = Decision.NewCreditedCapacity;
-	ItemMgr->AddItem(EItemType::RecruitTicketNormal, Decision.GrantCount, false);
+	FRewardGrant::Commit(GameInstance, Rewards,
+		{ CloudRewardSource::RecruitCapacity(FMath::Max(0, OldCreditedCapacity), Decision.NewCreditedCapacity) });
 
 	if (bShouldSave)
 	{
@@ -160,10 +215,6 @@ int32 URecruitmentManagerSubsystem::ReconcilePermanentCapacityTickets(bool bShou
 
 	if (bShowRewardToast)
 	{
-		FMissionReward TicketReward;
-		TicketReward.ItemType = EItemType::RecruitTicketNormal;
-		TicketReward.ItemAmount = Decision.GrantCount;
-		const TArray<FMissionReward> Rewards{TicketReward};
 		const FText ToastTitle = NSLOCTEXT("RecruitCapacity", "GrantToast", "일반 채용권 획득");
 		if (UUIManagerSubsystem* UIManager = GameInstance->GetSubsystem<UUIManagerSubsystem>())
 		{
@@ -280,9 +331,26 @@ bool URecruitmentManagerSubsystem::DeductGachaCost(EGachaTier Tier, bool bAllowD
 	return false;
 }
 
+bool URecruitmentManagerSubsystem::HasPullOddsData(EGachaTier Tier, int32 BuildingIndex) const
+{
+	const bool bNeedsPityRule = Tier == EGachaTier::Advanced || Tier == EGachaTier::Premium;
+	if (GetNextPullProbabilityTableForUI(Tier, GetHRPower(BuildingIndex)).Num() > 0 && (!bNeedsPityRule || GetPityRule(Tier)))
+	{
+		return true;
+	}
+	UE_LOG(LogTemp, Warning, TEXT("[RecruitmentManager] 뽑기 거부 - 확률표·천장 규칙 없음(DT_GachaRarityOdds / DT_GachaPityRule), 재화를 쓰지 않습니다. Tier=%d"),
+		static_cast<int32>(Tier));
+	return false;
+}
+
 bool URecruitmentManagerSubsystem::ExecuteGachaPull(EGachaTier Tier, int32 BuildingIndex, FGachaResultData& OutResult,
 	bool bShouldSave, bool bAllowDiamondFallback)
 {
+	if (!HasPullOddsData(Tier, BuildingIndex))
+	{
+		return false;
+	}
+
 	// 1. 뽑기 가능 여부 확인
 	if (!CanExecuteGachaPull(Tier))
 	{
@@ -314,21 +382,27 @@ void URecruitmentManagerSubsystem::ApplyLocalPullEffect(EGachaTier Tier, int32 B
 	// 3. HR 파워 계산
 	int32 HRPower = GetHRPower(BuildingIndex);
 
-	// 4. 잠재능력 등급 롤 (확률 테이블 + Pity 보정)
+	// 4. 잠재능력 등급 롤 (다음 1회 확률표 = 기본표 + 천장 보정). 회차는 카운터 증가 전에 잡는다
+	const int32 PullNumber = GetPityCount(Tier) + 1;
 	ELootBoxRarity PotentialRarity = RollPotentialRarity(Tier, HRPower);
 
 	// 5. 직원 인스턴스 생성 (+0 인턴)
 	FEmployeeInstance NewEmployee = GenerateGachaEmployee(PotentialRarity, BuildingIndex, PrimaryDiscipline);
 
 	// 6. Pity 카운터 업데이트 — Legendary 획득 시에만 리셋 — RECRUITMENT_SYSTEM v2.2 정합
-	bool bWasPity = false;
+	const FGachaPityRuleRow* PityRule = GetPityRule(Tier);
+	const bool bWasPity = PityRule && PityRule->HardPity > 0 && PullNumber >= PityRule->HardPity;
+	if (bWasPity)
+	{
+		UE_LOG(LogTemp, Log, TEXT("[RecruitmentManager] Hard Pity triggered - Tier=%d, Pull=%d"),
+			static_cast<int32>(Tier), PullNumber);
+	}
 
 	if (Tier == EGachaTier::Advanced)
 	{
 		GachaData.AdvancedPity.IncrementPull();
 		if (PotentialRarity >= ELootBoxRarity::Legendary)
 		{
-			bWasPity = (GachaData.AdvancedPity.PullsSinceLastGuaranteed >= FGachaPityData::HardPity);
 			GachaData.AdvancedPity.ResetPity();
 		}
 	}
@@ -337,14 +411,13 @@ void URecruitmentManagerSubsystem::ApplyLocalPullEffect(EGachaTier Tier, int32 B
 		GachaData.PremiumPity.IncrementPull();
 		if (PotentialRarity >= ELootBoxRarity::Legendary)
 		{
-			bWasPity = (GachaData.PremiumPity.PullsSinceLastGuaranteed >= FGachaPityData::HardPity);
 			GachaData.PremiumPity.ResetPity();
 		}
 
-		// 7. 마일리지 적립 (프리미엄 전용)
-		if (bGrantMileage)
+		// 7. 마일리지 적립 (프리미엄 전용) ― 적립량은 상점 안내·서버 카탈로그와 같은 DT 값
+		if (bGrantMileage && PityRule && PityRule->MileagePerPull > 0)
 		{
-			GachaData.Mileage.CurrentPoints++;
+			GachaData.Mileage.CurrentPoints += PityRule->MileagePerPull;
 			OnMileageChanged.Broadcast(GachaData.Mileage.CurrentPoints);
 		}
 	}
@@ -449,6 +522,13 @@ void URecruitmentManagerSubsystem::RequestGachaPull(EGachaTier Tier, int32 Build
 		return;
 	}
 
+	// 서버가 재화를 깎은 뒤에는 되돌릴 길이 없다 ― 요청 전에 거절한다
+	if (!HasPullOddsData(Tier, BuildingIndex))
+	{
+		Done.ExecuteIfBound(false, TArray<FGachaResultData>());
+		return;
+	}
+
 	const int32 Count = FMath::Clamp(RequestedCount, 1, GachaBatchMath::MaxBatchPull);
 	const FName ActionKey = GachaActionKey(Tier);
 
@@ -485,7 +565,8 @@ void URecruitmentManagerSubsystem::RequestGachaPull(EGachaTier Tier, int32 Build
 	default:
 		UE_LOG(LogTemp, Log, TEXT("[RecruitmentManager] 뽑기 요청 미전송 - 티켓·다이아 모두 불가. Tier=%d Count=%d"),
 			static_cast<int32>(Tier), Count);
-		FinishServerPull(Tier, BuildingIndex, /*bOk=*/false, /*Rolls=*/0, /*bReplayed=*/false, ActionKey, Done, PrimaryDiscipline);
+		FinishServerPull(Tier, BuildingIndex, /*bOk=*/false, /*Rolls=*/0, /*bReplayed=*/false, EGachaPullRoute::None,
+			FString(), ActionKey, Done, PrimaryDiscipline);
 		break;
 	}
 }
@@ -496,7 +577,8 @@ void URecruitmentManagerSubsystem::SendConsumeThenRoll(EGachaTier Tier, int32 Bu
 	UCloudEconomySubsystem* Cloud = GetCloudEconomy();
 	if (!Cloud)
 	{
-		FinishServerPull(Tier, BuildingIndex, /*bOk=*/false, /*Rolls=*/0, /*bReplayed=*/false, ActionKey, Done, PrimaryDiscipline);
+		FinishServerPull(Tier, BuildingIndex, /*bOk=*/false, /*Rolls=*/0, /*bReplayed=*/false, EGachaPullRoute::Ticket,
+			FString(), ActionKey, Done, PrimaryDiscipline);
 		return;
 	}
 
@@ -516,7 +598,8 @@ void URecruitmentManagerSubsystem::SendConsumeThenRoll(EGachaTier Tier, int32 Bu
 				SendSpendThenRoll(Tier, BuildingIndex, ActionKey, Done, PrimaryDiscipline);
 				return;
 			}
-			FinishServerPull(Tier, BuildingIndex, /*bOk=*/false, /*Rolls=*/0, OpResult.bReplayed, ActionKey, Done, PrimaryDiscipline);
+			FinishServerPull(Tier, BuildingIndex, /*bOk=*/false, /*Rolls=*/0, OpResult.bReplayed, EGachaPullRoute::Ticket,
+				OpResult.OpId, ActionKey, Done, PrimaryDiscipline);
 			return;
 		}
 
@@ -528,7 +611,7 @@ void URecruitmentManagerSubsystem::SendConsumeThenRoll(EGachaTier Tier, int32 Bu
 		}
 
 		FinishServerPull(Tier, BuildingIndex, /*bOk=*/true, ResolveRollCount(RequestedCount, ServerAmount),
-			OpResult.bReplayed, ActionKey, Done, PrimaryDiscipline);
+			OpResult.bReplayed, EGachaPullRoute::Ticket, OpResult.OpId, ActionKey, Done, PrimaryDiscipline);
 	}));
 }
 
@@ -540,7 +623,8 @@ void URecruitmentManagerSubsystem::SendSpendThenRoll(EGachaTier Tier, int32 Buil
 	const int32 Cost = GetDiamondCost(Tier);
 	if (!Cloud || Reason.IsNone() || Cost <= 0)
 	{
-		FinishServerPull(Tier, BuildingIndex, /*bOk=*/false, /*Rolls=*/0, /*bReplayed=*/false, ActionKey, Done, PrimaryDiscipline);
+		FinishServerPull(Tier, BuildingIndex, /*bOk=*/false, /*Rolls=*/0, /*bReplayed=*/false, EGachaPullRoute::Diamond,
+			FString(), ActionKey, Done, PrimaryDiscipline);
 		return;
 	}
 
@@ -557,17 +641,20 @@ void URecruitmentManagerSubsystem::SendSpendThenRoll(EGachaTier Tier, int32 Buil
 	{
 		if (!OpResult.bOk)
 		{
-			FinishServerPull(Tier, BuildingIndex, /*bOk=*/false, /*Rolls=*/0, OpResult.bReplayed, ActionKey, Done, PrimaryDiscipline);
+			FinishServerPull(Tier, BuildingIndex, /*bOk=*/false, /*Rolls=*/0, OpResult.bReplayed, EGachaPullRoute::Diamond,
+				OpResult.OpId, ActionKey, Done, PrimaryDiscipline);
 			return;
 		}
 
 		// 다이아 경로는 단일 뽑기 전용이다(배치는 bAllowDiamondFallback=false)
-		FinishServerPull(Tier, BuildingIndex, /*bOk=*/true, /*Rolls=*/1, OpResult.bReplayed, ActionKey, Done, PrimaryDiscipline);
+		FinishServerPull(Tier, BuildingIndex, /*bOk=*/true, /*Rolls=*/1, OpResult.bReplayed, EGachaPullRoute::Diamond,
+			OpResult.OpId, ActionKey, Done, PrimaryDiscipline);
 	}));
 }
 
 void URecruitmentManagerSubsystem::FinishServerPull(EGachaTier Tier, int32 BuildingIndex, bool bOk, int32 Rolls,
-	bool bReplayed, FName ActionKey, FOnGachaPullDone Done, EProductionDiscipline PrimaryDiscipline)
+	bool bReplayed, EGachaPullRoute Route, const FString& PaymentOpId, FName ActionKey, FOnGachaPullDone Done,
+	EProductionDiscipline PrimaryDiscipline)
 {
 	TArray<FGachaResultData> Results;
 
@@ -576,13 +663,28 @@ void URecruitmentManagerSubsystem::FinishServerPull(EGachaTier Tier, int32 Build
 		// 마일리지는 서버가 적립하고 이 콜백 전에 지갑이 적용됐다 ― 로컬이 또 올리면 이중 계상이다
 		const bool bGrantMileage = ShouldGrantLocalMileage(/*bServerAuthoritative=*/true);
 
+		// 고용하지 못한 몫을 환급할 때 결제 경로와 천장 직전 값이 필요하다
+		FRecruitPullReceipt Receipt;
+		Receipt.Tier = Tier;
+		Receipt.Route = Route;
+		Receipt.BuildingIndex = BuildingIndex;
+		Receipt.PaymentOpId = PaymentOpId;
+		Receipt.PityBefore = GetPityData(Tier);
+
 		Results.Reserve(Rolls);
+		Receipt.EmployeeIDs.Reserve(Rolls);
+		Receipt.Rarities.Reserve(Rolls);
 		for (int32 i = 0; i < Rolls; ++i)
 		{
 			FGachaResultData Rolled;
 			ApplyLocalPullEffect(Tier, BuildingIndex, Rolled, bGrantMileage, PrimaryDiscipline);
+			Receipt.EmployeeIDs.Add(Rolled.ResultEmployee.EmployeeID);
+			Receipt.Rarities.Add(Rolled.PotentialRarity);
 			Results.Add(Rolled);
 		}
+		Receipt.PityAfter = GetPityData(Tier);
+		// 천장·직원 번호와 같은 저장에 싣는다 ― 고용 확정 전에 앱이 꺼져도 다음 실행이 이 영수증으로 환급한다
+		GachaData.PendingPullReceipts.Add(MoveTemp(Receipt));
 
 		SaveGameData();
 	}
@@ -592,7 +694,16 @@ void URecruitmentManagerSubsystem::FinishServerPull(EGachaTier Tier, int32 Build
 		Cloud->EndPendingAction(ActionKey);
 	}
 
-	Done.ExecuteIfBound(bOk, Results);
+	// 결과를 받을 채용 흐름이 이미 내려갔다(레벨 전환 등) ― 아무도 고용하지 않으므로 결제분 전부를 환급한다
+	if (!Done.ExecuteIfBound(bOk, Results) && Results.Num() > 0)
+	{
+		TArray<bool> NoneHired;
+		NoneHired.Init(false, Results.Num());
+		FRecruitRefundPlan Plan;
+		const ERecruitRefundOutcome Outcome = RefundUnhiredPulls(Results, NoneHired, Plan);
+		UE_LOG(LogTemp, Warning, TEXT("[RecruitmentManager] Pull result had no receiver; refunding all: tier=%d units=%d outcome=%d"),
+			static_cast<int32>(Tier), Plan.RefundUnits, static_cast<int32>(Outcome));
+	}
 }
 
 int32 URecruitmentManagerSubsystem::GetFreeCapacity(int32 BuildingIndex) const
@@ -788,6 +899,405 @@ void URecruitmentManagerSubsystem::DiscardGachaResult()
 }
 
 // ========================================================================
+// 고용 실패분 환급
+// ========================================================================
+
+int32 URecruitmentManagerSubsystem::MileagePerPaidUnit(EGachaTier Tier)
+{
+	// 서버 consumeRules mileagePerItem(RecruitTicketPremium=1)·spendRules meta.count(=1)과 같은 값
+	return Tier == EGachaTier::Premium ? PremiumSpendMileageCount : 0;
+}
+
+FGachaPityData URecruitmentManagerSubsystem::ReplayPity(const FGachaPityData& Before, const TArray<ELootBoxRarity>& HiredRarities)
+{
+	FGachaPityData Replayed = Before;
+	for (const ELootBoxRarity Rarity : HiredRarities)
+	{
+		Replayed.IncrementPull();
+		if (Rarity >= ELootBoxRarity::Legendary)
+		{
+			Replayed.ResetPity();
+		}
+	}
+	return Replayed;
+}
+
+FRecruitRefundPlan URecruitmentManagerSubsystem::BuildRefundPlan(const FRecruitPullReceipt& Receipt,
+	const TArray<FGachaResultData>& PaidResults, const TArray<bool>& HiredByRoll,
+	int32 DiamondUnitCost, int32 MileagePerUnit)
+{
+	FRecruitRefundPlan Plan;
+	Plan.Tier = Receipt.Tier;
+	Plan.Route = Receipt.Route;
+	if (PaidResults.Num() != HiredByRoll.Num() || PaidResults.Num() != Receipt.EmployeeIDs.Num())
+	{
+		return Plan;
+	}
+	TArray<ELootBoxRarity> HiredRarities;
+	for (int32 RollIndex = 0; RollIndex < PaidResults.Num(); ++RollIndex)
+	{
+		if (PaidResults[RollIndex].ResultEmployee.EmployeeID != Receipt.EmployeeIDs[RollIndex])
+		{
+			return Plan;
+		}
+		if (HiredByRoll[RollIndex])
+		{
+			HiredRarities.Add(PaidResults[RollIndex].PotentialRarity);
+		}
+		else
+		{
+			++Plan.RefundUnits;
+		}
+	}
+	Plan.bValid = true;
+	if (Plan.RefundUnits == 0)
+	{
+		return Plan;
+	}
+
+	switch (Receipt.Route)
+	{
+	case EGachaPullRoute::Ticket:
+		Plan.TicketType = GetTicketTypeForTier(Receipt.Tier);
+		Plan.TicketCount = Plan.RefundUnits;
+		break;
+	case EGachaPullRoute::Diamond:
+		Plan.DiamondAmount = FMath::Max(0, DiamondUnitCost) * Plan.RefundUnits;
+		break;
+	default:
+		// 결제 경로를 모르면 무엇을 돌려줄지 정할 수 없다
+		Plan.bValid = false;
+		return Plan;
+	}
+	Plan.MileageRevoked = FMath::Max(0, MileagePerUnit) * Plan.RefundUnits;
+	// 환급된 뽑기는 없던 일이다 ― 천장 진행도 고용된 뽑기만 남긴다
+	Plan.bRestorePity = Receipt.Tier == EGachaTier::Advanced || Receipt.Tier == EGachaTier::Premium;
+	Plan.PityAfterRefund = ReplayPity(Receipt.PityBefore, HiredRarities);
+	return Plan;
+}
+
+ERecruitRefundOutcome URecruitmentManagerSubsystem::RefundUnhiredPulls(const TArray<FGachaResultData>& PaidResults,
+	const TArray<bool>& HiredByRoll, FRecruitRefundPlan& OutPlan, bool bShouldSave)
+{
+	OutPlan = FRecruitRefundPlan();
+	if (PaidResults.IsEmpty())
+	{
+		return ERecruitRefundOutcome::None;
+	}
+
+	const int32 ReceiptIndex = FindPendingReceiptIndex(PaidResults);
+	if (ReceiptIndex == INDEX_NONE)
+	{
+		UE_LOG(LogTemp, Error, TEXT("[RecruitmentManager] Refund skipped: no pull receipt for these results (tier=%d results=%d)"),
+			static_cast<int32>(PaidResults[0].UsedTier), PaidResults.Num());
+		return ERecruitRefundOutcome::Failed;
+	}
+	// 아래에서 영수증 목록을 지울 수 있으므로 값으로 잡는다
+	const FRecruitPullReceipt Receipt = GachaData.PendingPullReceipts[ReceiptIndex];
+	const EGachaTier Tier = Receipt.Tier;
+
+	OutPlan = BuildRefundPlan(Receipt, PaidResults, HiredByRoll, GetDiamondCost(Tier), MileagePerPaidUnit(Tier));
+	if (!OutPlan.bValid)
+	{
+		// 고용 표시가 결과와 맞지 않는다 ― 영수증은 남겨 다음 실행의 정산이 저장된 명단으로 다시 판정하게 한다
+		UE_LOG(LogTemp, Error, TEXT("[RecruitmentManager] Refund skipped: receipt does not match results (tier=%d route=%d receipt=%d results=%d hired=%d)"),
+			static_cast<int32>(Tier), static_cast<int32>(Receipt.Route), Receipt.EmployeeIDs.Num(), PaidResults.Num(), HiredByRoll.Num());
+		return ERecruitRefundOutcome::Failed;
+	}
+	if (OutPlan.RefundUnits == 0)
+	{
+		GachaData.PendingPullReceipts.RemoveAt(ReceiptIndex);
+		if (bShouldSave)
+		{
+			SaveGameData();
+		}
+		return ERecruitRefundOutcome::None;
+	}
+
+	if (UCGDevSettings::IsServerEconomy())
+	{
+		if (Receipt.PaymentOpId.IsEmpty())
+		{
+			// 가리킬 결제가 없어 서버가 환급할 수 없다 ― 다시 시도해도 같으므로 영수증을 닫는다
+			UE_LOG(LogTemp, Error, TEXT("[RecruitmentManager] Server refund impossible: no payment opId (tier=%d route=%d units=%d)"),
+				static_cast<int32>(Tier), static_cast<int32>(OutPlan.Route), OutPlan.RefundUnits);
+			GachaData.PendingPullReceipts.RemoveAt(ReceiptIndex);
+			if (bShouldSave)
+			{
+				SaveGameData();
+			}
+			return ERecruitRefundOutcome::ServerUnavailable;
+		}
+
+		// 서버 지갑·인벤토리는 다음 상태 동기화가 덮으므로 기기에서 더하지 않는다 ― 결제에 묶인 서버 환급을 요청한다
+		UCloudEconomySubsystem* Cloud = GetCloudEconomy();
+		const FRecruitRefundPlan Plan = OutPlan;
+		const FString PaymentOpId = Receipt.PaymentOpId;
+		const FGachaPityData PityAfterPayment = Receipt.PityAfter;
+		const bool bQueued = Cloud && Cloud->RequestRecruitRefund(PaymentOpId,
+			OutPlan.RefundUnits, UCloudEconomySubsystem::FOnCloudOp::CreateWeakLambda(this,
+				[this, Plan, PaymentOpId, PityAfterPayment](const FCloudOpResult& OpResult)
+				{
+					HandleServerRefundResult(Plan, PaymentOpId, PityAfterPayment, OpResult);
+				}));
+		if (!bQueued)
+		{
+			// 계정이 아직 없다 등 ― 영수증을 남기고 경제가 열리면 같은 고용 표시로 다시 요청한다
+			DeferredServerRefunds.Add(PaymentOpId, HiredByRoll);
+			UE_LOG(LogTemp, Error,
+				TEXT("[RecruitmentManager] Server refund deferred: tier=%d route=%d units=%d payment=%s cloud=%d"),
+				static_cast<int32>(Tier), static_cast<int32>(OutPlan.Route), OutPlan.RefundUnits,
+				*PaymentOpId.Left(8), Cloud ? 1 : 0);
+			return ERecruitRefundOutcome::ServerUnavailable;
+		}
+		DeferredServerRefunds.Remove(PaymentOpId);
+		// 천장 되돌림과 영수증 닫기는 서버가 확정한 뒤(HandleServerRefundResult) ― 그 전에 꺼지면 다음 실행이 다시 요청한다
+		UE_LOG(LogTemp, Log, TEXT("[RecruitmentManager] Server refund requested: tier=%d route=%d units=%d payment=%s"),
+			static_cast<int32>(Tier), static_cast<int32>(OutPlan.Route), OutPlan.RefundUnits, *PaymentOpId.Left(8));
+		return ERecruitRefundOutcome::Refunded;
+	}
+
+	if (!Receipt.PaymentOpId.IsEmpty())
+	{
+		// 서버 경제에서 결제한 영수증 ― 기기 재화로 돌려주면 서버 결제와 이중이 된다
+		UE_LOG(LogTemp, Error, TEXT("[RecruitmentManager] Refund skipped: server payment receipt in device economy (tier=%d units=%d)"),
+			static_cast<int32>(Tier), OutPlan.RefundUnits);
+		GachaData.PendingPullReceipts.RemoveAt(ReceiptIndex);
+		if (bShouldSave)
+		{
+			SaveGameData();
+		}
+		return ERecruitRefundOutcome::Failed;
+	}
+
+	UGameInstance* GI = GetGameInstance();
+	UItemInventoryManager* ItemMgr = GI ? GI->GetSubsystem<UItemInventoryManager>() : nullptr;
+	UResourceItemManager* ResourceMgr = GI ? GI->GetSubsystem<UResourceItemManager>() : nullptr;
+	if ((OutPlan.TicketCount > 0 && !ItemMgr) || (OutPlan.DiamondAmount > 0 && !ResourceMgr))
+	{
+		UE_LOG(LogTemp, Error, TEXT("[RecruitmentManager] Refund skipped: inventory or resource manager is unavailable"));
+		return ERecruitRefundOutcome::Failed;
+	}
+	// 지급과 같은 저장에 닫힘을 싣는다 ― 둘이 갈라지면 다음 실행이 같은 결제를 또 환급한다
+	GachaData.PendingPullReceipts.RemoveAt(ReceiptIndex);
+
+	if (OutPlan.TicketCount > 0)
+	{
+		ItemMgr->AddItem(OutPlan.TicketType, OutPlan.TicketCount, /*bShouldSave=*/false);
+	}
+	if (OutPlan.DiamondAmount > 0)
+	{
+		ResourceMgr->StoreResource(EResourceType::Diamond, OutPlan.DiamondAmount, /*bShouldSave=*/false);
+	}
+	if (OutPlan.MileageRevoked > 0)
+	{
+		// 그사이 마일리지를 썼으면 남은 만큼만 회수한다(음수 잔액 금지)
+		const int32 Revoked = FMath::Min(OutPlan.MileageRevoked, GachaData.Mileage.CurrentPoints);
+		GachaData.Mileage.CurrentPoints -= Revoked;
+		OutPlan.MileageRevoked = Revoked;
+		OnMileageChanged.Broadcast(GachaData.Mileage.CurrentPoints);
+	}
+	if (OutPlan.bRestorePity)
+	{
+		OutPlan.bRestorePity = RestorePityForRefund(Tier, Receipt.PityAfter, OutPlan.PityAfterRefund);
+	}
+
+	if (bShouldSave)
+	{
+		SaveGameData();
+	}
+
+	UE_LOG(LogTemp, Log, TEXT("[RecruitmentManager] Refunded unhired pulls: tier=%d route=%d units=%d tickets=%d diamond=%d mileageRevoked=%d"),
+		static_cast<int32>(Tier), static_cast<int32>(OutPlan.Route), OutPlan.RefundUnits, OutPlan.TicketCount,
+		OutPlan.DiamondAmount, OutPlan.MileageRevoked);
+	return ERecruitRefundOutcome::Refunded;
+}
+
+bool URecruitmentManagerSubsystem::RestorePityForRefund(EGachaTier Tier, const FGachaPityData& PityAfterPayment,
+	const FGachaPityData& PityAfterRefund)
+{
+	// 이 뽑기 뒤에 다른 뽑기가 천장을 움직였으면 되감지 않는다 ― 남의 진행도를 지운다
+	const FGachaPityData CurrentPity = GetPityData(Tier);
+	if (CurrentPity.PullsSinceLastGuaranteed != PityAfterPayment.PullsSinceLastGuaranteed
+		|| CurrentPity.TotalPulls != PityAfterPayment.TotalPulls)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[RecruitmentManager] Refund kept pity: tier %d moved after the refunded pull"),
+			static_cast<int32>(Tier));
+		return false;
+	}
+	SetPityData(Tier, PityAfterRefund);
+	return true;
+}
+
+void URecruitmentManagerSubsystem::HandleServerRefundResult(const FRecruitRefundPlan& Plan, const FString& PaymentOpId,
+	const FGachaPityData& PityAfterPayment, const FCloudOpResult& OpResult)
+{
+	// 확정 응답(성공·거절)만 여기 온다 ― 같은 결제를 다시 요청할 일이 없으므로 영수증을 닫는다
+	DeferredServerRefunds.Remove(PaymentOpId);
+	const int32 ClosedReceipts = GachaData.PendingPullReceipts.RemoveAll([&PaymentOpId](const FRecruitPullReceipt& Receipt)
+	{
+		return Receipt.PaymentOpId == PaymentOpId;
+	});
+
+	// ALREADY_CLAIMED = 이 결제는 이미 환급됐다(앞선 요청의 응답 유실) ― 환급된 것으로 다룬다
+	const bool bRefunded = OpResult.bOk || UCloudEconomySubsystem::IsClaimBenign(OpResult.Code);
+	if (!bRefunded)
+	{
+		UE_LOG(LogTemp, Error, TEXT("[RecruitmentManager] Server refund rejected: tier=%d units=%d code=%s http=%d msg=%s"),
+			static_cast<int32>(Plan.Tier), Plan.RefundUnits, *OpResult.Code.ToString(), OpResult.HttpStatus, *OpResult.Message);
+		if (ClosedReceipts > 0)
+		{
+			SaveGameData();
+		}
+		return;
+	}
+
+	// 재화·마일리지는 응답 state 가 이미 반영했다 ― 기록만 남긴다
+	int32 RefundedDiamond = 0;
+	int32 MileageRevoked = 0;
+	if (OpResult.Result.IsValid())
+	{
+		OpResult.Result->TryGetNumberField(TEXT("refundedDiamond"), RefundedDiamond);
+		OpResult.Result->TryGetNumberField(TEXT("mileageRevoked"), MileageRevoked);
+	}
+	UE_LOG(LogTemp, Log, TEXT("[RecruitmentManager] Server refund confirmed: tier=%d units=%d diamond=%d mileageRevoked=%d replayed=%d code=%s"),
+		static_cast<int32>(Plan.Tier), Plan.RefundUnits, RefundedDiamond, MileageRevoked, OpResult.bReplayed ? 1 : 0,
+		*OpResult.Code.ToString());
+
+	const bool bPityRestored = Plan.bRestorePity && RestorePityForRefund(Plan.Tier, PityAfterPayment, Plan.PityAfterRefund);
+	if (bPityRestored || ClosedReceipts > 0)
+	{
+		SaveGameData();
+	}
+}
+
+// ========================================================================
+// 결제 영수증 영속화
+// ========================================================================
+
+int32 URecruitmentManagerSubsystem::FindPendingReceiptIndex(const TArray<FGachaResultData>& PaidResults) const
+{
+	return GachaData.PendingPullReceipts.IndexOfByPredicate([&PaidResults](const FRecruitPullReceipt& Receipt)
+	{
+		if (Receipt.EmployeeIDs.Num() != PaidResults.Num())
+		{
+			return false;
+		}
+		for (int32 RollIndex = 0; RollIndex < PaidResults.Num(); ++RollIndex)
+		{
+			if (Receipt.EmployeeIDs[RollIndex] != PaidResults[RollIndex].ResultEmployee.EmployeeID)
+			{
+				return false;
+			}
+		}
+		return true;
+	});
+}
+
+void URecruitmentManagerSubsystem::CloseCommittedPull(const TArray<FGachaResultData>& PaidResults)
+{
+	const int32 ReceiptIndex = FindPendingReceiptIndex(PaidResults);
+	if (ReceiptIndex == INDEX_NONE)
+	{
+		return;
+	}
+	GachaData.PendingPullReceipts.RemoveAt(ReceiptIndex);
+	if (USaveLoadManager* SaveMgr = GetGameInstance() ? GetGameInstance()->GetSubsystem<USaveLoadManager>() : nullptr)
+	{
+		SaveMgr->RequestDeferredSave();
+	}
+}
+
+void URecruitmentManagerSubsystem::HandleGameDataLoaded()
+{
+	// 맵 전환 로드는 세션 메모리가 권위다 ― 앱이 고용 확정 전에 꺼져 남은 영수증은 프로세스의 첫 로드에서만 정산한다
+	if (bRestoredReceiptsChecked)
+	{
+		return;
+	}
+	bRestoredReceiptsChecked = true;
+	if (GachaData.PendingPullReceipts.IsEmpty())
+	{
+		return;
+	}
+	// 로드 방송 중에는 저장이 막힌다 ― 지급과 저장은 방송이 끝난 다음 틱에
+	if (UGameInstance* GI = GetGameInstance())
+	{
+		GI->GetTimerManager().SetTimerForNextTick(
+			FTimerDelegate::CreateUObject(this, &URecruitmentManagerSubsystem::SettleRestoredReceipts));
+	}
+}
+
+void URecruitmentManagerSubsystem::SettleRestoredReceipts()
+{
+	if (GachaData.PendingPullReceipts.IsEmpty())
+	{
+		return;
+	}
+	UGameInstance* GI = GetGameInstance();
+	USaveLoadManager* SaveMgr = GI ? GI->GetSubsystem<USaveLoadManager>() : nullptr;
+	USaveGame_GameData* SaveData = SaveMgr ? SaveMgr->GetCurrentSaveData() : nullptr;
+	if (!SaveData)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[RecruitmentManager] Restored pull receipts kept: save data is unavailable (%d)"),
+			GachaData.PendingPullReceipts.Num());
+		return;
+	}
+
+	// 직원 ID 는 계정 전체에서 유일하다 ― 저장된 어느 건물 명단에든 있으면 고용된 뽑기다
+	TSet<int32> SavedEmployeeIDs;
+	for (const auto& OfficePair : SaveData->GameData.OfficeDataMap)
+	{
+		for (const FEmployeeInstance& Employee : OfficePair.Value.EmployeeList)
+		{
+			SavedEmployeeIDs.Add(Employee.EmployeeID);
+		}
+	}
+
+	// 정산이 영수증 목록을 지우므로 사본을 돈다
+	const TArray<FRecruitPullReceipt> Restored = GachaData.PendingPullReceipts;
+	for (const FRecruitPullReceipt& Receipt : Restored)
+	{
+		const TArray<FGachaResultData> PaidResults = MakePaidResultsFromReceipt(Receipt);
+		TArray<bool> HiredByRoll;
+		HiredByRoll.Reserve(Receipt.EmployeeIDs.Num());
+		for (const int32 EmployeeID : Receipt.EmployeeIDs)
+		{
+			HiredByRoll.Add(SavedEmployeeIDs.Contains(EmployeeID));
+		}
+		FRecruitRefundPlan Plan;
+		const ERecruitRefundOutcome Outcome = RefundUnhiredPulls(PaidResults, HiredByRoll, Plan, /*bShouldSave=*/false);
+		UE_LOG(LogTemp, Warning, TEXT("[RecruitmentManager] Restored pull receipt settled: tier=%d route=%d rolls=%d units=%d outcome=%d"),
+			static_cast<int32>(Receipt.Tier), static_cast<int32>(Receipt.Route), Receipt.EmployeeIDs.Num(), Plan.RefundUnits,
+			static_cast<int32>(Outcome));
+	}
+	SaveGameData();
+}
+
+void URecruitmentManagerSubsystem::HandleEconomyReady(bool bReady)
+{
+	if (!bReady || DeferredServerRefunds.IsEmpty())
+	{
+		return;
+	}
+	// 재요청이 표를 고치므로 사본을 돈다
+	const TMap<FString, TArray<bool>> Deferred = DeferredServerRefunds;
+	for (const TPair<FString, TArray<bool>>& Entry : Deferred)
+	{
+		const FRecruitPullReceipt* Receipt = GachaData.PendingPullReceipts.FindByPredicate(
+			[&Entry](const FRecruitPullReceipt& Candidate) { return Candidate.PaymentOpId == Entry.Key; });
+		if (!Receipt)
+		{
+			DeferredServerRefunds.Remove(Entry.Key);
+			continue;
+		}
+		const TArray<FGachaResultData> PaidResults = MakePaidResultsFromReceipt(*Receipt);
+		FRecruitRefundPlan Plan;
+		RefundUnhiredPulls(PaidResults, Entry.Value, Plan, /*bShouldSave=*/false);
+	}
+}
+
+// ========================================================================
 // 천장(Pity) / 마일리지
 // ========================================================================
 
@@ -804,40 +1314,34 @@ int32 URecruitmentManagerSubsystem::GetPityCount(EGachaTier Tier) const
 	}
 }
 
+FGachaPityData URecruitmentManagerSubsystem::GetPityData(EGachaTier Tier) const
+{
+	switch (Tier)
+	{
+	case EGachaTier::Advanced:
+		return GachaData.AdvancedPity;
+	case EGachaTier::Premium:
+		return GachaData.PremiumPity;
+	default:
+		return FGachaPityData();
+	}
+}
+
+void URecruitmentManagerSubsystem::SetPityData(EGachaTier Tier, const FGachaPityData& InPity)
+{
+	if (Tier == EGachaTier::Advanced)
+	{
+		GachaData.AdvancedPity = InPity;
+	}
+	else if (Tier == EGachaTier::Premium)
+	{
+		GachaData.PremiumPity = InPity;
+	}
+}
+
 int32 URecruitmentManagerSubsystem::GetMileagePoints() const
 {
 	return GachaData.Mileage.CurrentPoints;
-}
-
-bool URecruitmentManagerSubsystem::ExchangeMileage(int32 BuildingIndex, FGachaResultData& OutResult)
-{
-	if (GachaData.Mileage.CurrentPoints < FGachaMileageData::ExchangeCost)
-	{
-		UE_LOG(LogTemp, Warning, TEXT("[RecruitmentManager] ExchangeMileage failed - Not enough points (%d/%d)"),
-			GachaData.Mileage.CurrentPoints, FGachaMileageData::ExchangeCost);
-		return false;
-	}
-
-	// 마일리지 차감
-	GachaData.Mileage.CurrentPoints -= FGachaMileageData::ExchangeCost;
-
-	// Legendary 확정 직원 생성
-	FEmployeeInstance NewEmployee = GenerateGachaEmployee(ELootBoxRarity::Legendary, BuildingIndex);
-
-	// 결과 구성
-	OutResult.ResultEmployee = NewEmployee;
-	OutResult.PotentialRarity = ELootBoxRarity::Legendary;
-	OutResult.UsedTier = EGachaTier::Premium;
-	OutResult.bWasPityGuaranteed = false;
-	OutResult.TargetBuildingIndex = BuildingIndex;
-
-	OnMileageChanged.Broadcast(GachaData.Mileage.CurrentPoints);
-
-	UE_LOG(LogTemp, Log, TEXT("[RecruitmentManager] Mileage exchanged - Legendary employee generated. Remaining points: %d"),
-		GachaData.Mileage.CurrentPoints);
-
-	SaveGameData();
-	return true;
 }
 
 bool URecruitmentManagerSubsystem::SpendMileage(int32 Points, bool bShouldSave)
@@ -865,213 +1369,183 @@ bool URecruitmentManagerSubsystem::SpendMileage(int32 Points, bool bShouldSave)
 
 int32 URecruitmentManagerSubsystem::GetHRPower(int32 BuildingIndex) const
 {
+	return GetHRPowerBreakdown(BuildingIndex).GetTotalPower();
+}
+
+FRecruitmentHRPowerBreakdown URecruitmentManagerSubsystem::GetHRPowerBreakdown(int32 BuildingIndex) const
+{
+	FRecruitmentHRPowerBreakdown Breakdown;
 	UEmployeeManager* EmpManager = GetEmployeeManager();
 	if (!EmpManager)
 	{
-		return 0;
+		return Breakdown;
 	}
 
-	TArray<FEmployeeInstance> Employees = EmpManager->GetEmployeesInBuilding(BuildingIndex);
+	const TArray<FEmployeeInstance> Employees = EmpManager->GetEmployeesInBuilding(BuildingIndex);
 
-	int32 TotalHRPower = 0;
 	for (const FEmployeeInstance& Employee : Employees)
 	{
 		if (Employee.Department == EEmployeeDepartment::HR)
 		{
-			TotalHRPower += Employee.EnhancementLevel;
+			Breakdown.EmployeePower += Employee.EnhancementLevel;
 		}
 	}
 
 	// HR 특성 — 개수 가산(FlatCount). 배율이 아니므로 GetTraitFactor 를 쓰지 않는다.
 	if (UBuildingTraitManagerSubsystem* HRTraitMgr = GetGameInstance() ? GetGameInstance()->GetSubsystem<UBuildingTraitManagerSubsystem>() : nullptr)
 	{
-		TotalHRPower += FMath::RoundToInt(HRTraitMgr->GetAggregatedTraitPercent(BuildingIndex, EBuildingTraitTarget::HRPower));
+		Breakdown.TraitPower = FMath::RoundToInt(HRTraitMgr->GetAggregatedTraitPercent(BuildingIndex, EBuildingTraitTarget::HRPower));
 	}
 
-	return TotalHRPower;
+	return Breakdown;
 }
 
 // ========================================================================
 // 확률 테이블 & 등급 롤
 // ========================================================================
 
-TArray<TPair<ELootBoxRarity, float>> URecruitmentManagerSubsystem::GetProbabilityTable(EGachaTier Tier, int32 HRPower) const
+namespace RecruitmentOddsBuild
 {
-	TArray<TPair<ELootBoxRarity, float>> Table;
+	const ELootBoxRarity RarityOrder[] = {
+		ELootBoxRarity::Common, ELootBoxRarity::Unusual, ELootBoxRarity::Rare, ELootBoxRarity::Epic, ELootBoxRarity::Legendary
+	};
 
-	switch (Tier)
+	void AppendNonZeroChance(TArray<FGachaRarityChance>& Table, ELootBoxRarity Rarity, float Percent)
 	{
-	case EGachaTier::Normal:
-	{
-		// HR 파워별 일반 뽑기 확률 (Legendary 절대 불가, Epic이 최고 천장)
-		if (HRPower >= 50)
+		if (Percent > 0.f)
 		{
-			Table.Add(TPair<ELootBoxRarity, float>(ELootBoxRarity::Common,  0.55f));
-			Table.Add(TPair<ELootBoxRarity, float>(ELootBoxRarity::Unusual, 0.30f));
-			Table.Add(TPair<ELootBoxRarity, float>(ELootBoxRarity::Rare,    0.13f));
-			Table.Add(TPair<ELootBoxRarity, float>(ELootBoxRarity::Epic,    0.02f));
+			FGachaRarityChance Chance;
+			Chance.Rarity = Rarity;
+			Chance.Percent = Percent;
+			Table.Add(Chance);
 		}
-		else if (HRPower >= 30)
-		{
-			Table.Add(TPair<ELootBoxRarity, float>(ELootBoxRarity::Common,  0.63f));
-			Table.Add(TPair<ELootBoxRarity, float>(ELootBoxRarity::Unusual, 0.25f));
-			Table.Add(TPair<ELootBoxRarity, float>(ELootBoxRarity::Rare,    0.11f));
-			Table.Add(TPair<ELootBoxRarity, float>(ELootBoxRarity::Epic,    0.01f));
-		}
-		else if (HRPower >= 20)
-		{
-			Table.Add(TPair<ELootBoxRarity, float>(ELootBoxRarity::Common,  0.73f));
-			Table.Add(TPair<ELootBoxRarity, float>(ELootBoxRarity::Unusual, 0.20f));
-			Table.Add(TPair<ELootBoxRarity, float>(ELootBoxRarity::Rare,    0.07f));
-		}
-		else if (HRPower >= 10)
-		{
-			Table.Add(TPair<ELootBoxRarity, float>(ELootBoxRarity::Common,  0.85f));
-			Table.Add(TPair<ELootBoxRarity, float>(ELootBoxRarity::Unusual, 0.12f));
-			Table.Add(TPair<ELootBoxRarity, float>(ELootBoxRarity::Rare,    0.03f));
-		}
-		else
-		{
-			// HR 파워 0 (기본) → Common만 나옴
-			Table.Add(TPair<ELootBoxRarity, float>(ELootBoxRarity::Common, 1.00f));
-		}
-		break;
 	}
-	case EGachaTier::Advanced:
-	{
-		// 고급 뽑기 (천장=Legendary, RECRUITMENT_SYSTEM.md 표 일치)
-		Table.Add(TPair<ELootBoxRarity, float>(ELootBoxRarity::Common,    0.10f));
-		Table.Add(TPair<ELootBoxRarity, float>(ELootBoxRarity::Unusual,   0.40f));
-		Table.Add(TPair<ELootBoxRarity, float>(ELootBoxRarity::Rare,      0.35f));
-		Table.Add(TPair<ELootBoxRarity, float>(ELootBoxRarity::Epic,      0.13f));
-		Table.Add(TPair<ELootBoxRarity, float>(ELootBoxRarity::Legendary, 0.02f));
-		break;
-	}
-	case EGachaTier::Premium:
-	{
-		// 프리미엄 뽑기 (천장=Legendary, Common 없음, Mythic 불가 → 큐브 전용, RECRUITMENT_SYSTEM.md 표 일치)
-		Table.Add(TPair<ELootBoxRarity, float>(ELootBoxRarity::Unusual,   0.15f));
-		Table.Add(TPair<ELootBoxRarity, float>(ELootBoxRarity::Rare,      0.40f));
-		Table.Add(TPair<ELootBoxRarity, float>(ELootBoxRarity::Epic,      0.30f));
-		Table.Add(TPair<ELootBoxRarity, float>(ELootBoxRarity::Legendary, 0.15f));
-		break;
-	}
-	}
+}
 
-	return Table;
+const FGachaPityRuleRow* URecruitmentManagerSubsystem::GetPityRule(EGachaTier Tier) const
+{
+	if (Tier != EGachaTier::Advanced && Tier != EGachaTier::Premium)
+	{
+		return nullptr;
+	}
+	UTableManagerSubsystem* TableMgr = GetTableManager();
+	if (!TableMgr)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[RecruitmentManager] TableManager 없음 ― 채용 천장 규칙을 읽지 못했습니다"));
+		return nullptr;
+	}
+	return TableMgr->FindGachaPityRule(Tier == EGachaTier::Advanced
+		? GachaOddsRows::PityRecruitAdvanced : GachaOddsRows::PityRecruitPremium);
 }
 
 TArray<FGachaRarityChance> URecruitmentManagerSubsystem::GetProbabilityTableForUI(EGachaTier Tier, int32 HRPower) const
 {
-	TArray<FGachaRarityChance> Result;
-	const TArray<TPair<ELootBoxRarity, float>> Internal = GetProbabilityTable(Tier, HRPower);
-	for (const TPair<ELootBoxRarity, float>& Pair : Internal)
+	TArray<FGachaRarityChance> Table;
+	UTableManagerSubsystem* TableMgr = GetTableManager();
+	if (!TableMgr)
 	{
-		FGachaRarityChance Row;
-		Row.Rarity = Pair.Key;
-		Row.Percent = Pair.Value * 100.f;   // 0~1 → 0~100
-		Result.Add(Row);
+		UE_LOG(LogTemp, Warning, TEXT("[RecruitmentManager] TableManager 없음 ― 채용 확률표가 비어 있습니다"));
+		return Table;
 	}
-	return Result;
+
+	if (Tier == EGachaTier::Normal)
+	{
+		// 인접 HR 앵커 사이를 보간해 건물의 HR 특성 +1도 일반 채용 확률에 반영한다.
+		const TArray<const FGachaRarityOddsRow*> Anchors = TableMgr->GetRecruitNormalAnchors();
+		if (Anchors.Num() == 0)
+		{
+			return Table;
+		}
+		const int32 ClampedPower = FMath::Clamp(HRPower, Anchors[0]->HRAnchor, Anchors.Last()->HRAnchor);
+		int32 UpperIndex = FMath::Min(1, Anchors.Num() - 1);
+		while (UpperIndex < Anchors.Num() - 1 && ClampedPower > Anchors[UpperIndex]->HRAnchor)
+		{
+			++UpperIndex;
+		}
+		const FGachaRarityOddsRow& UpperAnchor = *Anchors[UpperIndex];
+		const FGachaRarityOddsRow& LowerAnchor = *Anchors[FMath::Max(0, UpperIndex - 1)];
+		const int32 AnchorSpan = UpperAnchor.HRAnchor - LowerAnchor.HRAnchor;
+		const float Alpha = AnchorSpan > 0
+			? static_cast<float>(ClampedPower - LowerAnchor.HRAnchor) / static_cast<float>(AnchorSpan) : 0.f;
+		for (const ELootBoxRarity Rarity : RecruitmentOddsBuild::RarityOrder)
+		{
+			RecruitmentOddsBuild::AppendNonZeroChance(Table, Rarity, FMath::Lerp(LowerAnchor.GetPercent(Rarity), UpperAnchor.GetPercent(Rarity), Alpha));
+		}
+		return Table;
+	}
+
+	const FGachaRarityOddsRow* Row = TableMgr->FindGachaRarityOdds(Tier == EGachaTier::Advanced
+		? GachaOddsRows::RecruitAdvanced : GachaOddsRows::RecruitPremium);
+	if (Row)
+	{
+		for (const ELootBoxRarity Rarity : RecruitmentOddsBuild::RarityOrder)
+		{
+			RecruitmentOddsBuild::AppendNonZeroChance(Table, Rarity, Row->GetPercent(Rarity));
+		}
+	}
+	return Table;
+}
+
+TArray<FGachaRarityChance> URecruitmentManagerSubsystem::GetNextPullProbabilityTableForUI(EGachaTier Tier, int32 HRPower) const
+{
+	return BuildNextPullTable(Tier, HRPower, GetPityCount(Tier) + 1);
+}
+
+TArray<FGachaRarityChance> URecruitmentManagerSubsystem::BuildNextPullTable(EGachaTier Tier, int32 HRPower, int32 PullNumber) const
+{
+	TArray<FGachaRarityChance> Table = GetProbabilityTableForUI(Tier, HRPower);
+	const FGachaPityRuleRow* PityRule = GetPityRule(Tier);
+	if (!PityRule || Table.Num() == 0)
+	{
+		return Table;
+	}
+
+	if (PityRule->HardPity > 0 && PullNumber >= PityRule->HardPity)
+	{
+		Table.Reset();
+		RecruitmentOddsBuild::AppendNonZeroChance(Table, ELootBoxRarity::Legendary, 100.f);
+		return Table;
+	}
+
+	if (PityRule->SoftPityStart <= 0 || PullNumber < PityRule->SoftPityStart)
+	{
+		return Table;
+	}
+
+	// SoftPityStart 회차가 첫 보정(+1회분)을 받는다. 안내 문구 「회당 레전드 +N%p」 그대로 ― 일반 → 고급 → 레어 → 에픽 순으로 깎은 만큼만 레전드에 더한다
+	GachaOddsMath::ShiftPercentToRarity(Table, ELootBoxRarity::Legendary,
+		static_cast<float>(PullNumber - PityRule->SoftPityStart + 1) * PityRule->SoftPityBonusPerPull);
+	return Table;
 }
 
 ELootBoxRarity URecruitmentManagerSubsystem::RollPotentialRarity(EGachaTier Tier, int32 HRPower)
 {
-	// 고급/프리미엄 모두 Legendary
-	ELootBoxRarity GuaranteedRarity = ELootBoxRarity::Common;
-	FGachaPityData* PityDataPtr = nullptr;
+	const TArray<FGachaRarityChance> Table = BuildNextPullTable(Tier, HRPower, GetPityCount(Tier) + 1);
 
-	if (Tier == EGachaTier::Advanced)
+	float Total = 0.f;
+	for (const FGachaRarityChance& Chance : Table)
 	{
-		GuaranteedRarity = ELootBoxRarity::Legendary;
-		PityDataPtr = &GachaData.AdvancedPity;
+		Total += Chance.Percent;
 	}
-	else if (Tier == EGachaTier::Premium)
+	if (Table.Num() == 0 || Total <= 0.f)
 	{
-		GuaranteedRarity = ELootBoxRarity::Legendary;
-		PityDataPtr = &GachaData.PremiumPity;
-	}
-
-	// Hard Pity 확인 (고급/프리미엄만)
-	if (PityDataPtr)
-	{
-		if (PityDataPtr->PullsSinceLastGuaranteed + 1 >= FGachaPityData::HardPity)
-		{
-			UE_LOG(LogTemp, Log, TEXT("[RecruitmentManager] Hard Pity triggered - Tier=%d, Pull=%d, Guaranteed=%d"),
-				static_cast<int32>(Tier), PityDataPtr->PullsSinceLastGuaranteed + 1, static_cast<int32>(GuaranteedRarity));
-			return GuaranteedRarity;
-		}
+		UE_LOG(LogTemp, Warning, TEXT("[RecruitmentManager] 채용 확률표가 비어 일반 등급으로 처리합니다 - Tier=%d (DT_GachaRarityOdds 확인)"),
+			static_cast<int32>(Tier));
+		return ELootBoxRarity::Common;
 	}
 
-	// 확률 테이블 가져오기
-	TArray<TPair<ELootBoxRarity, float>> Table = GetProbabilityTable(Tier, HRPower);
-
-	// Soft Pity 보정 (고급/프리미엄, 40회 이후 → 보장등급 확률 증가)
-	if (PityDataPtr)
-	{
-		int32 PullCount = PityDataPtr->PullsSinceLastGuaranteed + 1;
-
-		if (PullCount > FGachaPityData::SoftPityStart)
-		{
-			float BonusChance = static_cast<float>(PullCount - FGachaPityData::SoftPityStart) * FGachaPityData::SoftPityBonusPerPull;
-
-			// 보장등급 확률 찾아서 증가
-			int32 TargetIdx = INDEX_NONE;
-
-			for (int32 i = 0; i < Table.Num(); ++i)
-			{
-				if (Table[i].Key == GuaranteedRarity)
-				{
-					TargetIdx = i;
-					break;
-				}
-			}
-
-			if (TargetIdx == INDEX_NONE)
-			{
-				Table.Add(TPair<ELootBoxRarity, float>(GuaranteedRarity, 0.f));
-				TargetIdx = Table.Num() - 1;
-			}
-
-			Table[TargetIdx].Value += BonusChance;
-
-			// 하위 등급에서 비례적으로 감산
-			for (int32 i = 0; i < Table.Num(); ++i)
-			{
-				if (i != TargetIdx && Table[i].Key < GuaranteedRarity)
-				{
-					float Reduce = FMath::Min(Table[i].Value * 0.5f, BonusChance * Table[i].Value);
-					Table[i].Value -= Reduce;
-				}
-			}
-
-			UE_LOG(LogTemp, Verbose, TEXT("[RecruitmentManager] Soft Pity active: Pull %d, Bonus %.2f%% for rarity %d"),
-				PullCount, BonusChance * 100.f, static_cast<int32>(GuaranteedRarity));
-		}
-	}
-
-	// 확률 합계 정규화
-	float TotalProb = 0.f;
-	for (const auto& Entry : Table)
-	{
-		TotalProb += Entry.Value;
-	}
-
-	// 가중치 랜덤 선택
-	float Roll = FMath::FRand() * TotalProb;
+	const float Roll = FMath::FRand() * Total;
 	float Accumulated = 0.f;
-
-	for (const auto& Entry : Table)
+	for (const FGachaRarityChance& Chance : Table)
 	{
-		Accumulated += Entry.Value;
+		Accumulated += Chance.Percent;
 		if (Roll < Accumulated)
 		{
-			return Entry.Key;
+			return Chance.Rarity;
 		}
 	}
-
-	// 폴백 (첫 번째 엔트리)
-	return Table.Num() > 0 ? Table[0].Key : ELootBoxRarity::Common;
+	// FRand 는 1.0 을 낼 수 있다 ― 그 값은 마지막 칸 몫이다
+	return Table.Last().Rarity;
 }
 
 void URecruitmentManagerSubsystem::SeedForcedPrimaryDisciplines(const TArray<EProductionDiscipline>& InDisciplines)

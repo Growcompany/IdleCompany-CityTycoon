@@ -57,7 +57,7 @@ public:
 		double InLineElapsedSec);
 
 	// 매니저 OnLineProgressed broadcast 마다 호출 — 위젯 자체 시계를 매니저 시계로 동기화.
-	// PlayFab catchup 같은 큰 시간 점프 흡수용 (자체 NativeTick 누적은 평상시 부드러운 표시).
+	// 오프라인 catchup 같은 큰 시간 점프 흡수용 (자체 NativeTick 누적은 평상시 부드러운 표시).
 	UFUNCTION(BlueprintCallable, Category = "WorldFactoryLine")
 	void UpdateProgress(int64 CurrentQty, const FTimespan& Remaining, double InLineElapsedSec);
 
@@ -113,13 +113,13 @@ protected:
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
 	TObjectPtr<UCommonTextBlock> StatValueText;
 
-	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
 	TObjectPtr<UWidgetSwitcher> BtnSwitcher;
 
-	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
 	TObjectPtr<UCostActionButtonWidget> InstantFinishButton;
 
-	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
 	TObjectPtr<UCostActionButtonWidget> RecieveButton;
 
 	// 막대 안 가운데 `현재 / 목표개`

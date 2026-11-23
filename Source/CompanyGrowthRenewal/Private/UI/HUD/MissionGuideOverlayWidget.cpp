@@ -16,13 +16,15 @@
 #include "Entity/Officeworker/Officeworker.h"
 #include "EngineUtils.h"
 #include "Manager/MissionManagerSubsystem.h"
+#include "Manager/GuideGestureRules.h"
 #include "Manager/GoalBoardSubsystem.h"
+#include "Manager/PanelIntroSubsystem.h"
 #include "Manager/UIManagerSubsystem.h"
 #include "Manager/TableManagerSubsystem.h"
 #include "UI/UIBase.h"
 #include "UI/HUD/GuideTooltipAvoidance.h"
-#include "UI/Panel/LaunchConfirmWidget.h"
 #include "UI/Panel/OfficeRecruitmentModalWidget.h"
+#include "UI/Panel/HQLevelUpCelebrationWidget.h"
 #include "UI/Element/Common/GuideTooltipWidget.h"
 #include "UI/Element/Common/GestureHintWidget.h"
 #include "Player/MainMapPlayerController.h"
@@ -80,7 +82,7 @@ namespace
 			}
 			if (bAny)
 			{
-				Out.Emplace(Min.X, Min.Y, Max.X, Max.Y);
+				Out.Emplace(static_cast<float>(Min.X), static_cast<float>(Min.Y), static_cast<float>(Max.X), static_cast<float>(Max.Y));
 			}
 		}
 	}
@@ -149,6 +151,27 @@ namespace
 			|| !IsSlateDescendantOf(Target, UIBase);
 	}
 
+	// 대상이 든 맨 위 창 ― 스택 밖에서 화면에 바로 올린 창(광산 자원 선택·운영 가속)이거나 스캔 루트 안에 따로 열린 창(지도 위 나라 서랍).
+	// 스캔 루트가 곧 대상의 창이면 nullptr
+	UUserWidget* FindGuideTargetWindow(UWidget* Target, const UUIBase* UIBase, const UWidget* ScanRoot)
+	{
+		if (!Target || !UIBase)
+		{
+			return nullptr;
+		}
+		const bool bOutsideBase = !IsSlateDescendantOf(Target, UIBase);
+		for (UWidget* Node = Target; Node && Node != ScanRoot;)
+		{
+			if (bOutsideBase ? Node->IsInViewport() : Node->IsA<UCommonActivatableWidget>())
+			{
+				return Cast<UUserWidget>(Node);
+			}
+			UWidget* Parent = Node->GetParent();
+			Node = Parent ? static_cast<UWidget*>(Parent) : Node->GetTypedOuter<UUserWidget>();
+		}
+		return nullptr;
+	}
+
 	// 라운드렉트 윤곽을 닫힌 라인 루프로 드로잉 (4 직선 변 + 4 코너 아크, 1콜)
 	// 텍스처/WBP 0개 — InGameLayerWidget 직접 드로잉 패턴
 	void DrawRoundedRectOutline(FSlateWindowElementList& OutDrawElements, int32 Layer, const FGeometry& Geo,
@@ -160,7 +183,7 @@ namespace
 		}
 
 		// 코너 반경 클램프 (반경이 변 절반을 넘으면 라운드렉트가 뒤집힘)
-		const float MaxRadius = FMath::Min(Size.X, Size.Y) * 0.5f;
+		const float MaxRadius = static_cast<float>(FMath::Min(Size.X, Size.Y) * 0.5f);
 		const float R = FMath::Clamp(Radius, 0.f, MaxRadius);
 
 		const FVector2D Half = Size * 0.5f;
@@ -195,23 +218,52 @@ namespace
 			ESlateDrawEffect::None, Color, true, Thickness);
 	}
 
-	// 아래 방향 V(셰브론) — 3점 단일 폴리라인. Tip 이 V 꼭짓점(아래쪽).
+	// V(셰브론) — 3점 단일 폴리라인. Tip 이 V 꼭짓점, Dir = 가리키는 방향(단위 벡터, 기본 아래).
 	// SelectionChevronWidget::DrawChevronV 패턴 — 한 줄 폴리라인이라 알파 자기중첩 없음.
 	// 미터 한계: HalfW/Depth 가 ~1.27 이상이어야 꺾임각이 76.5° 안이라 꼭짓점이 미터로 깔끔 (14/10=1.40 안전).
-	void DrawDownChevron(FSlateWindowElementList& OutDrawElements, int32 Layer, const FGeometry& Geo,
-		const FVector2D& Tip, float InHalfW, float InDepth, const FLinearColor& Color, float Thickness)
+	void DrawGuideChevron(FSlateWindowElementList& OutDrawElements, int32 Layer, const FGeometry& Geo,
+		const FVector2D& Tip, const FVector2D& Dir, float InHalfW, float InDepth, const FLinearColor& Color, float Thickness)
 	{
+		const FVector2D Perp(-Dir.Y, Dir.X);
 		TArray<FVector2D> V;
 		V.Reserve(3);
-		V.Add(Tip + FVector2D(-InHalfW, -InDepth));
+		V.Add(Tip - Dir * InDepth + Perp * InHalfW);
 		V.Add(Tip);
-		V.Add(Tip + FVector2D(InHalfW, -InDepth));
+		V.Add(Tip - Dir * InDepth - Perp * InHalfW);
 		FSlateDrawElement::MakeLines(OutDrawElements, Layer, Geo.ToPaintGeometry(), V,
 			ESlateDrawEffect::None, Color, true, Thickness);
 	}
 
 	// 위젯 렉트 → 오버레이 로컬 공간. AbsoluteToLocal 패턴이라 DPI/SafeZone/중첩 컨테이너가 자동 보정된다.
 	// 단일/다구멍 두 경로가 공유 — 좌표 규칙을 한 곳에서만 고치도록. false = 타겟 없음 또는 아직 레이아웃 안 됨.
+	FSlateRect AbsoluteRectOf(const FGeometry& Geometry)
+	{
+		const FVector2D A = Geometry.LocalToAbsolute(FVector2D::ZeroVector);
+		const FVector2D B = Geometry.LocalToAbsolute(Geometry.GetLocalSize());
+		return FSlateRect(static_cast<float>(FMath::Min(A.X, B.X)), static_cast<float>(FMath::Min(A.Y, B.Y)), static_cast<float>(FMath::Max(A.X, B.X)), static_cast<float>(FMath::Max(A.Y, B.Y)));
+	}
+
+	// 잘라내는 부모 밖으로 넘친 부분은 화면에 안 보인다 ― 탭처럼 음수 패딩으로 아래 꼬리를 숨긴 버튼을 보이는 부분만 강조한다
+	bool ClipToVisibleAncestors(const UWidget& Target, FSlateRect& InOutAbsolute)
+	{
+		const TSharedPtr<SWidget> Cached = Target.GetCachedWidget();
+		for (TSharedPtr<SWidget> Node = Cached.IsValid() ? Cached->GetParentWidget() : nullptr; Node.IsValid(); Node = Node->GetParentWidget())
+		{
+			const EWidgetClipping Clipping = Node->GetClipping();
+			if (Clipping == EWidgetClipping::Inherit || Clipping == EWidgetClipping::OnDemand)
+			{
+				continue;
+			}
+			bool bOverlapping = false;
+			InOutAbsolute = InOutAbsolute.IntersectionWith(AbsoluteRectOf(Node->GetTickSpaceGeometry()), bOverlapping);
+			if (!bOverlapping)
+			{
+				return false;
+			}
+		}
+		return true;
+	}
+
 	bool ComputeWidgetRectLocal(const FGeometry& MyTickGeo, UWidget* Target, FVector2D& OutCenter, FVector2D& OutSize)
 	{
 		if (!Target)
@@ -229,11 +281,16 @@ namespace
 		{
 			return false;
 		}
-		const FVector2D C0 = MyTickGeo.AbsoluteToLocal(TG.LocalToAbsolute(FVector2D::ZeroVector));
-		const FVector2D C1 = MyTickGeo.AbsoluteToLocal(TG.LocalToAbsolute(WSize));
-		OutCenter = MyTickGeo.AbsoluteToLocal(TG.LocalToAbsolute(WSize * 0.5f));
+		FSlateRect Visible = AbsoluteRectOf(TG);
+		if (!ClipToVisibleAncestors(*Target, Visible))
+		{
+			return false;
+		}
+		const FVector2D C0 = MyTickGeo.AbsoluteToLocal(Visible.GetTopLeft());
+		const FVector2D C1 = MyTickGeo.AbsoluteToLocal(Visible.GetBottomRight());
+		OutCenter = (C0 + C1) * 0.5f;
 		OutSize = FVector2D(FMath::Abs(C1.X - C0.X), FMath::Abs(C1.Y - C0.Y));
-		return true;
+		return OutSize.X > KINDA_SMALL_NUMBER && OutSize.Y > KINDA_SMALL_NUMBER;
 	}
 }
 
@@ -438,7 +495,7 @@ void UMissionGuideOverlayWidget::UpdateSpotlight(AActor* SpotActor, float DimSca
 	RequestedSpotlightTarget = SpotActor;
 	RequestedSpotlightHalf = HoleHalf;
 
-	// 딤 0(미션판 안내 2초 경과)이면 알파 0 풀스크린 쿼드만 매 프레임 남는다 — 박스는 끄고 셰브론만 남긴다(체인은 DimScale=1 라 무영향)
+	// 딤 0(진입 2초 경과·관찰 걸음)이면 알파 0 풀스크린 쿼드만 매 프레임 남는다 — 박스는 끄고 셰브론만 남긴다
 	bHasSpotlight = (DimScale > KINDA_SMALL_NUMBER);
 
 	// 안 그려지는 머티리얼에 매 프레임 쓰면 uniform 캐시만 재구축된다 — 구멍/셰브론 좌표 산출은 아래에서 계속 필요
@@ -456,7 +513,8 @@ void UMissionGuideOverlayWidget::UpdateSpotlight(AActor* SpotActor, float DimSca
 		SpotlightMID->SetScalarParameterValue(TEXT("HoleHH"), static_cast<float>(HoleHalf.Y));
 		SpotlightMID->SetScalarParameterValue(TEXT("RadiusPx"), SpotlightRadiusPx);
 		SpotlightMID->SetScalarParameterValue(TEXT("FeatherPx"), SpotlightFeatherPx);
-		SpotlightMID->SetScalarParameterValue(TEXT("DimA"), SpotlightDimAlpha * DimScale);
+		CurrentDimAlpha = SpotlightDimAlpha * DimScale;
+		SpotlightMID->SetScalarParameterValue(TEXT("DimA"), CurrentDimAlpha);
 
 		// 직전 프레임의 3구멍 값이 남으면 단일 구멍 페이즈에 유령 구멍이 보인다
 		for (const TCHAR* Name : { TEXT("HoleHW2"), TEXT("HoleHH2"), TEXT("HoleHW3"), TEXT("HoleHH3") })
@@ -469,7 +527,7 @@ void UMissionGuideOverlayWidget::UpdateSpotlight(AActor* SpotActor, float DimSca
 
 	// 셰브론 꼭짓점 — (브리딩 적용된) 구멍 top 위 26px. 줌인으로 구멍이 화면을 덮어도 화면 안 보정.
 	// 멘토 텍스트는 상단 Notification 상주 알림이 담당 (매니저 UpdateGuideNotification).
-	const float HoleTopY = HoleCenterLocal.Y - HoleHalf.Y;
+	const float HoleTopY = static_cast<float>(HoleCenterLocal.Y - HoleHalf.Y);
 	ChevronTipLocal = FVector2D(HoleCenterLocal.X, FMath::Max(HoleTopY - 26.f, 48.f));
 }
 
@@ -517,6 +575,7 @@ void UMissionGuideOverlayWidget::UpdateSpotlightFromWidget(UWidget* TargetWidget
 	SpotlightMID->SetScalarParameterValue(TEXT("RadiusPx"), SpotlightRadiusPx);
 	SpotlightMID->SetScalarParameterValue(TEXT("FeatherPx"), SpotlightFeatherPx);
 	SpotlightMID->SetScalarParameterValue(TEXT("DimA"), DimAlpha);
+	CurrentDimAlpha = DimAlpha;
 
 	// 직전 프레임의 3구멍 값이 남으면 단일 구멍 페이즈에 유령 구멍이 보인다
 	for (const TCHAR* Name : { TEXT("HoleHW2"), TEXT("HoleHH2"), TEXT("HoleHW3"), TEXT("HoleHH3") })
@@ -527,129 +586,11 @@ void UMissionGuideOverlayWidget::UpdateSpotlightFromWidget(UWidget* TargetWidget
 	bHasSpotlight = true;
 	bSpotlightChevron = bChevron;
 
-	const float HoleTopY = HoleCenterLocal.Y - HoleHalf.Y;
+	const float HoleTopY = static_cast<float>(HoleCenterLocal.Y - HoleHalf.Y);
 	ChevronTipLocal = FVector2D(HoleCenterLocal.X, FMath::Max(HoleTopY - 26.f, 48.f));
 
 	OutCenter = Center;
 	OutSize = LocalSize;
-}
-
-void UMissionGuideOverlayWidget::UpdateSpotlightFromWidgets(const TArray<UWidget*>& Targets, float DimAlpha, float Pad,
-	TArray<FVector2D>& OutCenters, TArray<FVector2D>& OutSizes)
-{
-	OutCenters.Reset();
-	OutSizes.Reset();
-
-	EnsureSpotlightMID();
-	if (!SpotlightMID)
-	{
-		return;
-	}
-
-	const FGeometry& MyTickGeo = GetTickSpaceGeometry();
-
-	for (UWidget* Target : Targets)
-	{
-		if (OutCenters.Num() >= MaxSpotlightHoles)
-		{
-			break;   // 구멍 슬롯 소진 — 뒤는 볼 필요 없다
-		}
-		FVector2D Center = FVector2D::ZeroVector;
-		FVector2D LocalSize = FVector2D::ZeroVector;
-		if (!ComputeWidgetRectLocal(MyTickGeo, Target, Center, LocalSize))
-		{
-			continue;   // 이 엔트리만 건너뜀 (null 또는 아직 레이아웃 안 됨)
-		}
-		if (OutCenters.IsEmpty())
-		{
-			RequestedSpotlightTarget = Target;
-		}
-		OutCenters.Add(Center);
-		OutSizes.Add(LocalSize);
-	}
-
-	if (OutCenters.Num() == 0)
-	{
-		return;
-	}
-
-	// 헬퍼가 한 번이라도 성공했으면 FullSize > 0 이 보장된다
-	const FVector2D FullSize = MyTickGeo.GetLocalSize();
-
-	SpotlightMID->SetScalarParameterValue(TEXT("Wpx"), static_cast<float>(FullSize.X));
-	SpotlightMID->SetScalarParameterValue(TEXT("Hpx"), static_cast<float>(FullSize.Y));
-	SpotlightMID->SetScalarParameterValue(TEXT("RadiusPx"), SpotlightRadiusPx);
-	SpotlightMID->SetScalarParameterValue(TEXT("FeatherPx"), SpotlightFeatherPx);
-	SpotlightMID->SetScalarParameterValue(TEXT("DimA"), DimAlpha);
-
-	static const TCHAR* const CXNames[] = { TEXT("HoleCX"), TEXT("HoleCX2"), TEXT("HoleCX3") };
-	static const TCHAR* const CYNames[] = { TEXT("HoleCY"), TEXT("HoleCY2"), TEXT("HoleCY3") };
-	static const TCHAR* const HWNames[] = { TEXT("HoleHW"), TEXT("HoleHW2"), TEXT("HoleHW3") };
-	static const TCHAR* const HHNames[] = { TEXT("HoleHH"), TEXT("HoleHH2"), TEXT("HoleHH3") };
-
-	for (int32 i = 0; i < MaxSpotlightHoles; ++i)
-	{
-		// 남는 슬롯은 반크기 0 — SDF 가 자연히 비활성이라 단일 구멍 호출부와 호환된다
-		const bool bUsed = OutCenters.IsValidIndex(i);
-		const FVector2D C = bUsed ? OutCenters[i] : FVector2D::ZeroVector;
-		const FVector2D H = bUsed ? (OutSizes[i] * 0.5f + FVector2D(Pad, Pad)) : FVector2D::ZeroVector;
-		SpotlightMID->SetScalarParameterValue(CXNames[i], static_cast<float>(C.X));
-		SpotlightMID->SetScalarParameterValue(CYNames[i], static_cast<float>(C.Y));
-		SpotlightMID->SetScalarParameterValue(HWNames[i], static_cast<float>(H.X));
-		SpotlightMID->SetScalarParameterValue(HHNames[i], static_cast<float>(H.Y));
-	}
-
-	// 대입 후 제자리 가산 — 호출자가 이 멤버를 out 파라미터로 넘겨도(aliasing) 안전하다
-	// (먼저 Reset 하면 그 out 배열이 곧 이 멤버라 순회가 0회 돌고 아래 [0] 이 빈 배열을 읽는다)
-	HoleCentersLocal = OutCenters;
-	HoleSizesLocal = OutSizes;
-	for (FVector2D& S : HoleSizesLocal)
-	{
-		S += FVector2D(Pad, Pad) * 2.f;
-	}
-	HoleCenterLocal = HoleCentersLocal[0];
-	HoleSizeLocal = HoleSizesLocal[0];
-	RequestedSpotlightHalf = HoleSizeLocal * 0.5f;
-
-	bHasSpotlight = true;
-	bSpotlightChevron = false;   // 대상이 여럿이면 화살표는 클러터
-}
-
-bool UMissionGuideOverlayWidget::ShowFullDim(float DimAlpha)
-{
-	EnsureSpotlightMID();
-	EnsureDimLayer();
-	// 딤을 실제로 그리는 건 DimImage 다 — 루트가 CanvasPanel 이 아니면 EnsureDimLayer 가 만들지 않고
-	// SyncDimVisibility 도 첫 줄에서 물러난다. MID 만 보고 true 를 내면 "안 보이는데 탭만 막히는" 상태가 된다
-	if (!SpotlightMID || !DimImage)
-	{
-		return false;
-	}
-	const FVector2D FullSize = GetTickSpaceGeometry().GetLocalSize();
-	if (FullSize.X <= KINDA_SMALL_NUMBER || FullSize.Y <= KINDA_SMALL_NUMBER)
-	{
-		return false;
-	}
-
-	SpotlightMID->SetScalarParameterValue(TEXT("Wpx"), static_cast<float>(FullSize.X));
-	SpotlightMID->SetScalarParameterValue(TEXT("Hpx"), static_cast<float>(FullSize.Y));
-	SpotlightMID->SetScalarParameterValue(TEXT("RadiusPx"), SpotlightRadiusPx);
-	SpotlightMID->SetScalarParameterValue(TEXT("FeatherPx"), SpotlightFeatherPx);
-	SpotlightMID->SetScalarParameterValue(TEXT("DimA"), DimAlpha);
-
-	// 세 구멍 전부 반크기 0. 이것이 실제로 "구멍 없음" 이 되는 것은 2026-08-12 머티리얼 수정 이후다 —
-	// 그 전에는 반크기 0 에서 SDF 가 붕괴해 중심에 밝은 얼룩을 그렸다
-	for (const TCHAR* Name : { TEXT("HoleHW"), TEXT("HoleHH"),
-		TEXT("HoleHW2"), TEXT("HoleHH2"), TEXT("HoleHW3"), TEXT("HoleHH3") })
-	{
-		SpotlightMID->SetScalarParameterValue(Name, 0.0f);
-	}
-
-	HoleCentersLocal.Reset();
-	HoleSizesLocal.Reset();
-	bHasSpotlight = true;
-	bSpotlightChevron = false;
-	return true;
 }
 
 void UMissionGuideOverlayWidget::ResolveWidgetTarget(UMissionManagerSubsystem* Mgr, UWidget* Target, float DimScale)
@@ -682,22 +623,16 @@ void UMissionGuideOverlayWidget::ResolveWidgetTarget(UMissionManagerSubsystem* M
 		}
 	}
 
-	const FGeometry& TG = VisualTarget->GetCachedGeometry();
-	const FVector2D Size = TG.GetLocalSize();
-	if (Size.X <= KINDA_SMALL_NUMBER || Size.Y <= KINDA_SMALL_NUMBER)
+	// 화면에 아직 없음(레이아웃 미산출)·전부 잘려 안 보임 — 그리지 않음. 테두리와 구멍이 같은 보이는 영역을 쓴다
+	FVector2D Center = FVector2D::ZeroVector;
+	FVector2D VisibleSize = FVector2D::ZeroVector;
+	if (!ComputeWidgetRectLocal(GetTickSpaceGeometry(), VisualTarget, Center, VisibleSize))
 	{
-		// 화면에 아직 없음(레이아웃 미산출) — 그리지 않음
 		return;
 	}
 
-	// 타겟 지오메트리 → 내 로컬 공간 (AbsoluteToLocal 패턴 — DPI/SafeZone 자동 보정)
-	const FGeometry& MyTickGeo = GetTickSpaceGeometry();
-	const FVector2D Center = MyTickGeo.AbsoluteToLocal(TG.LocalToAbsolute(Size * 0.5f));
-	const FVector2D Corner0 = MyTickGeo.AbsoluteToLocal(TG.LocalToAbsolute(FVector2D::ZeroVector));
-	const FVector2D Corner1 = MyTickGeo.AbsoluteToLocal(TG.LocalToAbsolute(Size));
-
 	TargetCenterLocal = Center;
-	TargetSizeLocal = FVector2D(FMath::Abs(Corner1.X - Corner0.X), FMath::Abs(Corner1.Y - Corner0.Y));
+	TargetSizeLocal = VisibleSize;
 	bHasTarget = true;
 
 	// 일반 버튼 하이라이트에도 라이트 화면 딤 + 컷아웃. 외곽선은 유지하고 셰브론은 끈다.
@@ -708,6 +643,167 @@ void UMissionGuideOverlayWidget::ResolveWidgetTarget(UMissionManagerSubsystem* M
 		FVector2D DimC, DimS;
 		UpdateSpotlightFromWidget(VisualTarget, WidgetSpotlightDimAlpha * DimScale, SpotlightPadding, BreatheAmpPx, /*bChevron=*/false, DimC, DimS);
 	}
+}
+
+void UMissionGuideOverlayWidget::TickStepDimClock(const UMissionManagerSubsystem* Mgr, UObject* Subject, EStepDimKind Kind, float InDeltaTime)
+{
+	const FName MissionID = Mgr->GetActiveMissionID();
+	if (MissionID != StepDimMission || Kind != StepDimKind || StepDimSubject.Get() != Subject)
+	{
+		StepDimMission = MissionID;
+		StepDimKind = Kind;
+		StepDimSubject = Subject;
+		StepDimElapsed = 0.f;
+		return;
+	}
+	StepDimElapsed += InDeltaTime;
+}
+
+void UMissionGuideOverlayWidget::ResolveWidgetChevron()
+{
+	if (!bEmphasizeTarget || bSpotlightChevron || bGestureShownThisTick)
+	{
+		return;
+	}
+	const FVector2D Screen = GetTickSpaceGeometry().GetLocalSize();
+	const FVector2D TargetMin = TargetCenterLocal - TargetSizeLocal * 0.5f;
+	const FVector2D TargetMax = TargetCenterLocal + TargetSizeLocal * 0.5f;
+	const bool bSmall = FMath::Max(TargetSizeLocal.X, TargetSizeLocal.Y) < ChevronSmallTargetPx;
+	const bool bAtEdge = TargetMin.X < ChevronEdgeMarginPx || TargetMin.Y < ChevronEdgeMarginPx
+		|| TargetMax.X > Screen.X - ChevronEdgeMarginPx || TargetMax.Y > Screen.Y - ChevronEdgeMarginPx;
+	if (!bSmall && !bAtEdge)
+	{
+		return;
+	}
+
+	// 셰브론 2겹 + 바운스가 차지하는 칸 ― NativePaint 의 일반(비클레임) 치수와 같다
+	constexpr float ChevHalfW = 24.f;
+	constexpr float ChevReach = 17.f + 9.f + 17.f * 0.8f + ChevronBounceAmpPx;
+	const FVector2D Gap(WidgetChevronGapPx, WidgetChevronGapPx);
+	const bool bTargetOnLeft = TargetCenterLocal.X < Screen.X * 0.5;
+	bool bAvoidGathered = false;
+	// 위 → 아래 → 화면 안쪽 옆 → 바깥 옆. 화면 밖이거나 말풍선과 겹치면 다음 자리, 다 막히면 링만 둔다
+	const FVector2D Dirs[4] = {
+		FVector2D(0.f, 1.f), FVector2D(0.f, -1.f),
+		bTargetOnLeft ? FVector2D(-1.f, 0.f) : FVector2D(1.f, 0.f),
+		bTargetOnLeft ? FVector2D(1.f, 0.f) : FVector2D(-1.f, 0.f) };
+	for (const FVector2D& Dir : Dirs)
+	{
+		// 꼭짓점은 대상 변 바깥 Gap 자리 ― 가리키는 방향의 반대편 변 쪽
+		const FVector2D TargetEdge(
+			Dir.X > 0.f ? TargetMin.X : (Dir.X < 0.f ? TargetMax.X : TargetCenterLocal.X),
+			Dir.Y > 0.f ? TargetMin.Y : (Dir.Y < 0.f ? TargetMax.Y : TargetCenterLocal.Y));
+		const FVector2D Tip = TargetEdge - Dir * Gap;
+		const FVector2D Perp(-Dir.Y, Dir.X);
+		const FVector2D Front = Tip + Dir * ChevronBounceAmpPx;
+		const FVector2D Back = Tip - Dir * ChevReach;
+		const FSlateRect ChevronRect(
+			static_cast<float>(FMath::Min(Front.X, Back.X) - FMath::Abs(Perp.X) * ChevHalfW),
+			static_cast<float>(FMath::Min(Front.Y, Back.Y) - FMath::Abs(Perp.Y) * ChevHalfW),
+			static_cast<float>(FMath::Max(Front.X, Back.X) + FMath::Abs(Perp.X) * ChevHalfW),
+			static_cast<float>(FMath::Max(Front.Y, Back.Y) + FMath::Abs(Perp.Y) * ChevHalfW));
+		if (ChevronRect.Left < 0.f || ChevronRect.Top < 0.f || ChevronRect.Right > Screen.X || ChevronRect.Bottom > Screen.Y)
+		{
+			continue;
+		}
+		if (bTooltipShownThisTick && FSlateRect::DoRectanglesIntersect(ChevronRect, PlacedTooltipRectLocal))
+		{
+			continue;
+		}
+		// 옆 버튼·글자 위에 겹쳐 그리지 않는다
+		if (!bAvoidGathered)
+		{
+			bAvoidGathered = true;
+			GatherChevronAvoidRects();
+		}
+		if (ChevronAvoidRectsLocal.ContainsByPredicate([&ChevronRect](const FSlateRect& Rect)
+			{ return FSlateRect::DoRectanglesIntersect(ChevronRect, Rect); }))
+		{
+			continue;
+		}
+		ChevronTipLocal = Tip;
+		ChevronDir = Dir;
+		bSpotlightChevron = true;
+		return;
+	}
+}
+
+void UMissionGuideOverlayWidget::GatherChevronAvoidRects()
+{
+	ChevronAvoidRectsLocal.Reset();
+	if (!bChevronAvoidRequested)
+	{
+		return;
+	}
+
+	UWidget* HintTarget = ChevronAvoidHintTarget.Get();
+	const UOfficeRecruitmentModalWidget* RecruitModal = HintTarget ? HintTarget->GetTypedOuter<UOfficeRecruitmentModalWidget>() : nullptr;
+	UUIManagerSubsystem* UIMgr = (!bChevronAvoidKeepNearAnchor || RecruitModal) && GetGameInstance()
+		? GetGameInstance()->GetSubsystem<UUIManagerSubsystem>() : nullptr;
+	UUIBase* UIBase = UIMgr ? UIMgr->GetUIBase() : nullptr;
+	if (!UIBase)
+	{
+		return;
+	}
+
+	UCommonActivatableWidget* Prompt = UIBase->GetActivePromptWidget();
+	UWidget* const ScanRoot = Prompt ? static_cast<UWidget*>(Prompt) : UIBase;
+	// 대상이 든 창의 내용을 먼저 피한다 ― 프롬프트 스캔은 스택 밖 팝업을 못 보고, 서랍 뒤에 가려진 지도 이름표까지 내용으로 센다
+	UUserWidget* Window = FindGuideTargetWindow(HintTarget, UIBase, ScanRoot);
+	if (Window == this)
+	{
+		Window = nullptr;
+	}
+
+	const FGeometry& OverlayGeo = GetTickSpaceGeometry();
+	const FVector2D OverlaySize = OverlayGeo.GetLocalSize();
+	const double Now = FPlatformTime::Seconds();
+	FGuideTooltipAvoid& Avoid = CachedAvoid;
+	// 같은 창·같은 화면 크기면 짧은 주기 동안 앞 스캔을 다시 쓴다 ― 창이 바뀌면 바로 다시 스캔한다
+	if (!bCachedAvoidScanned || CachedAvoidScanRoot.Get() != ScanRoot || CachedAvoidWindow.Get() != Window
+		|| !CachedAvoidOverlaySize.Equals(OverlaySize) || Now - CachedAvoidTime >= AvoidCacheSeconds)
+	{
+		Avoid.Hard.Reset();
+		Avoid.Soft.Reset();
+		Avoid.SoftInk.Reset();
+		Avoid.Controls.Reset();
+		Avoid.TopInk.Reset();
+		Avoid.TopControls.Reset();
+		CollectGuideTooltipAvoidRects(ScanRoot, OverlayGeo, Avoid.Soft, &Avoid.Hard, &Avoid.Controls, &Avoid.SoftInk);
+		if (Window)
+		{
+			TArray<FSlateRect> WindowSoft;
+			CollectGuideTooltipAvoidRects(Window, OverlayGeo, WindowSoft, &Avoid.Hard, &Avoid.TopControls, &Avoid.TopInk);
+		}
+		if (!Prompt)
+		{
+			const int32 SoftBefore = Avoid.Soft.Num();
+			AppendSeatedWorkerRects(GetWorld(), GetOwningPlayer(), OverlayGeo,
+				UWidgetLayoutLibrary::GetViewportWidgetGeometry(this), Avoid.Soft);
+			for (int32 WorkerIndex = SoftBefore; WorkerIndex < Avoid.Soft.Num(); ++WorkerIndex)
+			{
+				Avoid.SoftInk.Add(Avoid.Soft[WorkerIndex]);
+			}
+		}
+		bCachedAvoidScanned = true;
+		CachedAvoidScanRoot = ScanRoot;
+		CachedAvoidWindow = Window;
+		CachedAvoidOverlaySize = OverlaySize;
+		CachedAvoidTime = Now;
+	}
+
+	// 대상을 감싼 묶음은 빼고, 구멍·말풍선은 셰브론이 따로 본다
+	const TArray<FSlateRect>* const ChevronGroups[] = {
+		Avoid.SoftInk.Num() == Avoid.Soft.Num() ? &Avoid.SoftInk : &Avoid.Soft, &Avoid.Controls, &Avoid.TopInk, &Avoid.TopControls};
+	for (const TArray<FSlateRect>* Group : ChevronGroups)
+	{
+		AppendGuideTooltipNonAnchorOwners(*Group, ChevronAvoidAnchorCenter, ChevronAvoidRectsLocal);
+	}
+}
+
+float UMissionGuideOverlayWidget::GetCurrentDimAlpha() const
+{
+	return (IsVisible() && DimImage && DimImage->GetVisibility() != ESlateVisibility::Collapsed) ? CurrentDimAlpha : 0.f;
 }
 
 void UMissionGuideOverlayWidget::EnsureBlockerLayer()
@@ -766,8 +862,17 @@ void UMissionGuideOverlayWidget::EnsureBlockerLayer()
 	MakeBlocker(ClaimButton);
 
 	ClaimButton->OnClicked.AddDynamic(this, &UMissionGuideOverlayWidget::OnClaimButtonClicked);
+	for (UButton* Blocker : { BlockTop.Get(), BlockBottom.Get(), BlockLeft.Get(), BlockRight.Get() })
+	{
+		Blocker->OnPressed.AddDynamic(this, &UMissionGuideOverlayWidget::OnBlockerPressed);
+	}
 
 	bBlockerReady = true;
+}
+
+void UMissionGuideOverlayWidget::OnBlockerPressed()
+{
+	WrongTapElapsed = 0.f;
 }
 
 void UMissionGuideOverlayWidget::ApplyBlockMode(EBlockMode Mode, const FVector2D& HoleMin, const FVector2D& HoleMax)
@@ -804,6 +909,13 @@ void UMissionGuideOverlayWidget::ApplyBlockMode(EBlockMode Mode, const FVector2D
 	SetVisibility(ESlateVisibility::SelfHitTestInvisible);
 
 	const FVector2D Full = GetTickSpaceGeometry().GetLocalSize();
+
+	if (Mode == EBlockMode::Explain)
+	{
+		Hide(BlockTop); Hide(BlockBottom); Hide(BlockLeft); Hide(BlockRight);
+		Place(ClaimButton, FVector2D::ZeroVector, Full);
+		return;
+	}
 
 	if (Mode == EBlockMode::Claim)
 	{
@@ -842,29 +954,12 @@ void UMissionGuideOverlayWidget::OnClaimButtonClicked()
 		return;
 	}
 
-	// 설명 페이즈의 풀스크린 버튼은 "아무 데나 탭" 이라 수령 경로로 흘려보내면 안 된다.
-	// 설명이 실제로 떠 있을 때(Show = 타겟 해결 + 카메라 도착)만 넘긴다 — 딤만 깔린 대기 중의 탭을
-	// 받아주면 툴팁을 한 번도 못 보고 스킵된다. 안 넘어가도 갇히지 않는다: 타임아웃이 탈출로다
-	if (Mgr->IsExplainPhaseActive())
+	if (CurrentBlockMode == EBlockMode::Explain)
 	{
-		const int32 CurrentStep = Mgr->GetExplainStep();
-		UWidget* TapTarget = nullptr;
-		FGuideExplainCopy TapCopy;
-		const UGuideTooltipWidget* CurrentTip = ExplainTooltipPool.IsValidIndex(0) ? ExplainTooltipPool[0] : nullptr;
-		// 읽기 시간은 실제 표시·이동 완료 틱에서만 쌓인다. 스텝 불일치는 같은 프레임의 연속 탭을 막는다.
-		if (ExplainReadGate.CanAdvance(CurrentStep, ExplainReadSeconds)
-			&& bTooltipShownThisTick && CurrentTip
-			&& CurrentTip->GetVisibility() == ESlateVisibility::HitTestInvisible
-			&& CurrentTip->GetRenderOpacity() > 0.f
-			&& Mgr->IsExplainCameraSettled()
-			&& Mgr->GetExplainTargetForStep(CurrentStep, TapTarget, TapCopy))
-		{
-			Mgr->AdvanceExplainPhase();
-			ExplainReadGate.Reset();
-		}
-		return;   // 어느 쪽이든 클레임 수령 경로로 흘려보내지 않는다
+		if (bTooltipShownThisTick) Mgr->AdvanceExplainPhase();
+		ApplyBlockMode(EBlockMode::Gate, FVector2D::ZeroVector, FVector2D::ZeroVector);
+		return;
 	}
-
 	if (Mgr->IsReadyToClaim())
 	{
 		Mgr->ClaimActiveMission();
@@ -917,7 +1012,7 @@ UGuideTooltipWidget* UMissionGuideOverlayWidget::GetOrCreateExplainTooltip(int32
 }
 
 void UMissionGuideOverlayWidget::LayoutExplainTooltips(const TArray<FVector2D>& Centers,
-	const TArray<FVector2D>& Sizes, const TArray<FGuideExplainCopy>& Copy, bool bKeepNearAnchor)
+	const TArray<FVector2D>& Sizes, const TArray<FGuideExplainCopy>& Copy, bool bKeepNearAnchor, UWidget* HintTarget)
 {
 	// 구멍과 카피는 1:1 이어야 한다 — 하나라도 레이아웃 실패로 빠지면 뒤가 한 칸씩 밀려
 	// 엉뚱한 대상에 엉뚱한 설명이 붙는다. 짝이 안 맞으면 툴팁만 접는다(딤/구멍/탭은 유지).
@@ -933,68 +1028,15 @@ void UMissionGuideOverlayWidget::LayoutExplainTooltips(const TArray<FVector2D>& 
 		return;
 	}
 
-	// Hard = 덮으면 안 되는 것(대상 구멍·손·닫기·보상·먼저 놓인 말풍선), Soft = 패널의 읽는 내용
-	FGuideTooltipAvoid Avoid;
-	if (UUIManagerSubsystem* UIMgr = !bKeepNearAnchor && GetGameInstance()
-		? GetGameInstance()->GetSubsystem<UUIManagerSubsystem>() : nullptr)
+	// 셰브론이 피할 화면 내용은 셰브론이 실제로 자리를 고를 때만 모은다(ResolveWidgetChevron → GatherChevronAvoidRects) ―
+	// 말풍선은 대상과 화면만 본다
+	if (Centers.Num() > 0)
 	{
-		if (UUIBase* UIBase = UIMgr->GetUIBase())
-		{
-			UCommonActivatableWidget* Prompt = UIBase->GetActivePromptWidget();
-			CollectGuideTooltipAvoidRects(Prompt ? static_cast<UWidget*>(Prompt) : UIBase, GetTickSpaceGeometry(), Avoid.Soft, &Avoid.Hard, &Avoid.Controls);
-			if (!Prompt)
-			{
-				AppendSeatedWorkerRects(GetWorld(), GetOwningPlayer(), GetTickSpaceGeometry(),
-					UWidgetLayoutLibrary::GetViewportWidgetGeometry(this), Avoid.Soft);
-			}
-			if (const ULaunchConfirmWidget* Launch = Cast<ULaunchConfirmWidget>(Prompt))
-			{
-				UWidget* Rewards = Launch->GetGuideRewardWidget();
-				FVector2D RewardCenter, RewardSize;
-				if (Rewards && Rewards->IsVisible() && ComputeWidgetRectLocal(GetTickSpaceGeometry(), Rewards, RewardCenter, RewardSize))
-				{
-					Avoid.Hard.Emplace(RewardCenter.X - RewardSize.X * 0.5, RewardCenter.Y - RewardSize.Y * 0.5,
-						RewardCenter.X + RewardSize.X * 0.5, RewardCenter.Y + RewardSize.Y * 0.5);
-				}
-			}
-		}
+		bChevronAvoidRequested = true;
+		bChevronAvoidKeepNearAnchor = bKeepNearAnchor;
+		ChevronAvoidHintTarget = HintTarget;
+		ChevronAvoidAnchorCenter = Centers[0];
 	}
-	// 구멍은 링이 그려지는 여백까지 ― 말풍선은 그 바깥에 붙는다
-	for (int32 AnchorIndex = 0; AnchorIndex < Centers.Num(); ++AnchorIndex)
-	{
-		const FVector2D Half = Sizes[AnchorIndex] * 0.5 + FVector2D(SpotlightPadding, SpotlightPadding);
-		Avoid.Hard.Emplace(Centers[AnchorIndex].X - Half.X, Centers[AnchorIndex].Y - Half.Y,
-			Centers[AnchorIndex].X + Half.X, Centers[AnchorIndex].Y + Half.Y);
-	}
-	if (bHasSecondaryTarget)
-	{
-		const FVector2D Half = SecondaryTargetSizeLocal * 0.5;
-		Avoid.Hard.Emplace(SecondaryTargetCenterLocal.X - Half.X, SecondaryTargetCenterLocal.Y - Half.Y,
-			SecondaryTargetCenterLocal.X + Half.X, SecondaryTargetCenterLocal.Y + Half.Y);
-	}
-	FSlateRect HandRect;
-	if (bGestureShownThisTick && GestureHint && GestureHint->GetHandRectLocal(GetTickSpaceGeometry(), HandRect))
-	{
-		Avoid.Hard.Add(HandRect);
-	}
-	// 월드에 붙은 운영 표시와 수익 칩은 UIBase 트리 밖에 있으므로 함께 보호한다.
-	if (const UMissionManagerSubsystem* Mgr = Manager.Get(); Mgr && Mgr->IsExplainPhaseActive())
-	{
-		for (int32 StepIndex = 0; StepIndex < UMissionManagerSubsystem::ExplainStepCount; ++StepIndex)
-		{
-			UWidget* ExplainTarget = nullptr;
-			FGuideExplainCopy ExplainCopy;
-			FVector2D ExplainCenter, ExplainSize;
-			if (Mgr->GetExplainTargetForStep(StepIndex, ExplainTarget, ExplainCopy)
-				&& ComputeWidgetRectLocal(GetTickSpaceGeometry(), ExplainTarget, ExplainCenter, ExplainSize))
-			{
-				const FVector2D Half = ExplainSize * 0.5;
-				Avoid.Hard.Emplace(ExplainCenter.X - Half.X, ExplainCenter.Y - Half.Y,
-					ExplainCenter.X + Half.X, ExplainCenter.Y + Half.Y);
-			}
-		}
-	}
-
 	for (int32 i = 0; i < Centers.Num(); ++i)
 	{
 		UGuideTooltipWidget* Tip = GetOrCreateExplainTooltip(i);
@@ -1026,8 +1068,13 @@ void UMissionGuideOverlayWidget::LayoutExplainTooltips(const TArray<FVector2D>& 
 		// 구멍 = 대상 렉트 + 스포트라이트 패딩. 툴팁은 밝은 구멍 바깥에 붙어야 한다
 		const FVector2D AnchorSize = Sizes[i] + FVector2D(SpotlightPadding, SpotlightPadding) * 2.f;
 
-		const FGuideTooltipLayout Placement = ResolveGuideTooltipLayoutAvoiding(Copy[i].Dir, Centers[i], AnchorSize,
-			TipSize, ScreenSize, ExplainSafeMargin, ExplainTooltipGap, Avoid, ExplainMaxRetreat);
+		const FGuideTooltipLayout Placement = ResolveGuideTooltipLayout(Copy[i].Dir, Centers[i], AnchorSize,
+			TipSize, ScreenSize, ExplainSafeMargin, ExplainTooltipGap);
+		if (!Placement.bFitsSafeArea)
+		{
+			Tip->HideGuide();
+			continue;
+		}
 		const EGuideTooltipDir Dir = Placement.Direction;
 		const FVector2D Pos = Placement.Position;
 
@@ -1037,12 +1084,23 @@ void UMissionGuideOverlayWidget::LayoutExplainTooltips(const TArray<FVector2D>& 
 			static_cast<float>(bVertical ? Pos.X : Pos.Y),
 			static_cast<float>(bVertical ? TipSize.X : TipSize.Y),
 			ExplainTailSize, ExplainTailCornerInset);
-		Tip->SetTail(Dir, TailOffset);
+		if (Copy[i].bHideTail)
+		{
+			Tip->HideTail();
+		}
+		else
+		{
+			Tip->SetTail(Dir, TailOffset);
+		}
 
 		if (UCanvasPanelSlot* TipSlot = Cast<UCanvasPanelSlot>(Tip->Slot))
 		{
 			TipSlot->SetPosition(Pos);
-			Avoid.Hard.Emplace(Pos.X, Pos.Y, Pos.X + TipSize.X, Pos.Y + TipSize.Y);
+			if (i == 0)
+			{
+				PlacedTooltipRectLocal = FSlateRect(static_cast<float>(Pos.X), static_cast<float>(Pos.Y),
+					static_cast<float>(Pos.X + TipSize.X), static_cast<float>(Pos.Y + TipSize.Y));
+			}
 			bTooltipShownThisTick = true;
 			Tip->SetVisibility(ESlateVisibility::HitTestInvisible);
 		}
@@ -1075,6 +1133,12 @@ bool UMissionGuideOverlayWidget::GetVisibleTooltipRect(FSlateRect& OutAbsoluteRe
 	return true;
 }
 
+UWidget* UMissionGuideOverlayWidget::GetExplainTapTargetWidget() const
+{
+	return CurrentBlockMode == EBlockMode::Explain && !bSpotlightMoving && bTooltipShownThisTick && IsVisible()
+		? ClaimButton.Get() : nullptr;
+}
+
 void UMissionGuideOverlayWidget::ClearExplainTooltips()
 {
 	for (UGuideTooltipWidget* Tip : ExplainTooltipPool)
@@ -1096,14 +1160,13 @@ bool UMissionGuideOverlayWidget::TickTrackedGoalGuide(float InDeltaTime)
 	}
 
 	const FName TrackedID = GoalMgr->GetTrackedGoalID();
-	if (TrackedID.IsNone())
+	const FGoalGuideStep GuideStep = Mgr->GetTrackedGoalStep();
+	if (TrackedID.IsNone() && !GuideStep.Anchor)
 	{
 		LastTrackedID = NAME_None;
 		TrackedElapsed = 0.f;
 		return false;
 	}
-
-	const FGoalGuideStep GuideStep = Mgr->GetTrackedGoalStep();
 	// 현재 프롬프트 안의 행동은 안내하되, 그 뒤에 가려진 대상은 비추지 않는다.
 	if (UUIManagerSubsystem* UIMgr = GetGameInstance()->GetSubsystem<UUIManagerSubsystem>())
 	{
@@ -1127,23 +1190,31 @@ bool UMissionGuideOverlayWidget::TickTrackedGoalGuide(float InDeltaTime)
 	SpotlightElapsed += InDeltaTime;
 	PulsePhase = FMath::Fmod(PulsePhase + InDeltaTime / PulseCycle, 1.f);
 
-	// 딤은 TrackedDimSeconds 에 걸쳐 선형으로 걷힌다. 이후엔 링/셰브론만 남는다
-	const float DimScale = FMath::Clamp(1.f - (TrackedElapsed / TrackedDimSeconds), 0.f, 1.f);
+	const float DimScale = GuideGestureRules::ResolveTimedDimScale(TrackedElapsed, GuideDimFadeSeconds);
 
 	AActor* SpotActor = GuideStep.Spot;
 	if (IsValid(SpotActor))
 	{
-		UpdateSpotlight(SpotActor, DimScale);
-		UpdateGestureHintForActor(EGestureHintKind::Tap, SpotActor);
-		if (bGestureShownThisTick)
+		// 관찰 걸음은 누를 곳이 아니다 ― 딤·손·셰브론 없이 말풍선 자리만 잡는다(필수 튜토리얼과 같은 규칙)
+		UpdateSpotlight(SpotActor, GuideStep.bObserve ? 0.f : DimScale);
+		if (GuideStep.bObserve)
 		{
 			bSpotlightChevron = false;
+		}
+		else
+		{
+			UpdateGestureHintForActor(EGestureHintKind::Tap, SpotActor);
+			if (bGestureShownThisTick)
+			{
+				bSpotlightChevron = false;
+			}
 		}
 	}
 	else if (UWidget* TargetWidget = GuideStep.Anchor)
 	{
 		// 체인 가이드와 같은 함수 — 브러시 추출/래퍼 언랩/조작가능 안전망을 그대로 태운다
-		ResolveWidgetTarget(Mgr, TargetWidget, DimScale);
+		ResolveWidgetTarget(Mgr, TargetWidget, GuideStep.bObserve ? 0.f : DimScale);
+		bObserveTarget = bHasTarget && GuideStep.bObserve && !GuideStep.bHold;
 	}
 	const FText GuideLine = Mgr->GetTrackedGoalStepLine();
 	if (!GuideLine.IsEmpty() && (bHasTarget || bHasSpotlight
@@ -1151,10 +1222,25 @@ bool UMissionGuideOverlayWidget::TickTrackedGoalGuide(float InDeltaTime)
 	{
 		FGuideExplainCopy HintCopy;
 		HintCopy.Body = GuideLine;
-		HintCopy.Dir = EGuideTooltipDir::Down;
-		LayoutExplainTooltips(
-			{bHasTarget ? TargetCenterLocal : HoleCenterLocal},
-			{bHasTarget ? TargetSizeLocal : HoleSizeLocal}, {HintCopy});
+		HintCopy.Dir = EGuideTooltipDir::Left;
+		UWidget* HintTarget = bHasTarget ? GuideStep.Anchor : nullptr;
+		// 채용 멀티 버튼의 기존 위쪽 선호를 유지한다
+		const UOfficeRecruitmentModalWidget* RecruitModal = HintTarget
+			? HintTarget->GetTypedOuter<UOfficeRecruitmentModalWidget>() : nullptr;
+		const bool bRecruitPull = RecruitModal && HintTarget == RecruitModal->GetPullButtonMultiWidget();
+		if (bRecruitPull) { HintCopy.Dir = EGuideTooltipDir::Down; }
+		else if (GuideStep.bTooltipBelow && HintTarget) { HintCopy.Dir = EGuideTooltipDir::Up; }
+		FVector2D HintCenter = bHasTarget ? TargetCenterLocal : HoleCenterLocal;
+		FVector2D HintSize = bHasTarget ? TargetSizeLocal : HoleSizeLocal;
+		// 대상이 화면을 덮는 창이면 말풍선은 걸음이 정한 창 안 목록 옆에 붙인다 ― 창 바깥에는 놓을 자리가 없다
+		FVector2D TipAnchorCenter;
+		FVector2D TipAnchorSize;
+		if (HintTarget && ComputeWidgetRectLocal(GetTickSpaceGeometry(), GuideStep.TooltipAnchor, TipAnchorCenter, TipAnchorSize))
+		{
+			HintCenter = TipAnchorCenter;
+			HintSize = TipAnchorSize;
+		}
+		LayoutExplainTooltips({HintCenter}, {HintSize}, {HintCopy}, bRecruitPull, HintTarget);
 	}
 
 	// 입력 차단 없음 — 자유 플레이 중이므로 게이트를 걸지 않는다
@@ -1258,6 +1344,8 @@ void UMissionGuideOverlayWidget::NativeTick(const FGeometry& MyGeometry, float I
 {
 	Super::NativeTick(MyGeometry, InDeltaTime);
 
+	FocusRingElapsed = FMath::Min(FocusRingElapsed + InDeltaTime, FocusRingSeconds);
+	WrongTapElapsed = FMath::Min(WrongTapElapsed + InDeltaTime, WrongTapSeconds);
 	UpdateGuideState(InDeltaTime);
 	AdvanceSpotlightTransition(InDeltaTime);
 	if (bSpotlightMoving)
@@ -1284,16 +1372,6 @@ void UMissionGuideOverlayWidget::NativeTick(const FGeometry& MyGeometry, float I
 			}
 		}
 	}
-	UMissionManagerSubsystem* Mgr = Manager.Get();
-	const bool bExplainActive = Mgr && Mgr->IsExplainPhaseActive();
-	const int32 ExplainStep = bExplainActive ? Mgr->GetExplainStep() : INDEX_NONE;
-	const UGuideTooltipWidget* ExplainTip = ExplainTooltipPool.IsValidIndex(0) ? ExplainTooltipPool[0] : nullptr;
-	const bool bExplainVisible = bExplainActive && ExplainStep == LastExplainStep
-		&& bTooltipShownThisTick && !bSpotlightMoving && ExplainTip
-		&& ExplainTip->GetVisibility() == ESlateVisibility::HitTestInvisible
-		&& ExplainTip->GetRenderOpacity() > 0.f;
-	ExplainReadGate.Update(ExplainStep, bExplainVisible, InDeltaTime);
-
 	// 딤은 자식 위젯이라 상태를 가시성으로 옮겨야 한다 — 본체는 분기마다 return 이라 여기 한 곳에서만 맞춘다
 	SyncDimVisibility();
 	SyncGestureHintVisibility();
@@ -1306,11 +1384,16 @@ void UMissionGuideOverlayWidget::UpdateGuideState(float InDeltaTime)
 	bHasSpotlight = false;
 	bClaimMode = false;
 	bSpotlightChevron = false;
+	ChevronDir = FVector2D(0.f, 1.f);
+	bEmphasizeTarget = false;
+	bObserveTarget = false;
 	bGestureShownThisTick = false;
 	bTooltipShownThisTick = false;
+	ChevronAvoidRectsLocal.Reset();
+	bChevronAvoidRequested = false;
+	ChevronAvoidHintTarget.Reset();
 	RequestedSpotlightTarget.Reset();
-	// 구멍 배열도 매 프레임 비운다 — 지난 프레임 구멍이 남으면 안 되기 때문이지, "비었다 = 딤 없음" 이라서가 아니다.
-	// 구멍 0개인 딤이 존재한다(ShowFullDim, 카메라 대기) — 딤 가시성은 (딤 레이어와 MID 가 있을 때) bHasSpotlight 가 정한다
+	// 지난 프레임의 구멍이 남지 않게 매 프레임 비운다.
 	HoleCentersLocal.Reset();
 	HoleSizesLocal.Reset();
 
@@ -1321,6 +1404,15 @@ void UMissionGuideOverlayWidget::UpdateGuideState(float InDeltaTime)
 		ClearExplainTooltips();
 		ApplyBlockMode(EBlockMode::None, FVector2D::ZeroVector, FVector2D::ZeroVector);
 		SetVisibility(ESlateVisibility::Hidden);
+		return;
+	}
+
+	// 패널 첫 설명이 도는 동안은 아무것도 그리지 않는다 ― 설명 쪽의 숨김(가시성)만 믿으면 성장 도움말 말풍선이 함께 떠 둘이 겹친다
+	const UPanelIntroSubsystem* IntroMgr = GetGameInstance() ? GetGameInstance()->GetSubsystem<UPanelIntroSubsystem>() : nullptr;
+	if (IntroMgr && IntroMgr->IsIntroPlaying())
+	{
+		ClearExplainTooltips();
+		ApplyBlockMode(EBlockMode::None, FVector2D::ZeroVector, FVector2D::ZeroVector);
 		return;
 	}
 
@@ -1364,10 +1456,9 @@ void UMissionGuideOverlayWidget::UpdateGuideState(float InDeltaTime)
 		PulsePhase += InDeltaTime / PulseCycle;
 		PulsePhase = FMath::Fmod(PulsePhase, 1.f);
 
+		UWidget* ClaimTarget = Mgr->GetClaimSpotlightTarget();
 		FVector2D ClaimC, ClaimS;
-		UpdateSpotlightFromWidget(Mgr->GetClaimSpotlightTarget(), ClaimDimAlpha, ClaimSpotlightPadding, ClaimBreatheAmpPx,
-			/*bChevron=*/true, ClaimC, ClaimS);
-		if (!bHasSpotlight)
+		if (!ComputeWidgetRectLocal(GetTickSpaceGeometry(), ClaimTarget, ClaimC, ClaimS))
 		{
 			// 카드 렉트를 못 구하면 수령 버튼을 놓을 자리가 없다.
 			// 딤만 깔고 아무데나 눌리게 두느니 물러난다(카드가 보일 때 다시 들어온다).
@@ -1375,6 +1466,23 @@ void UMissionGuideOverlayWidget::UpdateGuideState(float InDeltaTime)
 			SpotlightElapsed = 0.f;
 			ApplyBlockMode(EBlockMode::None, FVector2D::ZeroVector, FVector2D::ZeroVector);
 			return;
+		}
+
+		TickStepDimClock(Mgr, ClaimTarget, EStepDimKind::Claim, InDeltaTime);
+		const float ClaimDimScale = GuideGestureRules::ResolveTimedDimScale(StepDimElapsed, GuideDimFadeSeconds);
+		if (ClaimDimScale > KINDA_SMALL_NUMBER)
+		{
+			FVector2D DimC, DimS;
+			UpdateSpotlightFromWidget(ClaimTarget, ClaimDimAlpha * ClaimDimScale, ClaimSpotlightPadding, ClaimBreatheAmpPx,
+				/*bChevron=*/true, DimC, DimS);
+		}
+		if (!bHasSpotlight)
+		{
+			// 딤이 걷힌 뒤에도 카드 위 셰브론은 남긴다 ― 브리딩 높이를 그대로 따라가 걷히는 순간 튀지 않게
+			const float Breathe = FMath::Sin(SpotlightElapsed * (2.f * PI / BreatheCycle)) * ClaimBreatheAmpPx;
+			const float HoleTopY = static_cast<float>(ClaimC.Y - ClaimS.Y * 0.5) - ClaimSpotlightPadding - Breathe;
+			ChevronTipLocal = FVector2D(ClaimC.X, FMath::Max(HoleTopY - 26.f, 48.f));
+			bSpotlightChevron = true;
 		}
 
 		// 트래커 둘레 폴백 링도 함께 (스포트라이트 + 셰브론 + 링)
@@ -1394,13 +1502,16 @@ void UMissionGuideOverlayWidget::UpdateGuideState(float InDeltaTime)
 	// ⚠ 프롬프트 '존재'만으로 물러나면 프롬프트 안의 타겟(채용 패널 [채용], 건설 모달 카드, 기획 보드 추천 카드,
 	// 출시 확인)까지 통째로 죽는다 — PushPromptClass 로 열리는 패널이 전부 여기 해당. 가려질 때만 물러난다.
 	UWidget* HighlightTarget = Mgr->GetCurrentHighlightTarget();
+	// 부족 걸음은 대상이 없어도 말풍선이 산다(게이트·링 없음) ― 살 카드가 하나도 없는 건설 창처럼 그 창 위에서 이유를 말해야 한다
+	const bool bShortfallStep = Mgr->IsGuideShortfallStep();
 	if (UUIManagerSubsystem* UIMgr = GetGameInstance() ? GetGameInstance()->GetSubsystem<UUIManagerSubsystem>() : nullptr)
 	{
 		if (UUIBase* UIBase = UIMgr->GetUIBase())
 		{
 			// PromptStack 만 본다. MainStack 에는 기반 레이어(InGameLayer/OfficeLayer)가 상주해서
 			// 항상 >0 이라, 같이 보면 가이드가 영원히 물러나 딤이 아예 안 뜬다.
-			if (UIBase->GetPromptStackCount() > 0 && !IsGuideTargetAbovePrompt(HighlightTarget, UIBase))
+			if (UIBase->GetPromptStackCount() > 0 && !(bShortfallStep && !HighlightTarget)
+				&& !IsGuideTargetAbovePrompt(HighlightTarget, UIBase))
 			{
 				SpotlightElapsed = 0.f;
 				ClearExplainTooltips();   // 설명 중 프롬프트가 올라오면 툴팁이 그 위에 남는다
@@ -1424,108 +1535,34 @@ void UMissionGuideOverlayWidget::UpdateGuideState(float InDeltaTime)
 	// 진행 중 스포트라이트 브리딩/셰브론 위상 — 액터/위젯 공용 누적 (UpdateSpotlight* 의 sin 가산보다 먼저)
 	SpotlightElapsed += InDeltaTime;
 
-	// ===== M7 설명 페이즈 — 딤 1장 + 구멍 1 + 툴팁 1. 탭하면 다음 설명 =====
-	// 동시에 셋을 띄우면 같은 건물 위 대상끼리 툴팁이 겹친다(가장자리 클램프가 안쪽으로 밀면 확실히 포갠다) —
-	// 한 장씩 순차로 돌려 겹칠 대상 자체를 없앤다
+	// ===== 진행 중 — 월드 액터 스포트라이트 (진입 2초 딤 + 컷아웃 + 셰브론). 있으면 위젯 딤보다 우선 =====
+	AActor* SpotActor = Mgr->GetCurrentSpotlightActor();
+	const float StepDimScale = SpotActor ? Mgr->GetGuideDimScale() : 0.f;
+	TickStepDimClock(Mgr, SpotActor, StepDimScale > KINDA_SMALL_NUMBER ? EStepDimKind::World : EStepDimKind::None, InDeltaTime);
+	if (SpotActor)
 	{
-		Mgr->ResolvePendingExplainAdvance(ExplainResolveTimeout);
-		const bool bPhaseActive = Mgr->IsExplainPhaseActive();
-		const int32 Step = bPhaseActive ? Mgr->GetExplainStep() : INDEX_NONE;
-		if (Step != LastExplainStep)
+		UpdateSpotlight(SpotActor, StepDimScale * GuideGestureRules::ResolveTimedDimScale(StepDimElapsed, GuideDimFadeSeconds));
+		if (StepDimScale <= KINDA_SMALL_NUMBER)
 		{
-			// 스텝마다 타임아웃 예산을 새로 준다 — 앞 설명이 쓴 시간이 뒷 설명을 잘라내면 안 된다
-			LastExplainStep = Step;
-			ExplainUnresolvedSeconds = 0.f;
-		}
-
-		UWidget* ExplainTarget = nullptr;
-		FGuideExplainCopy ExplainCopy;
-		const bool bResolved = bPhaseActive && Mgr->GetExplainTargetForStep(Step, ExplainTarget, ExplainCopy);
-
-		// 페이즈 밖에서는 카메라를 묻지 않는다 — 조회가 헛돌 뿐 아니라 Idle 판정에 아무 영향이 없다
-		const bool bCameraSettled = !bPhaseActive || Mgr->IsExplainCameraSettled();
-
-		switch (ResolveGuideExplainAction(bPhaseActive, bResolved, bCameraSettled,
-			ExplainUnresolvedSeconds, ExplainResolveTimeout))
-		{
-		case EGuideExplainAction::Show:
-		{
-			// ⚠ 멤버 배열(HoleCentersLocal/HoleSizesLocal)을 out 으로 넘기지 말 것 — 진입 Reset 과
-			// 제자리 패딩 가산이 호출자 배열까지 건드려 헤더가 약속한 불변식이 깨진다
-			const TArray<UWidget*> StepTargets = { ExplainTarget };
-			const TArray<FGuideExplainCopy> StepCopy = { ExplainCopy };
-			TArray<FVector2D> Centers;
-			TArray<FVector2D> Sizes;
-			UpdateSpotlightFromWidgets(StepTargets, SpotlightDimAlpha, SpotlightPadding, Centers, Sizes);
-			LayoutExplainTooltips(Centers, Sizes, StepCopy);
-			// 타겟은 있어도 툴팁 에셋/레이아웃이 끝내 안 뜨면 탭으로 진행할 수 없으므로 탈출시킨다.
-			ExplainUnresolvedSeconds = bTooltipShownThisTick ? 0.f : ExplainUnresolvedSeconds + InDeltaTime;
-			if (ExplainUnresolvedSeconds >= ExplainResolveTimeout)
-			{
-				UE_LOG(LogTemp, Warning,
-					TEXT("[MissionGuide] 설명 툴팁이 %.0f초간 뜨지 않아 자동 통과합니다(스텝 %d)."),
-					ExplainResolveTimeout, Step + 1);
-				ExplainUnresolvedSeconds = 0.f;
-				Mgr->AdvanceExplainPhase(false);
-				ClearExplainTooltips();
-				return;
-			}
-			// 구멍이 하나라도 게이트(구멍 밖 4분할)를 쓰지 않는다 — 여기서 원하는 건 "아무 데나 탭" 이다.
-			// 오수령 위험은 없다: OnClaimButtonClicked 가 설명 페이즈를 먼저 가로채 진행만 시킨다.
-			ApplyBlockMode(EBlockMode::Claim, FVector2D::ZeroVector, GetTickSpaceGeometry().GetLocalSize());
-			return;
-		}
-		case EGuideExplainAction::Wait:
-			ExplainUnresolvedSeconds += InDeltaTime;
-			ClearExplainTooltips();
-			// 카메라가 가는 동안 "지금부터 설명" 신호를 먼저 깐다 — 구멍은 도착 후에
-			if (ShowFullDim(SpotlightDimAlpha))
-			{
-				// ⚠ ZeroVector 를 넘기면 Place 의 Sz<=1 가드에 걸려 버튼이 접힌다 = 그 자체로 소프트락
-				ApplyBlockMode(EBlockMode::Claim, FVector2D::ZeroVector, GetTickSpaceGeometry().GetLocalSize());
-			}
-			else
-			{
-				// 딤을 못 깔았다(머티리얼 누락 / 첫 틱 지오메트리 0) — 화면 변화가 0 인데 전면 탭까지 삼키면
-				// 타임아웃까지 먹통으로 보인다. 보여줄 게 없으면 입력도 삼키지 않는다(클레임 폴백과 같은 원칙)
-				ApplyBlockMode(EBlockMode::None, FVector2D::ZeroVector, FVector2D::ZeroVector);
-			}
-			return;
-		case EGuideExplainAction::Timeout:
-			// 사유를 안 가르면 카메라만 안 온 경우까지 "타겟 미해결" 로 찍혀 다음 사람이 원인을 잘못 짚는다
-			if (bResolved)
-			{
-				UE_LOG(LogTemp, Warning,
-					TEXT("[MissionGuide] 카메라 이동이 %.0f초 안에 끝나지 않아 이 설명을 자동 통과합니다(스텝 %d)."),
-					ExplainResolveTimeout, Step + 1);
-			}
-			else
-			{
-				// 이 스텝 타겟이 끝내 안 떴다(운영 종료로 Bar 소멸 / 칩 미배치) — 넘길 입력이 없어 갇히므로 자동 통과.
-				// 페이즈째 건너뛰지 않으므로 남은 설명은 살아난다(열화가 완만하다)
-				UE_LOG(LogTemp, Warning,
-					TEXT("[MissionGuide] 설명 타겟이 %.0f초간 뜨지 않아 이 설명을 자동 통과합니다(스텝 %d)."),
-					ExplainResolveTimeout, Step + 1);
-			}
-			ExplainUnresolvedSeconds = 0.f;
-			Mgr->AdvanceExplainPhase(false);
-			ClearExplainTooltips();
-			break;
-		case EGuideExplainAction::Idle:
-			ExplainUnresolvedSeconds = 0.f;   // 툴팁 접기는 틱 상단 단일 지점이 담당
-			break;
+			// 관찰 걸음은 누를 곳이 아니다 ― 셰브론 없이 말풍선만
+			bSpotlightChevron = false;
 		}
 	}
 
-	// ===== 진행 중 — 월드 액터 스포트라이트 (배경 딤 + 컷아웃 + 셰브론). 있으면 위젯 딤보다 우선 =====
-	if (AActor* SpotActor = Mgr->GetCurrentSpotlightActor())
+	// ===== 진행 중 — 위젯 하이라이트 타겟 (딤 없이 링 강조. 막힌 탭 직후에만 잠깐 딤) =====
+	const float WrongTapDimScale = (WrongTapDimAlpha / WidgetSpotlightDimAlpha)
+		* GuideGestureRules::ResolveTimedDimScale(WrongTapElapsed, WrongTapSeconds);
+	ResolveWidgetTarget(Mgr, HighlightTarget, WrongTapDimScale);
+	bObserveTarget = bHasTarget && Mgr->IsGuideObserveStep();
+	if (bHasTarget && !bObserveTarget)
 	{
-		UpdateSpotlight(SpotActor);
+		bEmphasizeTarget = true;
+		if (FocusRingTarget.Get() != HighlightTarget)
+		{
+			FocusRingTarget = HighlightTarget;
+			FocusRingElapsed = 0.f;
+		}
 	}
-
-	// ===== 진행 중 — 위젯 하이라이트 타겟 (잔상 링 + 라이트 딤/컷아웃, 셰브론 X) =====
-	// 배치/Grind 는 딤 0 — 부지 pulse·강화 패널을 가리지 않는다 (스펙 D4)
-	ResolveWidgetTarget(Mgr, HighlightTarget, Mgr->GetGuideDimScale());
 	if (UWidget* SecondaryTarget = Mgr->GetCurrentSecondaryHighlightTarget())
 	{
 		FString Reason;
@@ -1549,12 +1586,23 @@ void UMissionGuideOverlayWidget::UpdateGuideState(float InDeltaTime)
 		FVector2D HintSize;
 		bool bHintAnchorReady = false;
 		FString HintTargetReason;
-		if (HighlightTarget && Mgr->IsGuideTargetActionable(HighlightTarget, HintTargetReason))
+		// 부족 걸음의 꺼진 버튼도 말풍선 자리다 ― 왜 못 누르는지 그 버튼 옆에서 말한다(링·게이트는 위에서 이미 빠졌다)
+		if (HighlightTarget && (Mgr->IsGuideTargetActionable(HighlightTarget, HintTargetReason) || bShortfallStep))
 		{
 			bHintAnchorReady = ComputeWidgetRectLocal(GetTickSpaceGeometry(), HighlightTarget, HintCenter, HintSize);
+			// 누를 범위가 화면을 덮는 창이면 말풍선은 걸음이 정한 창 안 목록 옆에 붙인다 ― 창 바깥에는 놓을 자리가 없다
+			FVector2D TipAnchorCenter;
+			FVector2D TipAnchorSize;
+			if (bHintAnchorReady && ComputeWidgetRectLocal(GetTickSpaceGeometry(), Mgr->GetCurrentGuideTooltipAnchor(),
+				TipAnchorCenter, TipAnchorSize))
+			{
+				HintCenter = TipAnchorCenter;
+				HintSize = TipAnchorSize;
+			}
 		}
-		else if (bHasSpotlight)
+		else if (bHasSpotlight || (SpotActor && RequestedSpotlightTarget.Get() == SpotActor))
 		{
+			// 딤이 걷힌 월드 대상도 구멍 렉트는 매 틱 계산된다 ― 말풍선이 딤과 함께 사라지지 않게
 			HintCenter = HoleCenterLocal;
 			HintSize = HoleSizeLocal;
 			bHintAnchorReady = true;
@@ -1564,23 +1612,60 @@ void UMissionGuideOverlayWidget::UpdateGuideState(float InDeltaTime)
 			HintSize = FVector2D(100.f, 100.f);
 			bHintAnchorReady = true;
 		}
-		if (bHintAnchorReady)
+		bool bTopNotice = false;
+		if (!bHintAnchorReady && bShortfallStep)
+		{
+			// 꺼진 버튼도 화면에 없으면(살 수 없어 대상이 비었다) 화면 위 가운데 ― 가리킬 곳이 없으니 꼬리는 접는다
+			HintCenter = FVector2D(GetTickSpaceGeometry().GetLocalSize().X * 0.5f, ShortfallTopBubbleY - SpotlightPadding - ExplainTooltipGap);
+			HintSize = FVector2D::ZeroVector;
+			bTopNotice = true;
+		}
+		if (bTopNotice)
 		{
 			FGuideExplainCopy HintCopy;
 			HintCopy.Body = GuideLine;
-			HintCopy.Dir = EGuideTooltipDir::Down;
+			HintCopy.Dir = EGuideTooltipDir::Up;
+			HintCopy.bHideTail = true;
+			LayoutExplainTooltips({HintCenter}, {HintSize}, {HintCopy});
+		}
+		else if (bHintAnchorReady)
+		{
+			FGuideExplainCopy HintCopy;
+			HintCopy.Body = GuideLine;
+			HintCopy.Dir = EGuideTooltipDir::Left;
 			const UOfficeRecruitmentModalWidget* RecruitModal = HighlightTarget
 				? HighlightTarget->GetTypedOuter<UOfficeRecruitmentModalWidget>() : nullptr;
 			const bool bRecruitPull = Mgr->GetActiveConditionType() == EMissionConditionType::RecruitEmployees
 				&& RecruitModal && HighlightTarget == RecruitModal->GetPullButtonMultiWidget();
-			LayoutExplainTooltips({HintCenter}, {HintSize}, {HintCopy}, bRecruitPull);
+			if (bRecruitPull) { HintCopy.Dir = EGuideTooltipDir::Down; }
+			// 본사 레벨업 축하의 닫기 안내는 카드 줄 아래라 그 위에 붙이면 카드를 덮는다 — 말풍선만 명판 왼쪽(카드 줄 위)으로 옮긴다
+			const UHQLevelUpCelebrationWidget* Celebration = HighlightTarget
+				? HighlightTarget->GetTypedOuter<UHQLevelUpCelebrationWidget>() : nullptr;
+			FVector2D PlaqueCenter;
+			FVector2D PlaqueSize;
+			if (Celebration && Mgr->GetActiveConditionType() == EMissionConditionType::ReachHQLevel
+				&& ComputeWidgetRectLocal(GetTickSpaceGeometry(), Celebration->GetGuideBubbleAnchorWidget(), PlaqueCenter, PlaqueSize))
+			{
+				HintCenter = PlaqueCenter;
+				HintSize = PlaqueSize;
+				HintCopy.Dir = EGuideTooltipDir::Right;
+			}
+			LayoutExplainTooltips({HintCenter}, {HintSize}, {HintCopy}, bRecruitPull, HighlightTarget);
 		}
 	}
+	ResolveWidgetChevron();
 
 	if (bHasTarget || bHasSecondaryTarget)
 	{
 		PulsePhase += InDeltaTime / PulseCycle;
 		PulsePhase = FMath::Fmod(PulsePhase, 1.f);
+	}
+
+	if (Mgr->IsGuideExplainStep())
+	{
+		const bool bExplainReady = bHasTarget && bHasSecondaryTarget && bTooltipShownThisTick;
+		ApplyBlockMode(bExplainReady ? EBlockMode::Explain : EBlockMode::Gate, FVector2D::ZeroVector, FVector2D::ZeroVector);
+		return;
 	}
 
 	// ===== 입력 게이트 — 현재 타겟(구멍)만 통과, 나머지 UI 잠금 =====
@@ -1596,7 +1681,7 @@ void UMissionGuideOverlayWidget::UpdateGuideState(float InDeltaTime)
 		}
 		else
 		{
-			// 컷아웃 없음(머티리얼 로드 실패 등) — 타겟 렉트 + 탭 여유
+			// 딤 없는 강조(또는 머티리얼 로드 실패) — 타겟 렉트 + 탭 여유
 			const FVector2D Pad(GateHolePadding, GateHolePadding);
 			HoleMin = TargetCenterLocal - TargetSizeLocal * 0.5f - Pad;
 			HoleMax = TargetCenterLocal + TargetSizeLocal * 0.5f + Pad;
@@ -1621,24 +1706,24 @@ int32 UMissionGuideOverlayWidget::NativePaint(const FPaintArgs& Args, const FGeo
 	// 딤(컷아웃 MID)은 여기서 그리지 않는다 — 루트 캔버스 최하단 자식 DimImage 가 담당.
 	// 여기서 그리면 MaxLayer 가 이미 자식 트리를 지난 값이라 툴팁 3장까지 0.55 검정 워시를 뒤집어쓴다.
 
-	// ===== 스포트라이트 juice — 바운싱 셰브론 (딤 위 레이어). 버튼 라이트 딤(bSpotlightChevron=false)은 셰브론 생략 =====
-	// 딤이 0으로 걷혀 컷아웃이 생략돼도 대상은 계속 가리켜야 한다 — bHasSpotlight 가드 밖으로 분리
-	if (bSpotlightChevron && SpotlightMID)
+	// ===== 스포트라이트 juice — 바운싱 셰브론 (딤 위 레이어) =====
+	// 딤이 0으로 걷혀 컷아웃이 생략돼도 대상은 계속 가리켜야 한다 — bHasSpotlight·머티리얼과 무관하게 그린다
+	if (bSpotlightChevron)
 	{
 		const int32 JuiceLayer = MaxLayer + 1;
 
 		const FLinearColor RingColor = FLinearColor::FromSRGBColor(FColor(0x57, 0xD9, 0xFF));
 
-		// 바운싱 셰브론 — 아래 방향 V 2겹. sin 바운스(브리딩과 다른 주기). 클레임 모드는 크게(엄청 크게크게).
+		// 바운싱 셰브론 — V 2겹. sin 바운스(브리딩과 다른 주기). 클레임 모드는 크게(엄청 크게크게).
 		const float ChevHalf  = bClaimMode ? 34.f : 24.f;
 		const float ChevDepth = bClaimMode ? 24.f : 17.f;
 		const float ChevThick = bClaimMode ? 7.f  : 6.f;
 		const float Bounce = FMath::Sin(SpotlightElapsed * (2.f * PI / ChevronBounceCycle)) * ChevronBounceAmpPx;
-		const FVector2D Tip = ChevronTipLocal + FVector2D(0.f, Bounce);
-		DrawDownChevron(OutDrawElements, JuiceLayer, AllottedGeometry, Tip, ChevHalf, ChevDepth, RingColor, ChevThick);
-		// 위쪽 잔상 V (작고 옅게) — SelectionChevron 의 echo 패턴
-		const FVector2D Tip2 = Tip + FVector2D(0.f, -ChevDepth - 9.f);
-		DrawDownChevron(OutDrawElements, JuiceLayer, AllottedGeometry, Tip2, ChevHalf * 0.8f, ChevDepth * 0.8f,
+		const FVector2D Tip = ChevronTipLocal + ChevronDir * Bounce;
+		DrawGuideChevron(OutDrawElements, JuiceLayer, AllottedGeometry, Tip, ChevronDir, ChevHalf, ChevDepth, RingColor, ChevThick);
+		// 대상 반대쪽 잔상 V (작고 옅게) — SelectionChevron 의 echo 패턴
+		const FVector2D Tip2 = Tip - ChevronDir * (ChevDepth + 9.f);
+		DrawGuideChevron(OutDrawElements, JuiceLayer, AllottedGeometry, Tip2, ChevronDir, ChevHalf * 0.8f, ChevDepth * 0.8f,
 			FLinearColor(RingColor.R, RingColor.G, RingColor.B, 0.5f), ChevThick - 1.f);
 
 		MaxLayer = JuiceLayer;
@@ -1655,39 +1740,69 @@ int32 UMissionGuideOverlayWidget::NativePaint(const FPaintArgs& Args, const FGeo
 	const FLinearColor HaloColor = FLinearColor::FromSRGBColor(FColor(0x0C, 0x6F, 0xB2));
 
 	const float Pulse = 0.8f + 0.2f * FMath::Cos(PulsePhase * 2.f * PI);
-	const auto DrawTargetOutline = [&](const FVector2D& Center, const FVector2D& Size)
+	const float WaveExpand = bEmphasizeTarget ? WaveMaxExpandStrong : WaveMaxExpand;
+	const float CoreWidth = bEmphasizeTarget ? CoreThicknessStrong : CoreThickness;
+	const float WaveHaloAlpha = bEmphasizeTarget ? 0.45f : 0.32f;
+	const float WaveCoreAlpha = bEmphasizeTarget ? 1.f : 0.9f;
+	const auto DrawRing = [&](const FVector2D& Center, const FVector2D& RingSize, float RingRadius, float Alpha)
+	{
+		DrawRoundedRectOutline(OutDrawElements, RingLayer, AllottedGeometry, Center, RingSize, RingRadius,
+			FLinearColor(0.06f, 0.08f, 0.10f, 0.65f * Alpha), 12.f);
+		DrawRoundedRectOutline(OutDrawElements, RingLayer, AllottedGeometry, Center, RingSize, RingRadius,
+			FLinearColor(HaloColor.R, HaloColor.G, HaloColor.B, 0.65f * Pulse * Alpha), 9.f);
+		DrawRoundedRectOutline(OutDrawElements, RingLayer, AllottedGeometry, Center, RingSize, RingRadius,
+			FLinearColor(RingColor.R, RingColor.G, RingColor.B, Alpha), CoreWidth);
+	};
+	const auto DrawTargetOutline = [&](const FVector2D& Center, const FVector2D& Size, float FocusEase)
 	{
 		const FVector2D OutlineSize = Size + FVector2D(2.f * BasePadding, 2.f * BasePadding);
 		const float Radius = CornerRadius + BasePadding;
+		// 포커스 링이 오므라드는 동안 파동은 숨겼다가 도착과 함께 키운다 ― 안팎으로 엇갈리는 선이 겹치지 않게
+		const float WaveAlpha = FMath::Square(FocusEase);
 		// 선의 안쪽 끝도 타겟 밖에 두어 라벨·가격·아이콘의 원래 색을 보존한다.
-		for (int32 WaveIndex = 0; WaveIndex < WaveCount; ++WaveIndex)
+		for (int32 WaveIndex = 0; WaveAlpha > 0.f && WaveIndex < WaveCount; ++WaveIndex)
 		{
 			const float Phase = FMath::Frac(PulsePhase + static_cast<float>(WaveIndex) / WaveCount);
-			const float Expand = BasePadding + Phase * WaveMaxExpand;
-			const float Fade = FMath::Square(1.f - Phase);
+			const float Expand = BasePadding + Phase * WaveExpand;
+			const float Fade = FMath::Square(1.f - Phase) * WaveAlpha;
 			const FVector2D WaveSize = Size + FVector2D(2.f * Expand, 2.f * Expand);
 			const float WaveRadius = CornerRadius + Expand;
 			DrawRoundedRectOutline(OutDrawElements, RingLayer, AllottedGeometry, Center, WaveSize, WaveRadius,
 				FLinearColor(0.06f, 0.08f, 0.10f, 0.4f * Fade), 9.f);
 			DrawRoundedRectOutline(OutDrawElements, RingLayer, AllottedGeometry, Center, WaveSize, WaveRadius,
-				FLinearColor(HaloColor.R, HaloColor.G, HaloColor.B, 0.32f * Fade), 7.f);
+				FLinearColor(HaloColor.R, HaloColor.G, HaloColor.B, WaveHaloAlpha * Fade), 7.f);
 			DrawRoundedRectOutline(OutDrawElements, RingLayer, AllottedGeometry, Center, WaveSize, WaveRadius,
-				FLinearColor(RingColor.R, RingColor.G, RingColor.B, 0.9f * Fade), 4.f);
+				FLinearColor(RingColor.R, RingColor.G, RingColor.B, WaveCoreAlpha * Fade), CoreWidth);
 		}
-		DrawRoundedRectOutline(OutDrawElements, RingLayer, AllottedGeometry, Center, OutlineSize, Radius,
-			FLinearColor(0.06f, 0.08f, 0.10f, 0.65f), 12.f);
-		DrawRoundedRectOutline(OutDrawElements, RingLayer, AllottedGeometry, Center, OutlineSize, Radius,
-			FLinearColor(HaloColor.R, HaloColor.G, HaloColor.B, 0.65f * Pulse), 9.f);
-		DrawRoundedRectOutline(OutDrawElements, RingLayer, AllottedGeometry, Center, OutlineSize, Radius,
-			FLinearColor(RingColor.R, RingColor.G, RingColor.B, 1.f), 4.f);
+		// 시작 링 = 외곽선의 약 2배(작은 버튼은 최소 +FocusRingMinExtraPx)에서 외곽선으로 오므라든다
+		const FVector2D Extra(FMath::Max(OutlineSize.X, static_cast<double>(FocusRingMinExtraPx)),
+			FMath::Max(OutlineSize.Y, static_cast<double>(FocusRingMinExtraPx)));
+		const FVector2D Grow = Extra * (1.f - FocusEase);
+		DrawRing(Center, OutlineSize + Grow, Radius + 0.5f * static_cast<float>(FMath::Min(Grow.X, Grow.Y)),
+			FMath::Lerp(0.35f, 1.f, FocusEase));
 	};
-	if (bHasTarget)
+	// 관찰 걸음의 대상은 말풍선 자리일 뿐이다 ― 버튼과 같은 링을 그리면 누를 수 있는 것처럼 보인다
+	if (bHasTarget && !bObserveTarget)
 	{
-		DrawTargetOutline(TargetCenterLocal, TargetSizeLocal);
+		const float FocusT = bEmphasizeTarget ? FMath::Clamp(FocusRingElapsed / FocusRingSeconds, 0.f, 1.f) : 1.f;
+		DrawTargetOutline(TargetCenterLocal, TargetSizeLocal, 1.f - FMath::Pow(1.f - FocusT, 3.f));
+
+		if (bEmphasizeTarget && WrongTapElapsed < WrongTapSeconds)
+		{
+			// 막힌 탭 반응 ― 굵은 파동 하나가 대상에서 크게 퍼진다
+			const float BurstT = FMath::Clamp(WrongTapElapsed / WrongTapSeconds, 0.f, 1.f);
+			const float Expand = BasePadding + (1.f - FMath::Pow(1.f - BurstT, 3.f)) * WrongTapBurstExpand;
+			const float Fade = FMath::Square(1.f - BurstT);
+			const FVector2D BurstSize = TargetSizeLocal + FVector2D(2.f * Expand, 2.f * Expand);
+			DrawRoundedRectOutline(OutDrawElements, RingLayer, AllottedGeometry, TargetCenterLocal, BurstSize, CornerRadius + Expand,
+				FLinearColor(HaloColor.R, HaloColor.G, HaloColor.B, 0.6f * Fade), 12.f);
+			DrawRoundedRectOutline(OutDrawElements, RingLayer, AllottedGeometry, TargetCenterLocal, BurstSize, CornerRadius + Expand,
+				FLinearColor(RingColor.R, RingColor.G, RingColor.B, Fade), CoreWidth + 1.f);
+		}
 	}
 	if (bHasSecondaryTarget)
 	{
-		DrawTargetOutline(SecondaryTargetCenterLocal, SecondaryTargetSizeLocal);
+		DrawTargetOutline(SecondaryTargetCenterLocal, SecondaryTargetSizeLocal, 1.f);
 	}
 
 	return RingLayer;

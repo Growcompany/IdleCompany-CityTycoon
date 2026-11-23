@@ -29,7 +29,7 @@ TSharedRef<SWidget> UTipBandWidget::RebuildWidget()
 	if (!IconTexture)
 	{
 		IconTexture = TSoftObjectPtr<UTexture2D>(FSoftObjectPath(
-			TEXT("/Game/CompanyGrowth/UI/Textures/UIIcon/TipBulb.TipBulb"))).LoadSynchronous();
+			TEXT("/Game/CompanyGrowth/UI/Textures/UIIcon/T_UIIcon_LoadingTipBulb.T_UIIcon_LoadingTipBulb"))).LoadSynchronous();
 	}
 
 	Band = SNew(SLoadingTipBand)

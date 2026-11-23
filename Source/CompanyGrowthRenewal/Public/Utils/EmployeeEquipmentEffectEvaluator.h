@@ -14,6 +14,9 @@ struct FEquipmentEffectLoadout
     bool Has(FName Id) const { return UniqueEffects.Contains(Id); }
     float Param(FName Id, FName Key) const;
     float Rule(FName Key) const { return Rules.FindRef(Key); }
+
+    /** 장비 효과가 없는 직원이 함께 쓰는 빈 묶음 — 참가자 기본값과 조회 실패 경로가 할당 없이 공유한다. */
+    static const TSharedRef<const FEquipmentEffectLoadout>& SharedEmpty();
 };
 
 struct FEquipmentDisciplineState
@@ -38,7 +41,9 @@ struct FEquipmentParticipant
     bool bTyping = false;
     bool bDown = false;
     float Fatigue = 0;
-    FEquipmentEffectLoadout Loadout;
+    // 참가자 목록은 틱·기여마다 다시 만들어지므로 효과 묶음은 복사하지 않고 소유권만 나눈다.
+    // 원본 캐시가 비워지거나 다시 채워져도 이 참가자가 살아 있는 동안 가리키는 묶음은 유지된다.
+    TSharedRef<const FEquipmentEffectLoadout> Loadout = FEquipmentEffectLoadout::SharedEmpty();
 };
 struct FEquipmentContributionContext
 {

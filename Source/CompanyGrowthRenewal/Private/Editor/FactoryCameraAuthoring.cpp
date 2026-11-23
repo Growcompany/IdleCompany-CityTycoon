@@ -154,7 +154,8 @@ namespace CGRFactoryCameraAuthoring
 				Rows[Index]->CameraFocusDistanceCm = OldDistances[Index];
 			}
 			Table->HandleDataTableChanged();
-			Table->MarkPackageDirty();
+			// 저장이 실패해 디스크는 그대로이고 메모리도 원래 값으로 돌렸다 ― 깨끗한 상태로 둬야 바로 다시 실행할 수 있다
+			Package->SetDirtyFlag(false);
 			UE_LOG(LogTemp, Error, TEXT("[FactoryFocus] DataTable package save failed: %s"), *PackagePath);
 			return;
 		}

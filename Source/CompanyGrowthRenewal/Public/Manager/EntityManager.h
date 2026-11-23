@@ -44,12 +44,6 @@ private:
 	TArray<AInteractableBaseActor*> Interactables;
 	UPROPERTY()
 	TArray<ABuildingBaseActor*> Buildings;
-	UPROPERTY()
-	TArray<ABuildingBaseActor*> BuildingsRequireBuild;
-	int LastSortedBuildingFrameCount = 0;
-	FVector LastSortedBuildingLocation;
-
-	TMap<FName, UInstancedStaticMeshComponent*> DecorationMeshComponents;
 
 	void AddInteractable(AInteractableBaseActor* Interactable);
 	void RemoveInteractable(AInteractableBaseActor* Interactable);
@@ -85,9 +79,9 @@ public:
 
 	// 건물 수가 변동되었을 때 브로드캐스트 (UI 카운터 갱신용)
 	FSimpleMulticastDelegate OnBuildingCountChanged;
+	// 등록된 건물의 배치 확정 시 알림. 재배치처럼 건물 수가 그대로인 경우에도 발생한다.
+	FSimpleMulticastDelegate OnBuildingPlacementCompleted;
 	void ChangeBuildState(ABuildingBaseActor* Building, bool bRequireBuild);
-	int GetRequireBuildBuildingCount();
-	ABuildingBaseActor* FindNearestRequireBuildBuilding(FVector Location, int selectionIndex);
 	const TArray<ABuildingBaseActor*>& GetBuildings() const { return Buildings; }
 	ABuildingBaseActor* GetBuildingByIndex(int32 InBuildingIndex);
 

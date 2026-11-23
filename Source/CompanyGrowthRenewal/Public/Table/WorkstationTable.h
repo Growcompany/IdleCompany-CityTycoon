@@ -16,56 +16,6 @@ enum class EWorkstationEffectCurve : uint8
 	Compound
 };
 
-/**
- * 업무공간 아이템 스킨 데이터 (통합)
- * 의자, 노트북, 모니터색상, 키보드마우스 등 스킨 정보
- */
-USTRUCT(BlueprintType)
-struct FWorkstationItemSkinData : public FTableRowBase
-{
-	GENERATED_BODY()
-
-	// 스킨 ID (DataTable Row Name)
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Skin")
-	FName SkinID;
-
-	// 대상 슬롯 타입
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Skin")
-	EWorkstationSlot TargetSlot = EWorkstationSlot::Chair;
-
-	// 표시 이름
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Skin")
-	FText DisplayName;
-
-	// 적용할 메시
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Skin")
-	TSoftObjectPtr<UStaticMesh> Mesh;
-
-	// 스킨 비용 (0이면 기본 제공)
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Skin")
-	int32 Cost = 0;
-
-	// 해금 레벨
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Skin")
-	int32 UnlockLevel = 1;
-
-	// 프리미엄 스킨 여부
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Skin")
-	bool bIsPremium = false;
-
-	// 모니터 전용: 모니터 타입 (Flat, Curved, Vertical)
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Skin|Monitor")
-	EMonitorType MonitorType = EMonitorType::None;
-
-	FWorkstationItemSkinData()
-		: TargetSlot(EWorkstationSlot::Chair)
-		, Cost(0)
-		, UnlockLevel(1)
-		, bIsPremium(false)
-		, MonitorType(EMonitorType::None)
-	{}
-};
-
 /** 책상 레벨의 표시, 밸런스, 활성 장비와 메시를 모두 소유하는 단일 데이터 행 */
 USTRUCT(BlueprintType)
 struct FComputerSetupLevelData : public FTableRowBase

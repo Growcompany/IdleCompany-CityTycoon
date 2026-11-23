@@ -7,7 +7,6 @@
 #include "Components/ProgressBar.h"
 #include "Manager/TableManagerSubsystem.h"
 #include "Table/ProjectDataTable.h"
-#include "Components/WidgetSwitcher.h"
 #include "Core/CGGameInstance.h"
 #include "Enum/CompanyType.h"
 #include "Enum/ProjectStepType.h"
@@ -27,11 +26,6 @@ void UOfficeProjectCardWidget::NativeConstruct()
 		StartButton->OnClicked().AddUObject(this, &UOfficeProjectCardWidget::OnStartBtnClicked);
 	}
 
-	if (StopOperationButton)
-	{
-		StopOperationButton->OnClicked().AddUObject(this, &UOfficeProjectCardWidget::OnStopOperationBtnClicked);
-	}
-
 }
 
 void UOfficeProjectCardWidget::NativeDestruct()
@@ -39,11 +33,6 @@ void UOfficeProjectCardWidget::NativeDestruct()
 	if (StartButton)
 	{
 		StartButton->OnClicked().RemoveAll(this);
-	}
-
-	if (StopOperationButton)
-	{
-		StopOperationButton->OnClicked().RemoveAll(this);
 	}
 
 	Super::NativeDestruct();
@@ -148,57 +137,11 @@ void UOfficeProjectCardWidget::OnStartBtnClicked()
 	OnStartButtonClicked.Broadcast(CurrentProjectIndex);
 }
 
-void UOfficeProjectCardWidget::OnStopOperationBtnClicked()
-{
-	UE_LOG(LogTemp, Log, TEXT("[OfficeProjectCardWidget] StopOperationButton clicked"));
-	OnStopOperationClicked.Broadcast();
-}
-
-void UOfficeProjectCardWidget::SwitchToOperationMode(float RevenuePerSec, int64 TotalRevenue, const FString& QualityGradeStr)
-{
-	if (CardSwitcher)
-	{
-		CardSwitcher->SetActiveWidgetIndex(1);
-	}
-	UpdateOperationInfo(RevenuePerSec, TotalRevenue, QualityGradeStr);
-}
-
-void UOfficeProjectCardWidget::SwitchToStageMode()
-{
-	if (CardSwitcher)
-	{
-		CardSwitcher->SetActiveWidgetIndex(0);
-	}
-}
-
 void UOfficeProjectCardWidget::SetTitle(const FText& TitleText)
 {
 	if (TitleButton)
 	{
 		TitleButton->SetButtonText(TitleText);
-	}
-}
-
-void UOfficeProjectCardWidget::UpdateOperationInfo(float RevenuePerSec, int64 TotalRevenue, const FString& QualityGradeStr)
-{
-	if (UIE_QualityGrade)
-	{
-		UIE_QualityGrade->SetStatInfo(TEXT("등급"), QualityGradeStr);
-	}
-
-	if (UIE_RevenuePerSec)
-	{
-		FNumberFormattingOptions NumberOpts;
-		NumberOpts.MinimumFractionalDigits = 1;
-		NumberOpts.MaximumFractionalDigits = 1;
-		FString ValueStr = FText::AsNumber(RevenuePerSec, &NumberOpts).ToString() + TEXT("원");
-		UIE_RevenuePerSec->SetStatInfo(TEXT("기대 수익/초"), ValueStr);
-	}
-
-	if (UIE_TotalRevenue)
-	{
-		FString ValueStr = FText::AsNumber(TotalRevenue).ToString() + TEXT("원");
-		UIE_TotalRevenue->SetStatInfo(TEXT("총수익"), ValueStr);
 	}
 }
 

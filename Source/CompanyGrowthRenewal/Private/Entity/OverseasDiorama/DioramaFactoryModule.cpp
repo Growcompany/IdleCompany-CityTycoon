@@ -522,6 +522,7 @@ void DioramaModules::BuildFactory(const FDioramaFactorySpec& Spec, bool bMiniatu
 	Out.Module = EDioramaModule::Factory;
 	Out.RectXZ = FactoryRect(Spec, bMiniature);
 	Out.Static.Reset();
+	Out.Props.Reset();
 	Out.Rigs.Reset();
 
 	const bool bAuto = Spec.Industry == ECompanyType::Automobile;

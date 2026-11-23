@@ -8,6 +8,12 @@
 
 class UGameInstance;
 
+namespace OverseasDioramaLimits
+{
+	// 광산 모형이 한 나라에 그리는 최대 라인 수(채광 최대 9라인)
+	inline constexpr int32 MineMaxUnits = 9;
+}
+
 UENUM()
 enum class EDioramaModule : uint8
 {
@@ -28,8 +34,7 @@ UENUM()
 enum class EDioramaMineKind : uint8
 {
 	Pit,
-	Pump,
-	Lumber
+	Pump
 };
 
 USTRUCT()
@@ -69,7 +74,6 @@ struct COMPANYGROWTHRENEWAL_API FDioramaMineSpec
 	UPROPERTY() int32 RateTier = 0;
 	UPROPERTY() int32 StorageTier = 0;
 	UPROPERTY() int32 OfflineTier = 0;
-	UPROPERTY() bool bAutoClaim = false;
 
 	bool IsAllOil() const;
 };
@@ -81,6 +85,7 @@ struct COMPANYGROWTHRENEWAL_API FDioramaPortSpec
 
 	UPROPERTY() bool bPresent = false;
 	UPROPERTY() int32 CraneCount = 0;
+	UPROPERTY() int64 WarehouseQuantity = 0;
 };
 
 USTRUCT()
@@ -108,6 +113,8 @@ struct COMPANYGROWTHRENEWAL_API FDioramaStillInfo
 
 	UPROPERTY() FIntPoint SizePx = FIntPoint::ZeroValue;
 	UPROPERTY() FVector2D PivotPx = FVector2D::ZeroVector;
+	// 카메라에 투영된 시설의 외곽. 투명 캡처 여백을 이름표와 상태 표시의 간격에서 제외한다.
+	UPROPERTY() FBox2D ContentBoundsPx = FBox2D(ForceInit);
 };
 
 struct COMPANYGROWTHRENEWAL_API FDioramaSpecInputs
@@ -116,6 +123,7 @@ struct COMPANYGROWTHRENEWAL_API FDioramaSpecInputs
 	bool bFactory = false;
 	bool bMine = false;
 	bool bPort = false;
+	int64 WarehouseQuantity = 0;
 	ECompanyType Industry = ECompanyType::None;
 	TArray<EResourceType> MinableResources;
 
@@ -128,13 +136,13 @@ struct COMPANYGROWTHRENEWAL_API FDioramaSpecInputs
 	TArray<FDioramaMineUnit> MineActiveLines;
 	// Rate, Storage, Offline 순서의 외형 단계(0~3)
 	int32 MineTiers[3] = { 0, 0, 0 };
-	bool bMineAutoClaim = false;
 };
 
 namespace OverseasDiorama
 {
 	COMPANYGROWTHRENEWAL_API int32 AppearanceTier(int32 Level, const TArray<int32>& AppearanceLevels);
 	COMPANYGROWTHRENEWAL_API EDioramaMineKind MineKindFor(EResourceType Resource);
+	COMPANYGROWTHRENEWAL_API int32 PortCargoCount(int64 Quantity);
 	COMPANYGROWTHRENEWAL_API FOverseasDioramaSpec AssembleSpec(const FDioramaSpecInputs& In);
 	COMPANYGROWTHRENEWAL_API bool GatherInputs(const UGameInstance* GI, ECountryType Country, FDioramaSpecInputs& Out);
 }

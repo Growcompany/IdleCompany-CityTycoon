@@ -7,7 +7,7 @@
 UCityOpeningOverlayWidget::UCityOpeningOverlayWidget(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
 	, CityCaption(NSLOCTEXT("CityOpening", "CityCaption", "이 도시에 당신의 회사를 세워나가세요."))
-	, FactoryCaption(NSLOCTEXT("CityOpening", "FactoryCaption", "첫 건물을 지을 벽돌부터 모아주세요."))
+	, FactoryCaption(NSLOCTEXT("CityOpening", "FactoryCaption", "첫 건물을 지을 벽돌부터 모아 주세요."))
 {
 }
 

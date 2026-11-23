@@ -16,7 +16,7 @@ class UTexture2D;
  * 본사 성장 탭의 레벨업 조건 카드 (WBP = UIE_CondStatRow).
  * 아이콘은 인스턴스마다 정적이라 WBP 가 소유하고, 값·진행·판정 띠만 패널이 주입한다.
  */
-UCLASS()
+UCLASS(meta = (DisableNativeTick))
 class COMPANYGROWTHRENEWAL_API UHQConditionCardWidget : public UUserWidget
 {
 	GENERATED_BODY()
@@ -64,21 +64,22 @@ protected:
 	TObjectPtr<UCommonTextBlock> TierBadgeText;
 
 	// 판정 상태 색 — 런타임 주입값이라 클래스 기본값으로 둔다(정적 면색은 WBP 소유)
+	// 미달 = 남청 진행, 달성 = 초록 의미색
 	UPROPERTY(EditDefaultsOnly, Category = "HQ|Condition")
-	FLinearColor FillPendingColor = FLinearColor(0.047f, 0.328f, 0.745f, 1.f);
+	FLinearColor FillPendingColor = FLinearColor(FColor(0x3D, 0x5F, 0x94));
 
 	UPROPERTY(EditDefaultsOnly, Category = "HQ|Condition")
 	FLinearColor FillMetColor = FLinearColor(0.263f, 0.788f, 0.369f, 1.f);
 
 	UPROPERTY(EditDefaultsOnly, Category = "HQ|Condition")
-	FLinearColor StripNeedColor = FLinearColor(FColor(0xE3, 0xEA, 0xF3));
+	FLinearColor StripNeedColor = FLinearColor(FColor(0xF1, 0xF4, 0xF8));
 
 	UPROPERTY(EditDefaultsOnly, Category = "HQ|Condition")
-	FLinearColor StripMetColor = FLinearColor(FColor(0xDD, 0xF2, 0xD2));
+	FLinearColor StripMetColor = FLinearColor(FColor(0xE2, 0xF1, 0xE6));
 
 	UPROPERTY(EditDefaultsOnly, Category = "HQ|Condition")
-	FLinearColor InkNeedColor = FLinearColor(FColor(0x2C, 0x48, 0x65));
+	FLinearColor InkNeedColor = FLinearColor(FColor(0x2B, 0x42, 0x66));
 
 	UPROPERTY(EditDefaultsOnly, Category = "HQ|Condition")
-	FLinearColor InkMetColor = FLinearColor(FColor(0x2B, 0x74, 0x19));
+	FLinearColor InkMetColor = FLinearColor(FColor(0x2D, 0x7A, 0x49));
 };

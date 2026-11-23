@@ -16,7 +16,7 @@
  *       (RecoveryPerMin은 스케일 안함 - 진행도 무관 일정 페이스)
  *
  * Why DT 분리: 디자이너가 코드 빌드 없이 CSV reimport 로 진행 곡선 튜닝.
- *              PlayFab Title Data로 라이브 밸런싱도 동일 4개 값만 내려주면 됨.
+ *              서버로 라이브 밸런싱을 붙이더라도 같은 4개 값만 내려주면 된다.
  */
 USTRUCT(BlueprintType)
 struct FMarketBalanceData : public FTableRowBase

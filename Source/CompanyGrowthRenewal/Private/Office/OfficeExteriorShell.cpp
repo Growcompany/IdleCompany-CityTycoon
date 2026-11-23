@@ -35,8 +35,6 @@ AOfficeExteriorShell::AOfficeExteriorShell()
 	FacadeFloorBandISM->SetupAttachment(RootScene);
 	FacadeCornerISM = CreateDefaultSubobject<UInstancedStaticMeshComponent>(TEXT("FacadeCornerISM"));
 	FacadeCornerISM->SetupAttachment(RootScene);
-	SkylineClimbBandISM = CreateDefaultSubobject<UInstancedStaticMeshComponent>(TEXT("SkylineClimbBandISM"));
-	SkylineClimbBandISM->SetupAttachment(RootScene);
 
 	ConfigureVisualComponent(TowerBody);
 	ConfigureVisualComponent(TowerTransferLevel);
@@ -44,7 +42,6 @@ AOfficeExteriorShell::AOfficeExteriorShell()
 	ConfigureVisualComponent(FacadeApronISM);
 	ConfigureVisualComponent(FacadeFloorBandISM);
 	ConfigureVisualComponent(FacadeCornerISM);
-	ConfigureVisualComponent(SkylineClimbBandISM);
 
 	static ConstructorHelpers::FObjectFinder<UStaticMesh> CubeMeshFinder(TEXT("/Engine/BasicShapes/Cube.Cube"));
 	if (CubeMeshFinder.Succeeded())
@@ -53,7 +50,6 @@ AOfficeExteriorShell::AOfficeExteriorShell()
 		ApronSlab->SetStaticMesh(CubeMesh);
 		FacadeFloorBandISM->SetStaticMesh(CubeMesh);
 		FacadeCornerISM->SetStaticMesh(CubeMesh);
-		SkylineClimbBandISM->SetStaticMesh(CubeMesh);
 	}
 
 	static ConstructorHelpers::FObjectFinder<UStaticMesh> TowerMeshFinder(
@@ -118,7 +114,7 @@ bool AOfficeExteriorShell::BuildLayoutFromInterior(FOfficeExteriorLayoutResult& 
 		}
 	}
 	const float PresentationScaleZ = FMath::Max(FMath::Abs(TargetInterior->GetActorScale3D().Z), UE_SMALL_NUMBER);
-	Input.OfficeHeightCm = HeightWorldCm / PresentationScaleZ + SkylineClimbLiftCm;
+	Input.OfficeHeightCm = HeightWorldCm / PresentationScaleZ;
 	if (!FOfficeExteriorLayoutBuilder::Build(Input, OutLayout))
 	{
 		UE_LOG(LogOfficeExteriorShell, Warning, TEXT("Office exterior rejected inconsistent footprint or height."));
@@ -135,18 +131,8 @@ bool AOfficeExteriorShell::SynchronizeToInterior()
 	if (!BuildLayoutFromInterior(Layout)) { return false; }
 	AlignToInterior();
 	ApplyLayout(Layout);
-	LastClimbLayout = Layout;
-	RefreshSkylineClimbBands();
 	bHasBuiltLayout = true;
 	return true;
-}
-
-void AOfficeExteriorShell::SetSkylineClimbLift(float LiftCm)
-{
-	const float ClampedLift = FMath::Max(0.f, LiftCm);
-	if (!FMath::IsFinite(ClampedLift) || FMath::IsNearlyEqual(ClampedLift, SkylineClimbLiftCm)) { return; }
-	SkylineClimbLiftCm = ClampedLift;
-	SynchronizeToInterior();
 }
 
 int32 AOfficeExteriorShell::GetDynamicInstanceCount() const
@@ -197,14 +183,12 @@ bool AOfficeExteriorShell::BuildPreviewLayout()
 	Input.StructuralFloorZ = TargetInterior ? TargetInterior->GetStructuralFloorZLocal()
 		: FOfficeFootprintGeometry::StructuralFloorZ;
 	Input.TowerHeightCm = TowerHeightCm;
-	Input.OfficeHeightCm = PreviewOfficeHeightCm + SkylineClimbLiftCm;
+	Input.OfficeHeightCm = PreviewOfficeHeightCm;
 	FOfficeExteriorLayoutResult Layout;
 	if (!FOfficeExteriorLayoutBuilder::Build(Input, Layout)) { return false; }
 	if (TargetInterior) { AlignToInterior(); }
 	ApplyLayout(Layout);
-	LastClimbLayout = Layout;
 	LastBuiltTileCount = TileCount;
-	RefreshSkylineClimbBands();
 	bHasBuiltLayout = true;
 	return true;
 }
@@ -219,7 +203,7 @@ void AOfficeExteriorShell::ApplyLayout(const FOfficeExteriorLayoutResult& Layout
 	// 모든 층과 마감이 같은 바닥 기준을 공유하여 높이 페이드가 이어진다.
 	UPrimitiveComponent* const VisualComponents[] = {
 		TowerBody.Get(), TowerTransferLevel.Get(), ApronSlab.Get(), FacadeApronISM.Get(),
-		FacadeFloorBandISM.Get(), FacadeCornerISM.Get(), SkylineClimbBandISM.Get()
+		FacadeFloorBandISM.Get(), FacadeCornerISM.Get()
 	};
 	for (UPrimitiveComponent* VisualComponent : VisualComponents)
 	{
@@ -274,16 +258,6 @@ void AOfficeExteriorShell::ApplyLayout(const FOfficeExteriorLayoutResult& Layout
 	}
 }
 
-void AOfficeExteriorShell::RefreshSkylineClimbBands()
-{
-	TArray<FTransform> Bands;
-	FSkylineClimbBandLayout::Build(LastClimbLayout.ExteriorFootprintBounds,
-		LastClimbLayout.TransferBottomZ, LastClimbLayout.GroundZ,
-		FMath::RoundToInt(SkylineClimbLiftCm / 400.f), Bands);
-	SkylineClimbBandISM->ClearInstances();
-	for (const FTransform& Band : Bands) { SkylineClimbBandISM->AddInstance(Band); }
-}
-
 void AOfficeExteriorShell::ApplyConfiguredMaterials()
 {
 	UMaterialInterface* EffectiveStructure = StructureMaterial.Get();
@@ -293,7 +267,6 @@ void AOfficeExteriorShell::ApplyConfiguredMaterials()
 		: (RecessMaterial ? RecessMaterial.Get() : EffectiveStructure));
 	FacadeFloorBandISM->SetMaterial(0, EffectiveStructure);
 	FacadeCornerISM->SetMaterial(0, EffectiveStructure);
-	SkylineClimbBandISM->SetMaterial(0, EffectiveStructure);
 	FacadeApronISM->EmptyOverrideMaterials();
 	if (!FacadeBayMesh) { return; }
 	const TArray<FStaticMaterial>& Slots = FacadeBayMesh->GetStaticMaterials();

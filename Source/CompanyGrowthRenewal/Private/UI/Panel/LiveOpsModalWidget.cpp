@@ -16,10 +16,7 @@ ULiveOpsModalWidget::ULiveOpsModalWidget()
 
 bool ULiveOpsModalWidget::NativeOnHandleBackAction()
 {
-	if (!CGBackNav::IsTopWindow(*this))
-	{
-		return false;
-	}
+	if (!CGBackNav::IsTopWindow(*this)) return CGBackNav::ForwardToTopWindow(*this);
 	// 튜토리얼이 화면 입력을 막는 동안은 X 를 못 누르는 것처럼 삼킨다
 	if (!CGBackNav::IsBlockedByGuide(*this, GetPanelCloseButton()))
 	{

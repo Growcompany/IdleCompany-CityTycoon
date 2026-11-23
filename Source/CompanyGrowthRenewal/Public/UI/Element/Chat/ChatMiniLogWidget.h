@@ -49,14 +49,15 @@ private:
 
 	FDelegateHandle MessagesReceivedHandle;
 	FDelegateHandle ConnectionChangedHandle;
+	FDelegateHandle LocalEchoRemovedHandle;
+
+	// 보내지 못한 내 메시지가 거둬지면 마지막 줄(또는 상태 안내)을 캐시 기준으로 다시 쓴다
+	void HandleLocalEchoRemoved(const FString& LocalEchoId);
 	FDelegateHandle PromptCountHandle;
 	TWeakObjectPtr<class UUIBase> PromptSource;
 
 	// 가운데 창이 떠 있는 동안은 숨는다 ― 창 테두리에 잘려 두 창이 겹친 것처럼 보이지 않게
 	void HandlePromptCountChanged(int32 PromptCount);
-
-	// 메시지 표시 후 페이드아웃 타이머
-	FTimerHandle FadeOutTimerHandle;
 
 	// 채팅 아이콘 클릭 → ChatPanel 열기
 	UFUNCTION()
@@ -65,13 +66,9 @@ private:
 	// 새 메시지 수신 콜백
 	void HandleMessagesReceived(const TArray<FChatMessage>& Messages);
 
-	// 연결 끊김/복구 — 상시 HUD라 여기 띄워야 사용자가 알아챈다
+	// 연결 전·끊김엔 메시지 자리에 흐린 상태 안내를 띄운다 (오프라인 모드는 꺼짐 안내)
 	void HandleConnectionChanged(bool bConnected);
 
 	// 최근 메시지 1줄 갱신
 	void UpdateLastMessage(const FChatMessage& Message);
-
-	// 일정 시간 후 메시지 텍스트 페이드아웃
-	void StartFadeOutTimer();
-	void FadeOutMessage();
 };

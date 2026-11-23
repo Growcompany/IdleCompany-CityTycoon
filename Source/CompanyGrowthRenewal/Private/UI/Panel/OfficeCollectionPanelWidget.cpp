@@ -53,6 +53,8 @@ void UOfficeCollectionPanelWidget::NativeOnActivated()
 	{
 		StageFilterButtonGroup->SelectButtonAtIndex(0);
 	}
+	// AddWidget 이 첫 버튼을 조용히 선택해 두면 위 SelectButtonAtIndex 는 델리게이트를 쏘지 않는다 — 필터를 직접 맞춘다
+	CurrentStageFilter = 0;
 
 	if (BackgroundBtn)
 	{
@@ -86,6 +88,10 @@ void UOfficeCollectionPanelWidget::NativeOnDeactivated()
 	if (StageFilterButtonGroup)
 	{
 		StageFilterButtonGroup->OnSelectedButtonBaseChanged.RemoveAll(this);
+		// 다음 활성화가 같은 버튼으로 새 그룹을 만든다 — 옛 그룹이 버튼 선택 이벤트를 계속 받지 않게 끊는다
+		StageFilterButtonGroup->SetSelectionRequired(false);
+		StageFilterButtonGroup->RemoveAll();
+		StageFilterButtonGroup = nullptr;
 	}
 
 	if (ProjectItemBox)

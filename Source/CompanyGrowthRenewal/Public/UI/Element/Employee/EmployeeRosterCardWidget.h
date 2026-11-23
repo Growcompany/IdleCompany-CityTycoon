@@ -54,9 +54,11 @@ public:
 	UPROPERTY(BlueprintAssignable, Category = "Employee|Event")
 	FOnRosterHireSlotClicked OnRosterHireSlotClicked;
 
-	// Saved/Portraits/{ID}.png 로드 + 원본 비율을 유지하는 RGB/알파 분리 다운스케일 (실패 시 nullptr).
-	// 기존 카드 5곳의 중복 루틴과 동일 — 신규 위젯은 이 static 공유, 구 카드 통합은 P4 레거시 정리에서.
-	static UTexture2D* LoadPortraitTexture(int32 EmployeeID, const FVector2D& TargetSize);
+	// 초상 표시의 공용 진입점 — Saved/Portraits/{ID}.png 를 원본 비율 유지·RGB/알파 분리 다운스케일한 텍스처 (없거나 실패 시 nullptr).
+	// 초상 PNG 디코드는 동기라 목록을 다시 채울 때마다 하면 무겁다 — 파일(수정 시각·크기)이 그대로면 앞서 만든 텍스처를 다시 쓴다.
+	// 재촬영은 파일을 새로 쓰므로 다음 조회에서 자동으로 다시 읽는다. 캐시는 약참조라 텍스처 수명은 그것을 그리는 브러시/MID 가 쥔다.
+	// 같은 (직원, 크기) 텍스처를 여러 화면이 함께 쓰므로 받은 쪽에서 텍스처 자체를 고치지 않는다.
+	static UTexture2D* GetCachedPortrait(int32 EmployeeID, const FVector2D& TargetSize);
 
 protected:
 	virtual void NativeConstruct() override;
@@ -112,6 +114,9 @@ protected:
 	FVector2D PortraitDisplaySize = FVector2D(88.f, 110.f);
 
 private:
+	// 캐시를 거치지 않는 디스크 읽기·디코드 — 화면마다 이걸 직접 부르면 같은 사진을 반복 디코드하므로 GetCachedPortrait 만 부른다
+	static UTexture2D* LoadPortraitTexture(int32 EmployeeID, const FVector2D& TargetSize);
+
 	UPROPERTY()
 	FEmployeeInstance EmployeeData;
 

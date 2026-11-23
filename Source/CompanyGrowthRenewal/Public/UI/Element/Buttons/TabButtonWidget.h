@@ -67,6 +67,16 @@ protected:
 	UPROPERTY(EditAnywhere, Category = "Tab|Size", meta = (ClampMin = "0"))
 	int32 MinHeight = 150;
 
+	// 보이는 탭은 그대로 두고 누르는 범위만 넓힌다(가상 단위, 0 인 축은 끔) ― UButtonWidget 의 같은 이름 노브와 같은 문법.
+	// 내부 버튼은 마스킹 Overlay 클립 안이라 거기서 넓히면 잘린다 → 클립 바깥인 이 위젯 루트에서 넓힌다
+	UPROPERTY(EditAnywhere, Category = "Tab|Touch", meta = (ClampMin = "0.0"))
+	FVector2D TouchMinSize = FVector2D::ZeroVector;
+
+	// 넓힌 만큼을 보낼 방향. 폴더 탭은 아래가 내용판에 붙어 있으므로 보통 -1(전부 위)
+	UPROPERTY(EditAnywhere, Category = "Tab|Touch", meta = (ClampMin = "-1.0", ClampMax = "1.0"))
+	FVector2D TouchBias = FVector2D::ZeroVector;
+
+	virtual TSharedRef<SWidget> RebuildWidget() override;
 	virtual void NativePreConstruct() override;
 	virtual void NativeConstruct() override;
 	virtual void NativeDestruct() override;
@@ -75,6 +85,7 @@ protected:
 	void HandleSelectedChanged(bool bIsSelected);
 
 private:
+	void HandleTouchExtentClicked();
 	void ApplySelectedColor(bool bIsSelected);
 	void ApplyIcon();
 };

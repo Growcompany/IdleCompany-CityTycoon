@@ -313,20 +313,20 @@ void TraitBandRender::RunBandRender(FAutomationTestBase& T, UGameInstance* GameI
 		return;
 	}
 
-	// 실데이터에서 고른다 ― 이름이 가장 긴 효과 대상(위험·마인드셋)을 한 화면에 몰아 캡션 넘침을 본다
-	FBuildingTraitTableRow RevenueTop, RevenueLow, RiskTop, MindsetTop;
+	// 실데이터에서 고른다 ― 이름이 가장 긴 효과 대상(데이터·마인드셋)을 한 화면에 몰아 캡션 넘침을 본다
+	FBuildingTraitTableRow RevenueTop, RevenueLow, AnalyticsTop, MindsetTop;
 	if (!PickTrait(*Tables, EBuildingTraitCategory::Revenue, true, RevenueTop)
 		|| !PickTrait(*Tables, EBuildingTraitCategory::Revenue, false, RevenueLow)
-		|| !PickTrait(*Tables, EBuildingTraitCategory::Risk, true, RiskTop)
+		|| !PickTrait(*Tables, EBuildingTraitCategory::Analytics, true, AnalyticsTop)
 		|| !PickTrait(*Tables, EBuildingTraitCategory::Mindset, true, MindsetTop))
 	{
-		T.AddError(TEXT("DT_BuildingTrait 에 수익·위험·마인드셋 행이 없습니다 ― 픽스처를 못 만듭니다"));
+		T.AddError(TEXT("DT_BuildingTrait 에 수익·데이터·마인드셋 행이 없습니다 ― 픽스처를 못 만듭니다"));
 		return;
 	}
 
 	const TArray<FScenario> Scenarios = {
 		{ TEXT("mid"),    { { ESlotFixture::Equipped, RevenueTop.TraitID }, { ESlotFixture::EmptyTarget }, { ESlotFixture::Locked, NAME_None, 450 } } },
-		{ TEXT("stress"), { { ESlotFixture::Equipped, RevenueTop.TraitID }, { ESlotFixture::Equipped, RiskTop.TraitID }, { ESlotFixture::Equipped, MindsetTop.TraitID } } },
+		{ TEXT("stress"), { { ESlotFixture::Equipped, RevenueTop.TraitID }, { ESlotFixture::Equipped, AnalyticsTop.TraitID }, { ESlotFixture::Equipped, MindsetTop.TraitID } } },
 		{ TEXT("small"),  { { ESlotFixture::Equipped, RevenueLow.TraitID }, { ESlotFixture::Locked, NAME_None, 150 }, { ESlotFixture::Locked, NAME_None, 450 } } },
 	};
 

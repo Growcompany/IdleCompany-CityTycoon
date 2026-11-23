@@ -18,6 +18,7 @@ class UModalFrameWidget;
 class UCommonTextBlock;
 class UTextBlock;
 class UCommonButtonBase;
+class UCommonButtonStyle;
 class UCommonButtonGroupBase;
 class UImage;
 class UOverlay;
@@ -31,7 +32,7 @@ class UUniformGridPanel;
 class UOfficeStageProgressManager;
 class UTableManagerSubsystem;
 class UHorizontalBox;
-class ULaunchLootOddsWidget;
+class UProbabilityInfoPanelWidget;
 class UButtonWidget;
 class UWidget;
 class UManufacturingDevelopmentManager;
@@ -54,10 +55,18 @@ class COMPANYGROWTHRENEWAL_API UPitchBoardWidget : public UCommonActivatableWidg
 public:
 	// 튜토리얼 M6 앵커 — 지금 카드가 실제로 보이는 CTA
 	UWidget* GetRecommendCardCtaWidget() const;
+	UWidget* GetExpectationWidget() const;
+	UWidget* GetOperationEstimateWidget() const;
 	UWidget* GetProjectTileWidget(int32 ProjectIndex) const;
 	UWidget* GetProjectCardCtaWidget(int32 ProjectIndex) const;
 	bool IsProjectCardGateRisk(int32 ProjectIndex) const;
 	UWidget* GetCloseButtonWidget() const;
+
+	// 제조 보드 앵커 — 카드 대신 제품 목록 + 상세 버튼을 쓴다
+	bool IsManufacturingBoard() const { return IsManufacturingType(Industry); }
+	UWidget* GetManufacturingRowWidget(int32 ProjectIndex) const;
+	UWidget* GetManufacturingCtaWidget(int32 ProjectIndex) const;
+	int32 GetManufacturingSelectedQuantity() const { return ManufacturingQuantity; }
 
 	// 보드를 특정 티어로 연다 (범위 밖은 현재 티어로 클램프)
 	void OpenTier(int32 Tier);
@@ -117,124 +126,55 @@ protected:
 	UPROPERTY(meta = (BindWidget))
 	UOfficeRequestCardWidget* Card;
 
-	// ── 제조업 제품 상세 ── 프로젝트 모드와 같은 WBP 라 전부 Optional. 제조 모드에서 빠진 것은 경고 로그로 드러낸다.
-	// 순서: 그림 무대 → 상태 띠 → 수량 구역 | 부족 안내판 → 포인트(팀 능력) 행 → 개발 시간 → 행동 줄.
+	// 제조 전용 상세. 시각 구성은 WBP에 저장하고 값과 상태만 주입한다.
 	UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UWidget> ManufacturingDetailRoot;
 	UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UCommonTextBlock> ManufacturingProductName;
 	UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UImage> ManufacturingCoverImage;
-	UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UCommonTextBlock> MfgStepText;
 	UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UCommonTextBlock> MfgSubName;
 
-	// 상태 띠 ― 0 미개발 / 1 개발 중 / 2 개발 완료 / 3 개발 완료·포인트 부족 / 4 수량 확보 완료.
+	// 그림 위 상태: 미개발 / 개발 중 / 개발 완료 / 포인트 부족 / 확보 완료.
 	UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UWidgetSwitcher> MfgStatusSwitcher;
-	UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UCommonTextBlock> MfgStatusNoneRight;
+	UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UWidget> MfgStageProgress;
 	UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UProgressBar> MfgStatusProgressBar;
 	UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UCommonTextBlock> MfgStatusProgressText;
 	UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UCommonTextBlock> MfgStatusSecuredText;
-
 	UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UWidget> MfgQuantitySection;
-	UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UCommonTextBlock> MfgQuantityHeading;
-	UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UCommonTextBlock> MfgQuantityHint;
 	UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UCommonTextBlock> ManufacturingQuantityText;
+	UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UButtonWidget> ManufacturingMinButton;
 	UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UButtonWidget> ManufacturingMinusButton;
 	UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UButtonWidget> ManufacturingPlusButton;
-	// 묶음 버튼 25% · 50% · 최대 ― 버튼 아래 실제 개수, 지금 값과 같은 버튼만 선택 링.
-	UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UButtonWidget> MfgPresetQuarterButton;
-	UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UButtonWidget> MfgPresetHalfButton;
 	UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UButtonWidget> ManufacturingMaxButton;
-	UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UCommonTextBlock> MfgPresetQuarterCount;
-	UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UCommonTextBlock> MfgPresetHalfCount;
-	UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UCommonTextBlock> MfgPresetMaxCount;
-	UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UWidget> MfgPresetQuarterRing;
-	UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UWidget> MfgPresetHalfRing;
-	UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UWidget> MfgPresetMaxRing;
-
-	// 1개분도 확보할 수 없을 때 수량 구역 대신 보이는 빨간 안내판.
 	UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UWidget> MfgShortageNotice;
 	UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UCommonTextBlock> MfgShortageTitle;
-
-	// 분야 3행은 이름 규칙(MfgField{Row,Alert,Icon,Name,Bar,Value,ValueSmall,Sub,Check}{0..2})으로 찾는다.
 	UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UWidget> MfgPointsSection;
 	UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UCommonTextBlock> MfgPointsHeading;
-	UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UCommonTextBlock> MfgPointsHint;
-
-	// 개발 시간 칸 ― 0 = 예상 근무 시간, 1 = 진행 막대.
 	UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UWidget> MfgTimeSection;
 	UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UCommonTextBlock> MfgTimeHeading;
-	UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UCommonTextBlock> MfgTimeHint;
-	UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UWidgetSwitcher> MfgTimeSwitcher;
 	UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UCommonTextBlock> MfgTimeValue;
-	UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UProgressBar> MfgTimeProgressBar;
-	UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UCommonTextBlock> MfgTimePercent;
-
-	// 행동 줄 ― 주 버튼의 두 줄 라벨은 버튼 위에 얹은 글자(히트 통과). 확보 완료 상태만 공장 이동 버튼이 나란히 선다.
 	UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UButtonWidget> ManufacturingReserveButton;
 	UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UCommonTextBlock> MfgReserveLabel;
-	UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UCommonTextBlock> MfgReserveSub;
+	UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UCommonTextBlock> MfgReserveMoreLabel;
 	UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UWidget> MfgFactoryRoot;
 	UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UButtonWidget> MfgFactoryButton;
-
-	// 목록 머리 ― 제조 모드는 「N단계 제품 · 다음 단계 눈금 · n / m」로 바꾸고 프로젝트 머리를 접는다.
-	// 눈금 칸은 MfgUnlockSeg{0..9}(바탕) / MfgUnlockSegOn{0..9}(채움) 이름 규칙.
 	UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UWidget> MfgListHeader;
 	UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UCommonTextBlock> MfgListTitle;
-	UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UCommonTextBlock> MfgUnlockCaption;
-	UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UCommonTextBlock> MfgUnlockCount;
+	UPROPERTY(EditAnywhere, Category = "PitchBoard|Manufacturing") TSubclassOf<UCommonButtonStyle> ManufacturingPrimaryButtonStyle;
+	UPROPERTY(EditAnywhere, Category = "PitchBoard|Manufacturing") TSubclassOf<UCommonButtonStyle> ManufacturingSecondaryButtonStyle;
 
-	// 제조 모드 열 폭(WBP 단위) ― 값은 WBP 기본값이 소유한다. 둘 중 하나라도 0 이면 손대지 않는다.
-	// 대상 = RailSizer / ProjectColumnWidth (SizeBox). 줄인 만큼 DetailColumnWidth 가 받고, 프로젝트 모드면 원래 폭으로 되돌린다.
-	UPROPERTY(EditAnywhere, Category = "PitchBoard|Manufacturing")
-	float ManufacturingRailWidth = 0.f;
-
-	UPROPERTY(EditAnywhere, Category = "PitchBoard|Manufacturing")
-	float ManufacturingListWidth = 0.f;
-
-	// 제조 모드 목록 머리 높이(ProjectProgressHeight). 0 이면 손대지 않는다.
-	UPROPERTY(EditAnywhere, Category = "PitchBoard|Manufacturing")
-	float ManufacturingListHeaderHeight = 0.f;
-
-	// 제조 모드 안쪽 여백 ― 레일 테두리(RailBorder)·목록 트레이(ProjectSectionTray). bOverride 가 꺼져 있으면 손대지 않는다.
-	UPROPERTY(EditAnywhere, Category = "PitchBoard|Manufacturing")
-	bool bOverrideManufacturingInsets = false;
-
-	UPROPERTY(EditAnywhere, Category = "PitchBoard|Manufacturing", meta = (EditCondition = "bOverrideManufacturingInsets"))
-	FMargin ManufacturingRailPadding;
-
-	UPROPERTY(EditAnywhere, Category = "PitchBoard|Manufacturing", meta = (EditCondition = "bOverrideManufacturingInsets"))
-	FMargin ManufacturingTrayPadding;
-
-	// 수량 확보 뒤 상세판 ― 상태 띠가 두 줄로 커지는 만큼 그림 무대와 분야 줄을 줄인다. 0 이면 손대지 않는다.
-	UPROPERTY(EditAnywhere, Category = "PitchBoard|Manufacturing")
-	float ManufacturingSecuredHeroHeight = 0.f;
-
-	UPROPERTY(EditAnywhere, Category = "PitchBoard|Manufacturing")
-	float ManufacturingSecuredCoverHeight = 0.f;
-
-	UPROPERTY(EditAnywhere, Category = "PitchBoard|Manufacturing")
-	float ManufacturingSecuredFieldRowHeight = 0.f;
-
-	UPROPERTY(EditAnywhere, Category = "PitchBoard|Manufacturing")
-	float ManufacturingSecuredFieldRowGap = 0.f;
-
-	// 분야 막대 채움 틴트 ― 보통 / 이 확보로 바닥나는 분야(최대를 정하는 분야) / 모자람.
-	UPROPERTY(EditAnywhere, Category = "PitchBoard|Manufacturing")
-	FLinearColor ManufacturingBarNormal = FLinearColor::FromSRGBColor(FColor(0x4C, 0xBC, 0x5C));
-
-	UPROPERTY(EditAnywhere, Category = "PitchBoard|Manufacturing")
-	FLinearColor ManufacturingBarWarn = FLinearColor::FromSRGBColor(FColor(0xF4, 0xA4, 0x45));
-
-	UPROPERTY(EditAnywhere, Category = "PitchBoard|Manufacturing")
-	FLinearColor ManufacturingBarShort = FLinearColor::FromSRGBColor(FColor(0xDD, 0x55, 0x48));
-
-	// 분야 행 아래 줄 잉크 ― 보통(캡션 하한) / 바닥 / 부족.
-	UPROPERTY(EditAnywhere, Category = "PitchBoard|Manufacturing")
-	FLinearColor ManufacturingSubInk = FLinearColor::FromSRGBColor(FColor(0x5A, 0x6B, 0x7D));
-
-	UPROPERTY(EditAnywhere, Category = "PitchBoard|Manufacturing")
-	FLinearColor ManufacturingSubWarnInk = FLinearColor::FromSRGBColor(FColor(0xA4, 0x52, 0x0B));
-
-	UPROPERTY(EditAnywhere, Category = "PitchBoard|Manufacturing")
-	FLinearColor ManufacturingSubShortInk = FLinearColor::FromSRGBColor(FColor(0xB3, 0x26, 0x1E));
+	UPROPERTY(EditAnywhere, Category = "PitchBoard|Manufacturing") float ManufacturingRailWidth = 0.f;
+	UPROPERTY(EditAnywhere, Category = "PitchBoard|Manufacturing") float ManufacturingListWidth = 0.f;
+	UPROPERTY(EditAnywhere, Category = "PitchBoard|Manufacturing") float ManufacturingDetailWidth = 0.f;
+	UPROPERTY(EditAnywhere, Category = "PitchBoard|Manufacturing") float ManufacturingTierGap = 0.f;
+	UPROPERTY(EditAnywhere, Category = "PitchBoard|Manufacturing") float ManufacturingListHeaderHeight = 0.f;
+	UPROPERTY(EditAnywhere, Category = "PitchBoard|Manufacturing") bool bOverrideManufacturingInsets = false;
+	UPROPERTY(EditAnywhere, Category = "PitchBoard|Manufacturing") FMargin ManufacturingRailPadding;
+	UPROPERTY(EditAnywhere, Category = "PitchBoard|Manufacturing") FMargin ManufacturingTrayPadding;
+	UPROPERTY(EditAnywhere, Category = "PitchBoard|Manufacturing") FMargin ManufacturingGridPadding;
+	UPROPERTY(EditAnywhere, Category = "PitchBoard|Manufacturing") FMargin ManufacturingScrollPadding;
+	UPROPERTY(EditAnywhere, Category = "PitchBoard|Manufacturing") FLinearColor ManufacturingValueInk = FLinearColor::White;
+	UPROPERTY(EditAnywhere, Category = "PitchBoard|Manufacturing") FLinearColor ManufacturingDisabledInk = FLinearColor::FromSRGBColor(FColor(0xC9, 0xD1, 0xDC));
+	UPROPERTY(EditAnywhere, Category = "PitchBoard|Manufacturing") FLinearColor ManufacturingSubInk = FLinearColor::FromSRGBColor(FColor(0x9A, 0xA7, 0xB8));
+	UPROPERTY(EditAnywhere, Category = "PitchBoard|Manufacturing") FLinearColor ManufacturingSubShortInk = FLinearColor::FromSRGBColor(FColor(0xFF, 0x85, 0x89));
 
 	// 현재 티어 프로젝트의 스크롤 그리드 — 타일은 런타임 생성
 	UPROPERTY(meta = (BindWidget))
@@ -271,9 +211,8 @@ private:
 		bool bQuantitySecured = false;
 		bool bHasShipped = false;
 		EQualityGrade ReleaseGrade = EQualityGrade::Max;
-		// 제조 전용 ― 이 건물의 확보 잔량 합 / 지금 확보 가능한 최대 / 최초 개발 진행률(0~1)
+		// 제조 전용 ― 이 건물의 확보 잔량 합 / 최초 개발 진행률(0~1)
 		int32 SecuredQuantity = 0;
-		int32 MaxReservable = 0;
 		float ResearchFraction = 0.f;
 	};
 
@@ -282,14 +221,13 @@ private:
 	void RenderTiles();
 	void RenderCard();
 	FPitchTileData BuildTileData(const FBoardRow& BoardRow) const;
-	// 포인트 적립(1초) 때 타일의 「확보 가능 N개」만 다시 칠한다 ― 타일을 새로 만들지 않는다.
+	// 상태가 바뀌면 기존 타일의 상태 표시를 갱신한다.
 	void RefreshManufacturingTiles();
 	void RenderManufacturingDetail();
 	void RenderManufacturingResearch(const FManufacturingResearchStatus& Research, bool bLocked, bool bLabelsValid);
 	void RenderManufacturingQuantity(const FBoardRow& BoardRow, bool bLocked, bool bLabelsValid);
-	void SetManufacturingFieldRow(int32 FieldIndex, bool bVisible, const FText& Value, const FText& ValueSmall,
-		const FText& Sub, float BarFraction, int32 Severity, bool bShowCheck);
-	void SetManufacturingCta(const FText& Label, const FText& Sub, bool bEnabled);
+	void SetManufacturingFieldRow(int32 FieldIndex, bool bVisible, const FText& Value, const FText& Sub, bool bShort);
+	void SetManufacturingCta(const FText& Label, bool bEnabled, bool bMore = false);
 	void CacheManufacturingFieldWidgets();
 	void ApplyManufacturingLayout();
 	void SetManufacturingQuantity(int32 NewQuantity);
@@ -297,13 +235,11 @@ private:
 	void HandleManufacturingReserve();
 	void HandleManufacturingMinus();
 	void HandleManufacturingPlus();
-	void HandleManufacturingQuarter();
-	void HandleManufacturingHalf();
+	void HandleManufacturingMin();
 	void HandleManufacturingMax();
 	void HandleManufacturingFactoryMove();
 	ECountryType FindManufacturingFactoryCountry(int32 ProjectIndex) const;
 	void HandleManufacturingPointsChanged(int32 BuildingID);
-	bool IsManufacturingBoard() const { return IsManufacturingType(Industry); }
 	int32 ManufacturingQuantity = 1;
 	// 최대를 따라가는 중 ― 포인트가 늘면 수량도 늘어난다. 사용자가 다른 값을 고르면 끈다.
 	bool bManufacturingQuantityAtMax = true;
@@ -321,18 +257,14 @@ private:
 	// 길게 누르기로 이미 움직였으면 손을 뗄 때 오는 클릭 1회를 무시한다.
 	bool bManufacturingRepeatFired = false;
 
-	// 분야 행 위젯 캐시(이름 규칙 조회). 3행 × 9종.
+	// 분야 행 위젯 캐시(이름 규칙 조회).
 	struct FManufacturingFieldWidgets
 	{
 		TWeakObjectPtr<UWidget> Row;
 		TWeakObjectPtr<UWidget> Alert;
-		TWeakObjectPtr<UImage> Icon;
 		TWeakObjectPtr<UCommonTextBlock> Name;
-		TWeakObjectPtr<UProgressBar> Bar;
 		TWeakObjectPtr<UCommonTextBlock> Value;
-		TWeakObjectPtr<UCommonTextBlock> ValueSmall;
 		TWeakObjectPtr<UCommonTextBlock> Sub;
-		TWeakObjectPtr<UWidget> Check;
 	};
 	FManufacturingFieldWidgets ManufacturingFieldWidgets[3];
 	bool bManufacturingFieldWidgetsCached = false;
@@ -344,9 +276,12 @@ private:
 	TOptional<float> OriginalListHeaderHeight;
 	TOptional<FMargin> OriginalRailPadding;
 	TOptional<FMargin> OriginalTrayPadding;
-	// 확보 뒤 촘촘 배치에서 되돌릴 원래 치수 ― [0]=그림 무대 높이, [1]=그림 높이, [2]=분야 줄 높이, [3]=분야 줄 간격.
-	TOptional<FVector4f> OriginalDetailMetrics;
-	void ApplyManufacturingDetailDensity(bool bCompact);
+	TOptional<FLinearColor> OriginalRailTint;
+	TOptional<FLinearColor> OriginalTrayTint;
+	TOptional<ESlateVisibility> OriginalRailHairlineVisibility;
+	TOptional<FMargin> OriginalGridPadding;
+	TOptional<FMargin> OriginalScrollPadding;
+	TOptional<ESlateVisibility> OriginalScrollBarVisibility;
 
 	// 상세 그림 무대의 제품 키 재질 MID(흰 배경을 무대에 녹인다).
 	UPROPERTY(Transient)
@@ -363,7 +298,7 @@ private:
 	TArray<FLaunchLootPreviewEntry> RewardPreviewEntries;
 
 	UPROPERTY(Transient)
-	TObjectPtr<ULaunchLootOddsWidget> RewardOddsPopup;
+	TObjectPtr<UProbabilityInfoPanelWidget> RewardOddsPopup;
 
 	// 선택 링만 다시 칠한다 — 타일 재생성 없이 선택을 옮기는 경로
 	void UpdateTileSelection();

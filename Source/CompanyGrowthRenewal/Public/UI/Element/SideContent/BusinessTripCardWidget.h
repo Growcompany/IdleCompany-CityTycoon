@@ -26,7 +26,7 @@ enum class EBusinessTripCardState : uint8
  * 출장 카드 1장 (목적지 · 기간 · 조건 · 확정 경험치 · 드랍).
  * 선택 표시는 패널이 SetSelected 로 준다 — 카드가 스스로 선택 상태를 기억하지 않는다.
  */
-UCLASS()
+UCLASS(meta=(DisableNativeTick))
 class COMPANYGROWTHRENEWAL_API UBusinessTripCardWidget : public UCommonButtonBase
 {
 	GENERATED_BODY()

@@ -15,9 +15,9 @@
 class ADecorationActor;
 class UCloudEconomySubsystem;
 class AWorkstationActorBase;
-class UWallSelectionWidget;
 class AOfficeCameraPawn;
 class AOfficeInterior;
+class UGameInstance;
 
 /**
  * 오피스 시스템의 중앙 관리자 (WorldSubsystem)
@@ -62,14 +62,6 @@ public:
 
 	UFUNCTION(BlueprintCallable, Category = "Office|Decoration")
 	void OnFloorTileSelected(FName TileRowName);
-
-	// ========== 벽 선택 콜백 ==========
-
-	UFUNCTION()
-	void OnWallSelected(EWallSide WallSide);
-
-	UFUNCTION()
-	void OnWallSelectionCancelled();
 
 	// ========== 장식품 등록/해제 ==========
 
@@ -246,14 +238,6 @@ private:
 	// 시작 자동 배치 책상 일괄 스폰 후 다음 틱에 NavMesh 장애물을 통합 재반영 (바닥 nav 비동기 생성 경합 회피)
 	void RefreshWorkstationNavObstacles();
 
-	// ========== UI 참조 ==========
-
-	UPROPERTY()
-	TSubclassOf<UWallSelectionWidget> WallSelectionWidgetClass;
-
-	UPROPERTY()
-	UWallSelectionWidget* WallSelectionWidget = nullptr;
-
 	// ========== 게임 오브젝트 참조 ==========
 
 	UPROPERTY()
@@ -266,11 +250,7 @@ private:
 
 	void CacheReferences();
 	void StartWallDecorationFlow();
-	void StartFloorDecorationFlow();
 	void StartGridDecorationFlow();
-	void CreateWallSelectionWidget();
-	void ShowWallSelectionWidget();
-	void HideWallSelectionWidget();
 
 	// Building 데이터 접근 헬퍼
 	FOfficeSaveData* GetCurrentOfficeSaveData() const;
@@ -283,4 +263,15 @@ private:
 	// 확장의 유일한 종료 지점 — 확장·저장·pending 해제·Done 호출을 한곳에서 한다
 	void FinishExpand(EOfficeExpandDirection Direction, bool bOk, FName FailureCode, FName ActionKey,
 		FOnCloudEconomyOpDone Done);
+
+	// 이 월드의 인테리어를 한 칸 넓히고 저장한다. 넓혔으면 true
+	bool ApplyExpandToInterior(EOfficeExpandDirection Direction);
+
+	/**
+	 * 확장 결제가 성공했는데 요청한 오피스 월드가 이미 없다(응답 전에 오피스를 떠났다).
+	 * 같은 건물 오피스에 다시 들어와 있으면 그 인테리어를 넓히고, 아니면 세이브 캐시의 그 건물 오피스 크기를 한 칸 늘려
+	 * 지연 저장한다 ― 다음 오피스 진입 로드가 그 크기로 복원한다. MaxTileCount = 요청 시점 인테리어 상한. 반영했으면 true
+	 */
+	static bool ApplyExpandAfterOfficeLeft(UGameInstance* GI, int32 BuildingIndex, EOfficeExpandDirection Direction,
+		FIntPoint MaxTileCount);
 };

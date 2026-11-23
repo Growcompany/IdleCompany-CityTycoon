@@ -127,6 +127,13 @@ void UResourceWidget::ApplyLayoutSettings()
 		FontInfo.Size = FontSize;
 		ResourceAmountText->SetFont(FontInfo);
 
+		// 폭 맞춤 칩의 숫자는 칩 오른쪽 끝에 붙는다. 굴러가는 중엔 글자가 바뀐 프레임에 칸이 한 프레임 늦게 따라와
+		// (숫자 폭이 글자마다 달라서) 넓어진 숫자가 오른쪽 끝에서 잘린다 ― 오른쪽 맞춤이면 넘치는 쪽이 빈 왼쪽이 된다
+		if (AmountDetail == EAmountDetail::FitToWidth)
+		{
+			ResourceAmountText->SetJustification(ETextJustify::Right);
+		}
+
 		// 폰트 색상은 UpdateTextColor()에서 처리
 		UpdateTextColor();
 	}
@@ -266,7 +273,7 @@ void UResourceWidget::UpdateFeedbackAnim(float DeltaTime)
 		return;
 	}
 
-	// 펀치 타겟 = 텍스트를 감싼 ScaleBox 래퍼(있으면) — 클립/핏 판정 좌표계 밖에서 스케일돼 글자 잘림 원천 차단 (2026-07-10)
+	// 펀치 타겟 = 텍스트를 감싼 ScaleBox 래퍼(있으면) — 핏 판정(ScaleBox 축소)에 스케일이 섞이지 않게 한다
 	UWidget* PunchTarget = ResourceAmountText;
 	if (ResourceAmountText)
 	{
@@ -280,7 +287,8 @@ void UResourceWidget::UpdateFeedbackAnim(float DeltaTime)
 	{
 		BumpElapsed += DeltaTime;
 		const float A = FMath::Clamp(BumpElapsed / 0.26f, 0.f, 1.f);
-		const float Scale = 1.f + BumpPeak * FMath::Sin(A * PI);   // 1.0 -> 1+Peak -> 1.0
+		// 1.0 -> 1-Peak -> 1.0. 키우면 칩 끝에 붙은 숫자가 칩 클립 밖으로 나가 잘린다(R29)
+		const float Scale = 1.f - BumpPeak * FMath::Sin(A * PI);
 		if (PunchTarget)
 		{
 			PunchTarget->SetRenderScale(A >= 1.f ? FVector2D(1.f, 1.f) : FVector2D(Scale, Scale));
@@ -465,7 +473,7 @@ void UResourceWidget::PlayMilestoneFeedback(int32 NewTier)
 
 	// 한글 단위 경계(만 1e4 / 억 1e8 / 조 1e12 / 경 1e16)에서만 사운드 — 그 외 자릿수는 시각 연출만
 	const bool bUnitBoundary = (NewTier == 4 || NewTier == 8 || NewTier == 12 || NewTier == 16);
-	if (!bUnitBoundary)
+	if (!bUnitBoundary || ResourceType == EResourceType::Brick)
 	{
 		return;
 	}
@@ -587,6 +595,11 @@ void UResourceWidget::SetAmountText() const
 				+ TEXT("/") + UGlobalUtilFunctions::AbbreviateNumber(ResourceMaxAmount, ENumberAbbrevStyle::Auto, ENumberRoundMode::Floor).ToString();
 			ResourceAmountText->SetText(FText::FromString(FractionStr));
 		}
+		else if (bOwnedAmountDisplay && ResourceType == EResourceType::Money)
+		{
+			const FText Amount = UGlobalUtilFunctions::FormatFundsAmount(ResourceAmount);
+			ResourceAmountText->SetText(AmountPrefix.IsEmpty() ? Amount : FText::FromString(AmountPrefix + Amount.ToString()));
+		}
 		else if (AmountDetail == EAmountDetail::FitToWidth)
 		{
 			// 칸에 들어가는 최대 자릿수까지 펼친다. 폭을 아직 모르면(0) 축약으로 두고 다음 틱에 다시 잡는다.
@@ -665,7 +678,8 @@ void UResourceWidget::SetImage()
 	}
 
 	// 에디터 디자인 타임 fallback: DataTable을 직접 로드하여 아이콘 설정
-	UDataTable* ResourceDT = LoadObject<UDataTable>(nullptr, TEXT("/Game/CompanyGrowth/Table/DT_Resource.DT_Resource"));
+	UDataTable* ResourceDT = TSoftObjectPtr<UDataTable>(FSoftObjectPath(
+		TEXT("/Game/CompanyGrowth/Table/DT_Resource.DT_Resource"))).LoadSynchronous();
 	if (!ResourceDT)
 	{
 		return;
@@ -707,6 +721,13 @@ void UResourceWidget::SetValueSilent(int64 amount)
 	ResourceAmount = amount;
 	SetAmountText();
 	EvaluateDigitMilestone(ResourceAmount);
+}
+
+void UResourceWidget::SetOwnedValue(int64 amount)
+{
+	bOwnedAmountDisplay = true;
+	SetValue(amount);
+	SetAmountText();
 }
 
 void UResourceWidget::SetValue(int64 amount)
@@ -937,7 +958,7 @@ bool UResourceWidget::CalculateIconScreenPos()
 	// 3) Absolute 좌표로 저장 (정석 방식)
 	CachedIconScreenPos = AbsolutePos;
 
-	UE_LOG(LogTemp, Log, TEXT("[ResourceWidget] Icon position calculated successfully: Type=%d, LocalSize=%s, AbsolutePos=%s"),
+	UE_LOG(LogTemp, Verbose, TEXT("[ResourceWidget] Icon position calculated successfully: Type=%d, LocalSize=%s, AbsolutePos=%s"),
 		(int32)ResourceType, *LocalSize.ToString(), *CachedIconScreenPos.ToString());
 
 	return true;  // 성공

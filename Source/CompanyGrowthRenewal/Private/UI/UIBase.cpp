@@ -172,17 +172,36 @@ bool CGBackNav::IsTopWindow(const UWidget& Widget)
 	return !Top || IsSameOrInside(&Widget, Top) || IsSameOrInside(Top, &Widget);
 }
 
+bool CGBackNav::ForwardToTopWindow(const UWidget& Context)
+{
+	if (UWidget* Top = FindTopWindow(Context.GetWorld()))
+	{
+		UWidget* Control = FindDismissControl(*Top);
+		if (Control && !IsBlockedByGuide(Context, Control))
+		{
+			Press(*Control);
+		}
+	}
+	return true;
+}
+
 bool CGBackNav::IsBlockedByGuide(const UWidget& Context, const UWidget* Press)
 {
 	const UWorld* World = Context.GetWorld();
 	const UGameInstance* GI = World ? World->GetGameInstance() : nullptr;
 	const UMissionManagerSubsystem* Missions = GI ? GI->GetSubsystem<UMissionManagerSubsystem>() : nullptr;
-	if (!Missions || !Missions->IsInputGated())
+	// 게이트 판정이 아니라 오버레이가 지금 실제로 막는지를 본다 ― 대상이 창에 가려 오버레이가 물러난 동안은 탭처럼 뒤로가기도 통과
+	if (!Missions || !Missions->IsGuideGateBlocking())
 	{
 		return false;
 	}
 	const UWidget* Target = Missions->GetCurrentHighlightTarget();
 	return !(Press && Target && (IsSameOrInside(Target, Press) || IsSameOrInside(Press, Target)));
+}
+
+bool CGBackNav::IsCloseBlockedByGuide(UWidget& Window, const UWidget* BackControl)
+{
+	return IsBlockedByGuide(Window, BackControl ? BackControl : FindDismissControl(Window));
 }
 
 void CGBackNav::Press(UWidget& Control)

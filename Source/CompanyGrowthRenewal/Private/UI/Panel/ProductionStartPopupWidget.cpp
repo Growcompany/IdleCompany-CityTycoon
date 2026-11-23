@@ -2,6 +2,7 @@
 
 #include "UI/Panel/ProductionStartPopupWidget.h"
 #include "UI/Element/Common/ModalFrameWidget.h"
+#include "UI/Element/Common/EmptyStateWidget.h"
 #include "UI/Element/Cards/ProductionOrderRowWidget.h"
 #include "UI/Element/Common/MaterialReqRowWidget.h"
 #include "UI/Element/Buttons/ButtonWidget.h"
@@ -19,6 +20,7 @@
 #include "Manager/ProductionOrderManager.h"
 #include "Manager/WorldFactoryManager.h"
 #include "Manager/ResourceItemManager.h"
+#include "Manager/MineManager.h"
 #include "Manager/WorldMapManager.h"
 #include "Manager/OverseasActions.h"
 #include "Data/WorldMapTypes.h"
@@ -35,12 +37,51 @@
 #include "Components/Button.h"
 #include "Components/Border.h"
 #include "Components/Image.h"
+#include "Components/HorizontalBoxSlot.h"
 #include "Components/PanelWidget.h"
+#include "Components/ScrollBox.h"
 #include "Engine/Texture2D.h"
 #include "Engine/AssetManager.h"
 #include "Engine/StreamableManager.h"
 #include "Engine/World.h"
 #include "TimerManager.h"
+
+namespace
+{
+	struct FSpecialtyCountryDisplay
+	{
+		FText Name;
+		UTexture2D* Flag = nullptr;
+	};
+
+	FSpecialtyCountryDisplay GetSpecialtyCountryDisplay(const UTableManagerSubsystem& TableMgr, ECountryType SpecialtyCountry)
+	{
+		FSpecialtyCountryDisplay Display;
+		if (SpecialtyCountry == ECountryType::None)
+		{
+			return Display;
+		}
+		bool bCountryOk = false;
+		const FCountryInfoTable SpecialtyInfo = TableMgr.GetCountryInfo(SpecialtyCountry, bCountryOk);
+		if (!bCountryOk)
+		{
+			UE_LOG(LogTemp, Warning, TEXT("[ProductionStartPopup] 특화 국가 DT_CountryInfo 행 없음 — Country=%d"),
+				static_cast<int32>(SpecialtyCountry));
+			return Display;
+		}
+		Display.Name = SpecialtyInfo.DisplayName;
+		if (!Display.Name.IsEmpty() && !SpecialtyInfo.FlagIcon.IsNull())
+		{
+			Display.Flag = SpecialtyInfo.FlagIcon.LoadSynchronous();
+			if (!Display.Flag)
+			{
+				UE_LOG(LogTemp, Warning, TEXT("[ProductionStartPopup] 특화 국가 FlagIcon 로드 실패 — %s"),
+					*SpecialtyInfo.FlagIcon.ToSoftObjectPath().ToString());
+			}
+		}
+		return Display;
+	}
+}
 
 void UProductionStartPopupWidget::NativeConstruct()
 {
@@ -148,11 +189,16 @@ void UProductionStartPopupWidget::InitializeForCountry(ECountryType InCountry, i
 {
 	// 호출자가 AddToViewport 보다 먼저 부른다 — NativeConstruct 를 기다리면 매니저가 전부 null
 	EnsureManagers();
+	// 생산 가능 수량을 원자재 창고 기준으로 계산하므로 열 때 미정산분을 먼저 넣는다.
+	if (UMineManager* MineMgr = GetGameInstance() ? GetGameInstance()->GetSubsystem<UMineManager>() : nullptr)
+	{
+		MineMgr->SettleAllIntake();
+	}
 
 	Country = InCountry;
 	InitialPreferredOrderID = PreferredOrderID;
 	SelectedOrderID = 0;
-	CurrentQuantity = 1;
+	CurrentQuantity = MinQuantity;
 	RefreshHeader();
 	RebuildOrderRail();
 }
@@ -217,10 +263,12 @@ void UProductionStartPopupWidget::RebuildOrderRail()
 		bool bRecipeOk = false;
 		const FProductRecipeTable Recipe = TableMgr->GetProductRecipe(Order.CompanyType, Order.ProjectIndex, bRecipeOk);
 		const float EffectiveTimePerUnitSec = GetEffectiveProductionTimeSec(
-			bRecipeOk ? Recipe.ProductionTimeSec : 0.0f);
+			Order, bRecipeOk ? Recipe.ProductionTimeSec : 0.0f);
+		const FSpecialtyCountryDisplay Specialty = bRecipeOk
+			? GetSpecialtyCountryDisplay(*TableMgr, Recipe.FactorySpecialtyCountry) : FSpecialtyCountryDisplay();
 
 		Row->SetOrderData(Order, MaxProducible, Bottleneck, bSupplyBound, ProductInputName,
-			EffectiveTimePerUnitSec);
+			EffectiveTimePerUnitSec, Specialty.Name, Specialty.Flag);
 		Row->OnOrderRowClicked.BindUObject(this, &UProductionStartPopupWidget::HandleOrderRowClicked);
 
 		OrderRailBox->AddChild(Row);
@@ -234,21 +282,34 @@ void UProductionStartPopupWidget::RebuildOrderRail()
 		// 비는 라인은 활성 라인 뒤에 번호가 붙는다(서랍 빈 줄과 같은 번호) ― 라인이 다 찼으면 번호를 빼고 공장만
 		const int32 Active = FactoryMgr ? FactoryMgr->GetActiveLineCount(Country) : 0;
 		const int32 MaxLines = FactoryMgr ? FactoryMgr->GetMaxLines(Country) : 0;
-		OrderCountText->SetText(Active < MaxLines
-			? FText::Format(NSLOCTEXT("ProductionStartPopup", "OrderCountLine", "주문 {0}건 · {1} 공장 {2}번 라인"),
-				FText::AsNumber(SpawnedRows.Num()), Info.DisplayName, FText::AsNumber(Active + 1))
-			: FText::Format(NSLOCTEXT("ProductionStartPopup", "OrderCountFactory", "주문 {0}건 · {1} 공장"),
-				FText::AsNumber(SpawnedRows.Num()), Info.DisplayName));
+		const FText CountLine = FText::Format(NSLOCTEXT("ProductionStartPopup", "OrderCount", "주문 {0}건"),
+			FText::AsNumber(SpawnedRows.Num()));
+		const FText ContextLine = Active < MaxLines
+			? FText::Format(NSLOCTEXT("ProductionStartPopup", "OrderContextLine", "{0} 공장 · {1}번 라인"),
+				Info.DisplayName, FText::AsNumber(Active + 1))
+			: FText::Format(NSLOCTEXT("ProductionStartPopup", "OrderContextFactory", "{0} 공장"), Info.DisplayName);
+		if (OrderContextText)
+		{
+			OrderCountText->SetText(CountLine);
+			OrderContextText->SetText(ContextLine);
+		}
+		else
+		{
+			// 둘째 줄 칸이 없는 WBP ― 한 줄로 이으면 레일 폭을 넘어 라인 번호가 잘린다
+			OrderCountText->SetText(FText::Format(NSLOCTEXT("ProductionStartPopup", "OrderCountTwoLines", "{0}\n{1}"),
+				CountLine, ContextLine));
+		}
 	}
 
 	const bool bEmpty = (SpawnedRows.Num() == 0);
+	if (RailScroll)
+	{
+		RailScroll->SetVisibility(bEmpty ? ESlateVisibility::Collapsed : ESlateVisibility::Visible);
+	}
 	if (EmptyStateBox)
 	{
-		if (UCommonTextBlock* EmptyStateText = Cast<UCommonTextBlock>(EmptyStateBox))
-		{
-			EmptyStateText->SetText(NSLOCTEXT("ProductionStartPopup", "NoProductionOrdersGuide",
-				"제작할 수 있는 주문서가 없습니다\n제조업 오피스에서 제품을 개발하고 생산 수량을 확보하세요."));
-		}
+		EmptyStateBox->SetMessage(NSLOCTEXT("ProductionStartPopup", "NoProductionOrdersGuide",
+			"제작할 수 있는 주문서가\n없습니다.\n\n제조업 사무실에서\n제품을 개발하고\n생산 수량을 확보하세요."));
 		EmptyStateBox->SetVisibility(bEmpty ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
 	}
 	if (DetailRoot)
@@ -288,9 +349,9 @@ void UProductionStartPopupWidget::SelectOrder(int32 OrderID)
 		{
 			EResourceType Bottleneck = EResourceType::None;
 			bool bSupplyBound = false;
-			CurrentQuantity = FMath::Max(1, OrderMgr->GetMaxProducible(SelectedOrder, Bottleneck, bSupplyBound));
+			CurrentQuantity = FMath::Max(MinQuantity, OrderMgr->GetMaxProducible(SelectedOrder, Bottleneck, bSupplyBound));
 		}
-		CurrentQuantity = FMath::Clamp(CurrentQuantity, 1, FMath::Max(1, SelectedOrder.RemainingQuantity));
+		CurrentQuantity = FMath::Clamp(CurrentQuantity, MinQuantity, FMath::Max(MinQuantity, SelectedOrder.RemainingQuantity));
 	}
 
 	RefreshDetail();
@@ -325,17 +386,50 @@ void UProductionStartPopupWidget::RefreshDetail()
 
 	bool bProjOk = false;
 	const FProjectData Proj = TableMgr->GetProjectData(Order.CompanyType, Order.ProjectIndex, bProjOk);
+	bool bRecipeOk = false;
+	const FProductRecipeTable Recipe = TableMgr->GetProductRecipe(Order.CompanyType, Order.ProjectIndex, bRecipeOk);
 
 	if (DetailNameText)
 	{
 		DetailNameText->SetText((bProjOk && !Proj.ProjectName.IsEmpty())
 			? Proj.ProjectName : FText::FromString(Order.ProductName));
 	}
+	const FText ProductSubName = bProjOk ? Proj.SubName : FText::GetEmpty();
+	const FSpecialtyCountryDisplay Specialty = bRecipeOk
+		? GetSpecialtyCountryDisplay(*TableMgr, Recipe.FactorySpecialtyCountry) : FSpecialtyCountryDisplay();
 	if (DetailSubText)
 	{
-		const bool bHasSub = bProjOk && !Proj.SubName.IsEmpty();
-		DetailSubText->SetText(bHasSub ? Proj.SubName : FText::GetEmpty());
-		DetailSubText->SetVisibility(bHasSub ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+		DetailSubText->SetText(ProductSubName);
+		DetailSubText->SetVisibility(ProductSubName.IsEmpty() ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
+	}
+	if (DetailSpecialtyText)
+	{
+		DetailSpecialtyText->SetText(Specialty.Name.IsEmpty() ? FText::GetEmpty()
+			: FText::Format(NSLOCTEXT("ProductionStartPopup", "SpecialtyCountry", "특화 국가 {0}"), Specialty.Name));
+	}
+	if (DetailSpecialtyBox)
+	{
+		DetailSpecialtyBox->SetVisibility(Specialty.Name.IsEmpty()
+			? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
+		if (UHorizontalBoxSlot* SpecialtyBoxSlot = Cast<UHorizontalBoxSlot>(DetailSpecialtyBox->Slot))
+		{
+			SpecialtyBoxSlot->SetPadding(FMargin(ProductSubName.IsEmpty() ? 0.0f : 12.0f, 0.0f, 0.0f, 0.0f));
+		}
+	}
+	if (DetailSpecialtyFlagImage)
+	{
+		DetailSpecialtyFlagImage->SetBrushFromTexture(nullptr);
+		if (Specialty.Flag) DetailSpecialtyFlagImage->SetBrushFromTexture(Specialty.Flag, false);
+	}
+	if (DetailSpecialtyFlagBox)
+	{
+		DetailSpecialtyFlagBox->SetVisibility(!Specialty.Name.IsEmpty() && Specialty.Flag != nullptr && DetailSpecialtyFlagImage != nullptr
+			? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+	}
+	if (DetailSubRow)
+	{
+		DetailSubRow->SetVisibility(!ProductSubName.IsEmpty() || !Specialty.Name.IsEmpty()
+			? ESlateVisibility::SelfHitTestInvisible : ESlateVisibility::Collapsed);
 	}
 	if (DetailGradeText)
 	{
@@ -365,7 +459,7 @@ void UProductionStartPopupWidget::RefreshDetail()
 		const TSoftObjectPtr<UTexture2D> SoftTex = Proj.Icon;
 		if (UTexture2D* Already = SoftTex.Get())
 		{
-			DetailCoverImage->SetBrushFromTexture(Already);
+			DetailCoverImage->SetBrushFromTexture(Already, true);
 		}
 		else
 		{
@@ -379,7 +473,7 @@ void UProductionStartPopupWidget::RefreshDetail()
 					{
 						if (UTexture2D* Tex = SoftTex.Get())
 						{
-							Strong->DetailCoverImage->SetBrushFromTexture(Tex);
+							Strong->DetailCoverImage->SetBrushFromTexture(Tex, true);
 						}
 					}
 				}));
@@ -397,14 +491,27 @@ void UProductionStartPopupWidget::RefreshDetail()
 
 	if (DetailInfoText)
 	{
-		bool bRecipeOk = false;
-		const FProductRecipeTable Recipe = TableMgr->GetProductRecipe(Order.CompanyType, Order.ProjectIndex, bRecipeOk);
 		const UEnum* GradeEnum = StaticEnum<EQualityGrade>();
-		DetailInfoText->SetText(FText::Format(
+		const FText CoreInfo = FText::Format(
 			NSLOCTEXT("ProductionStartPopup", "DetailInfo", "{0} 등급 · 주문 남은 {1}개 · 1개에 {2}"),
 			FText::FromString(GradeEnum ? GradeEnum->GetNameStringByValue(static_cast<int64>(Order.Grade)) : TEXT("?")),
 			FText::AsNumber(Order.RemainingQuantity),
-			UGlobalUtilFunctions::FormatDurationKorean(GetEffectiveProductionTimeSec(bRecipeOk ? Recipe.ProductionTimeSec : 0.0f))));
+			UGlobalUtilFunctions::FormatDurationKorean(GetEffectiveProductionTimeSec(Order, bRecipeOk ? Recipe.ProductionTimeSec : 0.0f)));
+		if (bRecipeOk && Recipe.FactorySpecialtyCountry != ECountryType::None)
+		{
+			const float SpecialtySpeed = FactoryMgr
+				? FactoryMgr->GetSpecialtySpeedMultiplier(Country, Order.CompanyType, Order.ProjectIndex) : 1.0f;
+			const FText BonusText = SpecialtySpeed > 1.0f + KINDA_SMALL_NUMBER
+				? FText::Format(NSLOCTEXT("ProductionStartPopup", "SpecialtyApplied", "생산 속도 +{0}"),
+					FText::AsPercent(SpecialtySpeed - 1.0f))
+				: NSLOCTEXT("ProductionStartPopup", "SpecialtyNotApplied", "현재 특화 미적용");
+			DetailInfoText->SetText(FText::Format(
+				NSLOCTEXT("ProductionStartPopup", "DetailInfoWithSpecialty", "{0} · {1}"), CoreInfo, BonusText));
+		}
+		else
+		{
+			DetailInfoText->SetText(CoreInfo);
+		}
 	}
 }
 
@@ -548,8 +655,14 @@ void UProductionStartPopupWidget::RefreshDynamic()
 	EResourceType Bottleneck = EResourceType::None;
 	bool bSupplyBound = false;
 	const int32 MaxProducible = GetSelectedMaxProducible(Bottleneck, bSupplyBound);
+	if (bSupplyBound && MaterialOrder.Num() > 0 && MaterialOrder[0].Key != Bottleneck
+		&& MaterialOrder.ContainsByPredicate([Bottleneck](const TPair<EResourceType, int32>& Cell)
+			{ return Cell.Key == Bottleneck; }))
+	{
+		RefreshMaterials();
+	}
 
-	const int32 Qty = FMath::Max(1, CurrentQuantity);
+	const int32 Qty = FMath::Max(MinQuantity, CurrentQuantity);
 	const bool bOverCap = (Qty > MaxProducible);
 
 	// 최대를 정하는 칸 = 매니저가 지목한 칸(칩이면 부품 칸). 1개도 못 만드는데 지목이 없으면 맨 앞 칸(가장 빠듯함)
@@ -632,8 +745,8 @@ void UProductionStartPopupWidget::RefreshDynamic()
 		QuantityText->SetColorAndOpacity(bOverCap ? CapacityInkOver : CapacityInkNormal);
 	}
 	RefreshBulkVisuals();
-	ApplyStepEnabled(BulkBtn_x1, Qty > 1);
-	ApplyStepEnabled(MinusButton, Qty > 1);
+	ApplyStepEnabled(BulkBtn_x1, Qty > MinQuantity);
+	ApplyStepEnabled(MinusButton, Qty > MinQuantity);
 	ApplyStepEnabled(PlusButton, Qty < Order.RemainingQuantity);
 	if (MaxJumpButton)
 	{
@@ -641,7 +754,7 @@ void UProductionStartPopupWidget::RefreshDynamic()
 		ApplyStepEnabled(MaxJumpButton, (MaxProducible > 0) && (Qty != MaxProducible));
 	}
 
-	const float PerUnitSec = GetEffectiveProductionTimeSec(bRecipeOk ? Recipe.ProductionTimeSec : 0.0f);
+	const float PerUnitSec = GetEffectiveProductionTimeSec(Order, bRecipeOk ? Recipe.ProductionTimeSec : 0.0f);
 	if (PerUnitTimeText)
 	{
 		PerUnitTimeText->SetText(FText::Format(
@@ -714,8 +827,14 @@ FText UProductionStartPopupWidget::BuildLimitBandText(int32 MaxProducible, EReso
 void UProductionStartPopupWidget::ApplyStepEnabled(UButtonWidget* Button, bool bEnabled) const
 {
 	if (!Button) return;
-	Button->SetIsEnabled(bEnabled);
+	// SetIsEnabled(false) 는 Slate 가 칸 전체를 45% 로 그려 회색 면 위 글자가 사라진다 ― 입력만 막고 면·잉크로 말한다
+	Button->SetIsInteractionEnabled(bEnabled);
 	Button->SetTextColor(bEnabled ? StepLabelInk : StepDisabledLabelInk);
+	// CommonButton 의 면 = 루트 내부 버튼 브러시. 틴트는 그 면에만 곱해지고 글자에는 안 닿는다
+	if (UButton* Face = Button->WidgetTree ? Cast<UButton>(Button->WidgetTree->RootWidget) : nullptr)
+	{
+		Face->SetBackgroundColor(bEnabled ? FLinearColor::White : StepDisabledFaceTint);
+	}
 }
 
 void UProductionStartPopupWidget::ApplyAcceptLook(bool bCanProduce, const FText& Label, int32 Quantity)
@@ -791,10 +910,11 @@ int32 UProductionStartPopupWidget::GetSelectedMaxProducible(EResourceType& OutBo
 	return OrderMgr->GetMaxProducible(Order, OutBottleneck, bOutSupplyBound);
 }
 
-float UProductionStartPopupWidget::GetEffectiveProductionTimeSec(float BaseTimePerUnitSec) const
+float UProductionStartPopupWidget::GetEffectiveProductionTimeSec(const FProductionOrder& Order, float BaseTimePerUnitSec) const
 {
 	const float SafeTimePerUnit = BaseTimePerUnitSec > 0.0f ? BaseTimePerUnitSec : 5.0f;
-	const float Speed = FactoryMgr ? FMath::Max(FactoryMgr->GetSpeedMultiplier(Country), KINDA_SMALL_NUMBER) : 1.0f;
+	const float Speed = FactoryMgr ? FMath::Max(FactoryMgr->GetProductSpeedMultiplier(
+		Country, Order.CompanyType, Order.ProjectIndex), KINDA_SMALL_NUMBER) : 1.0f;
 	return SafeTimePerUnit / Speed;
 }
 
@@ -858,14 +978,14 @@ void UProductionStartPopupWidget::SetQuantity(int32 NewQuantity)
 
 	// 소프트 캡 — 재료 상한이 아니라 주문서 잔여까지 올라간다.
 	// 그 위 구간에서 무엇이 얼마나 모자란지가 재료 행에 드러나는 것이 이 화면의 목적 중 하나다.
-	const int32 Cap = FMath::Max(1, Order.RemainingQuantity);
-	CurrentQuantity = FMath::Clamp(NewQuantity, 1, Cap);
+	const int32 Cap = FMath::Max(MinQuantity, Order.RemainingQuantity);
+	CurrentQuantity = FMath::Clamp(NewQuantity, MinQuantity, Cap);
 	RefreshDynamic();
 }
 
 void UProductionStartPopupWidget::HandleMinus()  { SetQuantity(CurrentQuantity - 1); }
 void UProductionStartPopupWidget::HandlePlus()   { SetQuantity(CurrentQuantity + 1); }
-void UProductionStartPopupWidget::HandleBulkX1()  { SetQuantity(1); }
+void UProductionStartPopupWidget::HandleBulkX1()  { SetQuantity(MinQuantity); }
 void UProductionStartPopupWidget::HandleBulkX10() { SetQuantity(10); }
 void UProductionStartPopupWidget::HandleBulkX50() { SetQuantity(50); }
 
@@ -953,8 +1073,11 @@ void UProductionStartPopupWidget::HandleAccept()
 		return;
 	}
 
+	if (USoundManagerSubsystem* SoundMgr = GI->GetSubsystem<USoundManagerSubsystem>())
+	{
+		SoundMgr->PlaySound(TEXT("Production_Start"));
+	}
 	// AddToViewport 모델 — RemoveFromParent 가 정통 close (stack 밖이라 DeactivateWidget 무효)
-	PlayCloseSound();
 	RemoveFromParent();
 }
 
@@ -1063,6 +1186,16 @@ void UProductionStartPopupWidget::HandleClose()
 {
 	PlayCloseSound();
 	RemoveFromParent();
+}
+
+UWidget* UProductionStartPopupWidget::GetAcceptButtonWidget() const
+{
+	return AcceptButton;
+}
+
+UWidget* UProductionStartPopupWidget::GetMinQuantityButtonWidget() const
+{
+	return BulkBtn_x1;
 }
 
 void UProductionStartPopupWidget::CloseFromBack()

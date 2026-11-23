@@ -1,4 +1,5 @@
 #include "Manager/ManufacturingDevelopmentManager.h"
+#include "Utils/CGTimerUtils.h"
 
 #include "Core/CGGameInstance.h"
 #include "Data/BuildingSaveData.h"
@@ -24,6 +25,7 @@
 #include "HAL/PlatformTime.h"
 #include "Misc/CoreDelegates.h"
 #include "TimerManager.h"
+#include "UObject/SoftObjectPtr.h"
 
 namespace
 {
@@ -68,7 +70,8 @@ namespace
 void UManufacturingDevelopmentManager::Initialize(FSubsystemCollectionBase& Collection)
 {
     Super::Initialize(Collection);
-    WorkConfig = LoadObject<UFatigueConfig>(nullptr, TEXT("/Game/CompanyGrowth/Data/DA_FatigueConfig.DA_FatigueConfig"));
+    WorkConfig = TSoftObjectPtr<UFatigueConfig>(FSoftObjectPath(
+        TEXT("/Game/CompanyGrowth/Data/DA_FatigueConfig.DA_FatigueConfig"))).LoadSynchronous();
     if (!WorkConfig) UE_LOG(LogTemp, Warning, TEXT("[Manufacturing] Missing DA_FatigueConfig; work accrual is disabled."));
     LastOnlineSeconds = FPlatformTime::Seconds();
     LastOnlineUtc = FDateTime::UtcNow();
@@ -82,7 +85,7 @@ void UManufacturingDevelopmentManager::Initialize(FSubsystemCollectionBase& Coll
 
 void UManufacturingDevelopmentManager::Deinitialize()
 {
-    if (UGameInstance* Instance = GetGameInstance()) Instance->GetTimerManager().ClearTimer(OnlineTimerHandle);
+    if (FTimerManager* Timers = CGTimer::GetLive(GetGameInstance())) Timers->ClearTimer(OnlineTimerHandle);
     FCoreDelegates::ApplicationWillEnterBackgroundDelegate.Remove(EnterBackgroundHandle);
     FCoreDelegates::ApplicationHasEnteredForegroundDelegate.Remove(EnterForegroundHandle);
     Super::Deinitialize();
@@ -164,6 +167,41 @@ bool UManufacturingDevelopmentManager::AcknowledgeResearchResult(int32 BuildingI
     return true;
 }
 
+int32 UManufacturingDevelopmentManager::GetPendingResearchFailure(int32 BuildingID, TArray<float>& OutScores, TArray<float>& OutTargets) const
+{
+    OutScores.Init(0.f, 3);
+    OutTargets.Reset();
+    auto* Saves = GetGameInstance() ? GetGameInstance()->GetSubsystem<USaveLoadManager>() : nullptr;
+    const auto* Save = Saves ? Saves->GetCurrentSaveData() : nullptr;
+    const auto* Office = Save ? Save->GameData.OfficeDataMap.Find(BuildingID) : nullptr;
+    const int32 ProjectIndex = Office ? Office->PendingManufacturingResearchFailure.ProjectIndex : INDEX_NONE;
+    if (ProjectIndex <= 0) return INDEX_NONE;
+    for (int32 Field = 0; Field < 3 && Office->PendingManufacturingResearchFailure.Scores.IsValidIndex(Field); ++Field)
+        OutScores[Field] = static_cast<float>(Office->PendingManufacturingResearchFailure.Scores[Field]);
+    OutTargets = GetResearchStatus(BuildingID, ProjectIndex).TargetScores;
+    return ProjectIndex;
+}
+
+bool UManufacturingDevelopmentManager::AcknowledgeResearchFailure(int32 BuildingID)
+{
+    const UCGGameInstance* Game = Cast<UCGGameInstance>(GetGameInstance());
+    if (Game && Game->IsVisitMode()) return false;
+    auto* Saves = GetGameInstance() ? GetGameInstance()->GetSubsystem<USaveLoadManager>() : nullptr;
+    auto* Save = Saves ? Saves->GetCurrentSaveData() : nullptr;
+    auto* Office = Save ? Save->GameData.OfficeDataMap.Find(BuildingID) : nullptr;
+    if (!Office || Office->PendingManufacturingResearchFailure.ProjectIndex <= 0) return false;
+    const FManufacturingResearchState Previous = Office->PendingManufacturingResearchFailure;
+    Office->PendingManufacturingResearchFailure = FManufacturingResearchState();
+    TGuardValue<bool> AccrualGuard(bAccruing, true);
+    if (!Saves->SaveGameData())
+    {
+        Save->GameData.OfficeDataMap.FindChecked(BuildingID).PendingManufacturingResearchFailure = Previous;
+        return false;
+    }
+    OnPointsChanged.Broadcast(BuildingID);
+    return true;
+}
+
 bool UManufacturingDevelopmentManager::GetEmployeeWorkState(int32 BuildingID, int32 EmployeeID, float& OutFatigue, bool& bOutResting) const
 {
     auto* Saves = GetGameInstance() ? GetGameInstance()->GetSubsystem<USaveLoadManager>() : nullptr;
@@ -189,16 +227,24 @@ FManufacturingResearchStatus UManufacturingDevelopmentManager::GetResearchStatus
     if (!Save || !Tables || !FindManufacturingOffice(Save->GameData, BuildingID, Office, Building)) return Status;
     bool bFound = false;
     const auto Recipe = Tables->GetProductRecipe(Building->CompanyType, ProjectIndex, bFound);
-    if (!bFound || Recipe.CompanyType != Building->CompanyType || Recipe.ProjectIndex != ProjectIndex
-        || !ManufacturingResearchRules::HasValidDefinition(Recipe.RequiredTeamCapability, Recipe.ResearchWorkSeconds)) return Status;
+    bool bProductFound = false;
+    const FProjectData Product = Tables->GetProjectData(Building->CompanyType, ProjectIndex, bProductFound);
+    if (!bFound || !bProductFound || Recipe.CompanyType != Building->CompanyType || Recipe.ProjectIndex != ProjectIndex
+        || !ManufacturingResearchRules::HasValidDefinition(Recipe.RequiredTeamCapability, Product.Duration)) return Status;
     Status.bValid = true;
     Status.RequiredCapability = Recipe.RequiredTeamCapability;
-    Status.RequiredWorkSeconds = Recipe.ResearchWorkSeconds;
+    Status.DurationSeconds = Product.Duration;
+    for (const double Target : ManufacturingResearchRules::ComputeTargets(Recipe.RequiredTeamCapability,
+        Product.RequiredScore_Step1, Product.RequiredScore_Step2, Product.RequiredScore_Step3))
+        Status.TargetScores.Add(static_cast<float>(Target));
     Status.ActiveProjectIndex = Office->ManufacturingResearch.ProjectIndex;
     Status.bResearched = Office->TierProgress.ClearedProjects.Contains(ProjectIndex);
     Status.bInProgress = !Status.bResearched && Status.ActiveProjectIndex == ProjectIndex;
-    Status.CompletedWorkSeconds = Status.bResearched ? Status.RequiredWorkSeconds
-        : Status.bInProgress ? static_cast<float>(Office->ManufacturingResearch.CompletedWorkSeconds) : 0.f;
+    Status.ElapsedSeconds = Status.bResearched ? Status.DurationSeconds
+        : Status.bInProgress ? static_cast<float>(Office->ManufacturingResearch.ElapsedSeconds) : 0.f;
+    Status.AcquiredScores.Init(0.f, 3);
+    for (int32 Field = 0; Status.bInProgress && Field < 3 && Office->ManufacturingResearch.Scores.IsValidIndex(Field); ++Field)
+        Status.AcquiredScores[Field] = static_cast<float>(Office->ManufacturingResearch.Scores[Field]);
     float Yield = 1.f;
     const auto Workers = BuildWorkers(BuildingID, Yield);
     for (const auto& Worker : Workers)
@@ -215,8 +261,19 @@ FManufacturingResearchStatus UManufacturingDevelopmentManager::GetResearchStatus
         Status.BlockReason = NSLOCTEXT("ManufacturingResearch", "Busy", "다른 제품을 개발 중입니다");
     else if (Workers.IsEmpty())
         Status.BlockReason = NSLOCTEXT("ManufacturingResearch", "NoTeam", "직원을 책상에 배치하세요");
-    else if (!ManufacturingResearchRules::HasCapability(Status.TeamCapability, Status.RequiredCapability))
-        Status.BlockReason = NSLOCTEXT("ManufacturingResearch", "Capability", "현재 팀의 분야별 능력이 부족합니다");
+    else
+    {
+        // 직원은 자기 주 분야에만 점수를 내므로, 목표가 있는 분야마다 담당자가 앉아 있어야 한다.
+        for (int32 Field = 0; Field < 3 && Status.BlockReason.IsEmpty(); ++Field)
+        {
+            if (!Status.TargetScores.IsValidIndex(Field) || Status.TargetScores[Field] <= 0.f) continue;
+            if (Workers.ContainsByPredicate([Field](const FManufacturingWorkerInput& Worker) { return Worker.PrimarySlot == Field; })) continue;
+            Status.BlockReason = FText::Format(NSLOCTEXT("ManufacturingResearch", "NoSpecialist", "{0} 담당 직원을 책상에 배치하세요"),
+                Tables->GetDisciplineDisplayName(Building->CompanyType, Field));
+        }
+        if (Status.BlockReason.IsEmpty() && !ManufacturingResearchRules::HasCapability(Status.TeamCapability, Status.RequiredCapability))
+            Status.BlockReason = NSLOCTEXT("ManufacturingResearch", "Capability", "현재 팀의 분야별 능력이 부족합니다");
+    }
     Status.bCanStart = !Status.bInProgress && Status.BlockReason.IsEmpty();
     return Status;
 }
@@ -235,13 +292,18 @@ bool UManufacturingDevelopmentManager::StartResearch(int32 BuildingID, int32 Pro
     auto* Save = Saves->GetCurrentSaveData();
     auto& Office = Save->GameData.OfficeDataMap.FindChecked(BuildingID);
     const auto Previous = Office.ManufacturingResearch;
+    const auto PreviousFailure = Office.PendingManufacturingResearchFailure;
+    Office.ManufacturingResearch = FManufacturingResearchState();
     Office.ManufacturingResearch.ProjectIndex = ProjectIndex;
-    Office.ManufacturingResearch.CompletedWorkSeconds = 0.0;
+    // 다시 개발하면 지난 실패 결과는 확인한 것으로 본다.
+    Office.PendingManufacturingResearchFailure = FManufacturingResearchState();
     // 저장 과정의 온라인 정산이 시작 전 잔여 소수 시간을 개발에 더하지 않게 한다.
     TGuardValue<bool> AccrualGuard(bAccruing, true);
     if (!Saves->SaveGameData())
     {
-        Save->GameData.OfficeDataMap.FindChecked(BuildingID).ManufacturingResearch = Previous;
+        auto& Restored = Save->GameData.OfficeDataMap.FindChecked(BuildingID);
+        Restored.ManufacturingResearch = Previous;
+        Restored.PendingManufacturingResearchFailure = PreviousFailure;
         OutFailure = NSLOCTEXT("ManufacturingResearch", "SaveFailed", "개발 시작을 저장하지 못했습니다");
         return false;
     }
@@ -313,7 +375,9 @@ TArray<FManufacturingWorkerInput> UManufacturingDevelopmentManager::BuildWorkers
             Input.EmployeeId = Employee.EmployeeID;
             Input.Level = Employee.Level;
             Input.PrimarySlot = GetPrimaryDisciplineSlot(Employee);
-            Input.Capability = Employee.DisciplinePoints;
+            // 산출과 같은 규칙 — 직원은 주 분야 능력만 팀 능력에 보탠다.
+            Input.Capability = {0, 0, 0};
+            if (Input.PrimarySlot >= 0 && Input.PrimarySlot < 3) Input.Capability[Input.PrimarySlot] = Employee.DisciplinePoints[Input.PrimarySlot];
             for (int32 Field = 0; Field < 3; ++Field)
                 Input.Affinities[Field] = UOfficeStageProgressManager::DisciplineAffinity(
                     Employee.DisciplinePoints.IsValidIndex(Field) ? Employee.DisciplinePoints[Field] : 0);
@@ -373,6 +437,8 @@ bool UManufacturingDevelopmentManager::AccrueAll(double Seconds, const FDateTime
     TArray<int32> ChangedBuildings;
     TMap<int32, double> EmployeeExperience;
     TArray<FIntPoint> CompletedProducts;
+    TMap<int32, TArray<FManufacturingResearchContribution>> Contributions;
+    bool bResearchFailed = false;
     for (TPair<int32, FOfficeSaveData>& Pair : SaveData->GameData.OfficeDataMap)
     {
         if (!WorkConfig) continue;
@@ -386,7 +452,8 @@ bool UManufacturingDevelopmentManager::AccrueAll(double Seconds, const FDateTime
             Research.State = &Pair.Value.ManufacturingResearch;
             Research.TeamCapability = Status.TeamCapability;
             Research.RequiredCapability = Status.RequiredCapability;
-            Research.RequiredWorkSeconds = Status.RequiredWorkSeconds;
+            for (const float Target : Status.TargetScores) Research.TargetScores.Add(Target);
+            Research.DurationSeconds = Status.DurationSeconds;
         }
         const auto Result = FManufacturingWorkSimulator::Advance(Pair.Value.ManufacturingWork,
             Pair.Key, Workers, *WorkConfig, Yield, Seconds, Research.State ? &Research : nullptr);
@@ -403,6 +470,12 @@ bool UManufacturingDevelopmentManager::AccrueAll(double Seconds, const FDateTime
             Pair.Value.PendingManufacturingResearchResults.AddUnique(CompletedProject);
             CompletedProducts.Add(FIntPoint(Pair.Key, CompletedProject));
         }
+        if (Result.FailedResearch.ProjectIndex > 0)
+        {
+            Pair.Value.PendingManufacturingResearchFailure = Result.FailedResearch;
+            bResearchFailed = true;
+        }
+        if (!Result.ResearchContributions.IsEmpty()) Contributions.Add(Pair.Key, Result.ResearchContributions);
         ChangedBuildings.Add(Pair.Key);
     }
     if (!ChangedBuildings.IsEmpty() && OnlineEnd > OnlineStart)
@@ -429,14 +502,16 @@ bool UManufacturingDevelopmentManager::AccrueAll(double Seconds, const FDateTime
             if (auto* Stage = CGInstance->GetWorld()->GetSubsystem<UOfficeStageProgressManager>())
             {
                 const int32 PreviousTier = Stage->GetTierProgress().CurrentTier;
-                const auto& Progress = SaveData->GameData.OfficeDataMap.FindChecked(Completed.X).TierProgress;
+                // 도감 보상 지급이 같은 호출 안에서 저장을 돌려 세이브 구조체를 통째로 다시 대입할 수 있다 ― 사본으로 쥔다
+                const FProjectTierProgress Progress = SaveData->GameData.OfficeDataMap.FindChecked(Completed.X).TierProgress;
                 Stage->SetTierProgress(Progress);
                 Stage->NotifyManufacturingProductDeveloped(Completed.Y);
                 if (Progress.CurrentTier > PreviousTier) Stage->OnTierUnlocked.Broadcast(Progress.CurrentTier);
             }
         }
     }
-    if (!CompletedProducts.IsEmpty()) SaveManager->RequestDeferredSave();
+    if (!CompletedProducts.IsEmpty() || bResearchFailed) SaveManager->RequestDeferredSave();
+    for (const auto& Pair : Contributions) OnResearchContributions.Broadcast(Pair.Key, Pair.Value);
     for (const int32 BuildingID : ChangedBuildings) OnPointsChanged.Broadcast(BuildingID);
     bAccruing = false;
     return !ChangedBuildings.IsEmpty();

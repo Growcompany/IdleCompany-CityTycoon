@@ -107,6 +107,9 @@ struct FEstimateWorkerInput
 	// EProductionDiscipline 슬롯 순 직능 포인트 (FEmployeeInstance::DisciplinePoints 와 같은 배치)
 	TArray<int32> DisciplinePoints;
 
+	// 이 직원이 기여하는 유일한 직능(GetPrimaryDisciplineSlot). INDEX_NONE = 기여 없음
+	int32 PrimarySlot = INDEX_NONE;
+
 	// 이 직원만의 산출 배수 — 판이 시작되기 전에 이미 확정돼 판 내내 변하지 않는 항만 담는다(속도 배수·잠재큐브).
 	// 피로/슬랙처럼 판이 도는 동안 변하는 항은 시간 적분 모델이 필요해 여기 넣지 않는다.
 	float OutputScale = 1.0f;
@@ -250,6 +253,10 @@ struct FStageProgressData
 
 	UPROPERTY(SaveGame, EditAnywhere, BlueprintReadWrite, Category = "Launch")
 	bool bLaunchLootPrepared = false;
+
+	// 이번 출시 전리품의 서버 수령 출처 키(`CloudRewardSource::LaunchLoot`). 롤과 함께 만들어 저장하므로 재시작·재확정에도 같은 출시 1회다
+	UPROPERTY(SaveGame)
+	FGuid LaunchLootId;
 
 	// 이 (장르,소재) 조합의 첫 발견 여부 — 리뷰 발표에서 "첫 발견!" 배지
 	UPROPERTY(SaveGame, EditAnywhere, BlueprintReadWrite, Category = "GDS")

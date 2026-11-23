@@ -14,6 +14,7 @@
 #include "Manager/SaveLoadManager.h"
 #include "Manager/TableManagerSubsystem.h"
 #include "Manager/WorldMapManager.h"
+#include "Manager/SoundManagerSubsystem.h"
 #include "Global/GlobalUtilFunctions.h"
 #include "Table/CountryDemandTable.h"
 #include "Table/CompanyInfoTable.h"
@@ -44,17 +45,23 @@ void UProductSellModalWidget::NativeConstruct()
 void UProductSellModalWidget::NativeDestruct()
 {
 	// 그룹 콜백 해제 — NativeConstruct ↔ NativeDestruct 쌍 (위젯 라이프사이클)
-	if (IndustryTabGroup)
+	// 스택 풀 재사용 시 NativeConstruct 가 새 그룹을 같은 버튼에 다시 붙이므로 옛 그룹과 끊는다
+	for (UCommonButtonGroupBase* Group : { IndustryTabGroup.Get(), SortButtonGroup.Get(), CountrySortGroup.Get() })
 	{
-		IndustryTabGroup->OnSelectedButtonBaseChanged.RemoveAll(this);
+		if (!Group) continue;
+		Group->OnSelectedButtonBaseChanged.RemoveAll(this);
+		Group->SetSelectionRequired(false);
+		Group->RemoveAll();
 	}
-	if (SortButtonGroup)
+	IndustryTabGroup = nullptr;
+	SortButtonGroup = nullptr;
+	CountrySortGroup = nullptr;
+
+	// 정렬 버튼 OnPressed 는 Setup*Group 에서 매 생성마다 붙는다 — 해제 없이 재사용되면 한 번 눌러도 방향이 여러 번 뒤집힌다
+	for (UButtonWidget* SortBtn : { SortDefaultBtn.Get(), SortPriceBtn.Get(), SortQuantityBtn.Get(), SortNameBtn.Get(),
+		SortEfficiencyBtn.Get(), SortDemandBtn.Get() })
 	{
-		SortButtonGroup->OnSelectedButtonBaseChanged.RemoveAll(this);
-	}
-	if (CountrySortGroup)
-	{
-		CountrySortGroup->OnSelectedButtonBaseChanged.RemoveAll(this);
+		if (SortBtn) SortBtn->OnPressed().RemoveAll(this);
 	}
 
 	Super::NativeDestruct();
@@ -237,12 +244,12 @@ void UProductSellModalWidget::RebuildInventoryList()
 	{
 		if (Items.Num() == 0)
 		{
-			InventoryEmptyState->SetMessage(FText::FromString(TEXT("창고가 비어 있습니다 ― 물품을 생산하면 이곳에 표시됩니다")));
+			InventoryEmptyState->SetMessage(FText::FromString(TEXT("창고가 비어 있습니다. 생산한 물품은 이곳에 표시됩니다.")));
 			InventoryEmptyState->SetVisibility(ESlateVisibility::HitTestInvisible);
 		}
 		else if (Visible.Num() == 0)
 		{
-			InventoryEmptyState->SetMessage(FText::FromString(TEXT("이 산업에는 보유한 물품이 없습니다")));
+			InventoryEmptyState->SetMessage(FText::FromString(TEXT("이 산업에서 보유한 물품이 없습니다.")));
 			InventoryEmptyState->SetVisibility(ESlateVisibility::HitTestInvisible);
 		}
 		else
@@ -298,14 +305,15 @@ void UProductSellModalWidget::RebuildCountryList()
 	// 매번 destroy/construct 안 함 → 깜빡임 0 + 매니저 재구독 비용 0 + push 기반 즉각 갱신.
 	if (SpawnedCountryRows.Num() > 0)
 	{
-		UE_LOG(LogTemp, Warning, TEXT("[ProductSellModal] RebuildCountryList RECYCLE — Industry=%d, Rows=%d"),
+		UE_LOG(LogTemp, Verbose, TEXT("[ProductSellModal] RebuildCountryList RECYCLE — Industry=%d, Rows=%d"),
 			(int32)Industry, SpawnedCountryRows.Num());
 		for (UCountrySellRowWidget* Row : SpawnedCountryRows)
 		{
 			if (!Row) continue;
 			Row->SetData(Row->GetCountry(), Industry);
 			Row->SetSelected(Row->GetCountry() == SelectedCountry);
-			Row->OnRowClicked.AddDynamic(this, &UProductSellModalWidget::HandleCountryRowClicked);  // 재구독 (AddDynamic dedup 자동)
+			// 행을 만들 때 붙인 구독이 그대로 남아 있다 ― AddDynamic 은 중복을 막지 않아 클릭 한 번에 처리기가 여러 번 돈다
+			Row->OnRowClicked.AddUniqueDynamic(this, &UProductSellModalWidget::HandleCountryRowClicked);
 		}
 		RefreshAllEfficiencies();
 		SortCountriesByMode();
@@ -567,6 +575,10 @@ void UProductSellModalWidget::HandleSellClicked()
 
 	const FSellResult Result = TradePort->SellProduct(SelectedCountry, Item->Industry, Item->ProjectIndex, SelectedQuantity);
 	if (Result.QuantitySold <= 0) return;
+	if (USoundManagerSubsystem* SoundMgr = GetGameInstance() ? GetGameInstance()->GetSubsystem<USoundManagerSubsystem>() : nullptr)
+	{
+		SoundMgr->PlaySound(TEXT("Trade_Sale"));
+	}
 
 	// 모달의 인벤 캐시 동기화 — 외부 인벤 시스템과 합칠 때까지의 임시 처리
 	if (Items.IsValidIndex(SelectedItemIndex))
@@ -798,20 +810,6 @@ void UProductSellModalWidget::SetupCountrySortGroup()
 	UpdateSortButtonTexts();
 }
 
-void UProductSellModalWidget::HandleCountrySortChanged(UCommonButtonBase* SelectedButton, int32 ButtonIndex)
-{
-	UE_LOG(LogTemp, Warning, TEXT("[Modal] HandleCountrySortChanged — ButtonIndex=%d, IsEfficiency=%d, IsDemand=%d"),
-		ButtonIndex,
-		SelectedButton == SortEfficiencyBtn ? 1 : 0,
-		SelectedButton == SortDemandBtn ? 1 : 0);
-
-	if (SelectedButton == SortEfficiencyBtn)   CountrySortMode = ECountrySortMode::Efficiency;
-	else if (SelectedButton == SortDemandBtn)  CountrySortMode = ECountrySortMode::Demand;
-	else return;
-
-	SortCountriesByMode();
-}
-
 void UProductSellModalWidget::SortCountriesByMode()
 {
 	if (!CountryScrollBox || SpawnedCountryRows.Num() == 0) return;
@@ -991,18 +989,6 @@ void UProductSellModalWidget::HandleIndustryTabChanged(UCommonButtonBase* Select
 	else if (SelectedButton == TabElectronicsBtn)    IndustryFilter = ECompanyType::Electronics;
 	else if (SelectedButton == TabSemiconductorBtn)  IndustryFilter = ECompanyType::Semiconductor;
 	else if (SelectedButton == TabAutomobileBtn)     IndustryFilter = ECompanyType::Automobile;
-	else return;
-
-	RebuildInventoryList();
-	AutoSelectFirstOrSkeleton();
-}
-
-void UProductSellModalWidget::HandleSortChanged(UCommonButtonBase* SelectedButton, int32 ButtonIndex)
-{
-	if (SelectedButton == SortDefaultBtn)       SortMode = EProductSortMode::Default;
-	else if (SelectedButton == SortPriceBtn)    SortMode = EProductSortMode::Price;
-	else if (SelectedButton == SortQuantityBtn) SortMode = EProductSortMode::Quantity;
-	else if (SelectedButton == SortNameBtn)     SortMode = EProductSortMode::Name;
 	else return;
 
 	RebuildInventoryList();

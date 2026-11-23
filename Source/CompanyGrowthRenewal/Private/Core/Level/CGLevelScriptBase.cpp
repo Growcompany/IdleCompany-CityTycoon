@@ -2,7 +2,6 @@
 
 
 #include "Core/Level/CGLevelScriptBase.h"
-#include "Core/CGGameInstance.h"
 
 ACGLevelScriptBase::ACGLevelScriptBase()
 {
@@ -13,35 +12,10 @@ void ACGLevelScriptBase::Tick(float DeltaSeconds)
 	Super::Tick(DeltaSeconds);
 }
 
-void ACGLevelScriptBase::PostInitializeComponents()
-{
-	Super::PostInitializeComponents();
-
-    UWorld* World = GetWorld();
-    UE_LOG(LogTemp, Warning, TEXT("▶ World: %s"), *GetNameSafe(World));
-
-    if (!World)
-    {
-        UE_LOG(LogTemp, Error, TEXT("World is nullptr"));
-        return;
-    }
-
-    UGameInstance* BaseGI = World->GetGameInstance();
-    UE_LOG(LogTemp, Warning, TEXT("▶ BaseGI class: %s"), *GetNameSafe(BaseGI));
-
-    UCGGameInstance* CGGI = Cast<UCGGameInstance>(BaseGI);
-    if (!CGGI)
-    {
-        UE_LOG(LogTemp, Error, TEXT("Cast to UCGGameInstance Fail!"));
-        return;
-    }
-
-    UCGGameInstance* gameInstance = Cast<UCGGameInstance>(GetWorld()->GetGameInstance());
-	gameInstance->SetCurrentLevelScript(this);
-}
-
 void ACGLevelScriptBase::BeginPlay()
 {
+	// 엔진 BeginPlay 를 거쳐야 액터가 HasBegunPlay 상태가 되고 레벨 블루프린트의 Event BeginPlay 가 라우팅된다
+	Super::BeginPlay();
 }
 
 void ACGLevelScriptBase::BeginDestroy()

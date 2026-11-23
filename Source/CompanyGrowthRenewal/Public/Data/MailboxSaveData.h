@@ -4,6 +4,8 @@
 #include "Table/MissionTable.h"
 #include "MailboxSaveData.generated.h"
 
+class UTexture2D;
+
 USTRUCT(BlueprintType)
 struct FMailEntry
 {
@@ -23,7 +25,17 @@ struct FMailEntry
 	FText Body;
 
 	UPROPERTY(SaveGame)
+	FText PackageTitle;
+
+	UPROPERTY(SaveGame)
+	TSoftObjectPtr<UTexture2D> PackageIcon;
+
+	UPROPERTY(SaveGame)
 	TArray<FMissionReward> Rewards;
+
+	// 시스템 우편이 대신 전달하는 원래 보상의 서버 수령 출처(만료 퀘스트·종료 이벤트). 글로벌 메일은 SourceKey 가 출처다
+	UPROPERTY(SaveGame)
+	TArray<FString> RewardSources;
 
 	UPROPERTY(SaveGame)
 	int64 ReceivedUnix = 0;

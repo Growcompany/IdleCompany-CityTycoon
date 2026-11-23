@@ -40,5 +40,6 @@ struct FManufacturingResearchState
 {
     GENERATED_BODY()
     UPROPERTY(SaveGame, BlueprintReadOnly) int32 ProjectIndex = INDEX_NONE;
-    UPROPERTY(SaveGame, BlueprintReadOnly) double CompletedWorkSeconds = 0.0;
+    UPROPERTY(SaveGame, BlueprintReadOnly) double ElapsedSeconds = 0.0;
+    UPROPERTY(SaveGame, BlueprintReadOnly) TArray<double> Scores = {0., 0., 0.};
 };

@@ -2,6 +2,7 @@
 
 
 #include "Manager/EmployeeManager.h"
+#include "Utils/CGTimerUtils.h"
 #include "Manager/GameClockSubsystem.h"
 #include "Manager/EmployeeEquipmentManagerSubsystem.h"
 #include "Manager/MissionManagerSubsystem.h"
@@ -27,6 +28,7 @@
 #include "Manager/EmployeeEquipmentManagerSubsystem.h"
 #include "Manager/RecruitmentManagerSubsystem.h"
 #include "Manager/UIManagerSubsystem.h"
+#include "Manager/SoundManagerSubsystem.h"
 #include "Data/GameSaveData.h"
 #include "Data/EntitySaveData.h"
 #include "Table/BuildingData.h"
@@ -39,6 +41,17 @@ namespace
 {
     // 서버 카탈로그 reason — spendRules.json / consumeRules.json 과 바이트 단위로 같아야 한다(다르면 400)
     const FName ConsumeReason_PotentialReroll(TEXT("employee.potentialReroll"));
+
+    // 명함을 쓰기 전에 잠재 확률표(DT)가 있는지 본다 ― 없으면 ResetPotentialAbility 가 굴리지 못해 명함만 사라진다
+    bool HasPotentialRerollOdds(int32 EmployeeID)
+    {
+        if (UEmployeePotentialHelper::GetBaseRarityOdds().Num() > 0)
+        {
+            return true;
+        }
+        UE_LOG(LogTemp, Warning, TEXT("[EmployeeManager] 잠재 리롤 거부 - 잠재 확률표 없음(DT_GachaRarityOdds Potential_Main), 명함을 쓰지 않습니다. Employee=%d"), EmployeeID);
+        return false;
+    }
 }
 #include "Office/OfficeManager.h"
 #include "Office/WorkstationActorBase.h"
@@ -130,7 +143,7 @@ void UEmployeeManager::Deinitialize()
     FWorldDelegates::OnWorldCleanup.Remove(WorldCleanupHandle);
     WorldCleanupHandle.Reset();
 
-    if (UWorld* CurrentWorld = GetWorld()) CurrentWorld->GetTimerManager().ClearTimer(PortraitPreparationTimer);
+    if (FTimerManager* Timers = CGTimer::GetLive(GetWorld())) Timers->ClearTimer(PortraitPreparationTimer);
     if (PortraitLoadHandle) PortraitLoadHandle->CancelHandle();
     PortraitLoadHandle.Reset();
     PortraitAssetPaths.Reset();
@@ -189,53 +202,6 @@ void UEmployeeManager::EnsureDataTablesLoaded()
             }
         }
     }
-}
-
-bool UEmployeeManager::HireEmployee(EEmployeeDepartment Department, int32 EnhancementLevel)
-{
-    // 캡처 진행 중이면 거부
-    if (bPortraitCapturing)
-    {
-        UE_LOG(LogTemp, Warning, TEXT("Cannot hire: Portrait capture in progress"));
-        if (UUIManagerSubsystem* UIMgr = GetGameInstance()->GetSubsystem<UUIManagerSubsystem>())
-        {
-            UIMgr->ShowNotification(NSLOCTEXT("Notification", "ProcessingInProgress", "처리 중입니다. 잠시 후 다시 시도해주세요"), 3.0f, ENotificationType::Warning);
-        }
-        return false;
-    }
-
-    UCGGameInstance* GameInstance = Cast<UCGGameInstance>(GetGameInstance());
-    USpawnManager* SpawnManager = GetWorld()->GetSubsystem<USpawnManager>();
-
-    // 1. Employee 인스턴스 생성
-    FEmployeeInstance NewInstance = CreateEmployeeInstance(Department);
-
-    // 강화 레벨 적용
-    NewInstance.EnhancementLevel = EnhancementLevel;
-
-    EmployeeList.Add(NewInstance);
-
-    // 2. Portrait 촬영
-    EEmployeeRank Rank = UEmployeeTypeHelper::GetRankFromEnhancementLevel(NewInstance.EnhancementLevel);
-    FString EmployeeIDStr = FString::FromInt(NewInstance.EmployeeID);
-    CaptureEmployeePortrait(
-        EmployeeIDStr,
-        Rank,
-        NewInstance.Gender,
-        Department,
-        AFunnyOfficeworker::ResolveGachaTier(NewInstance)
-    );
-    UE_LOG(LogTemp, Warning, TEXT("Employee hired: Department=%d, EmployeeID=%d"),
-        static_cast<int32>(Department), NewInstance.EmployeeID);
-
-    // Employee 고용 시 즉시 저장
-    if (USaveLoadManager* SaveLoadManager = GetGameInstance()->GetSubsystem<USaveLoadManager>())
-    {
-        SaveLoadManager->SaveGameData();
-        UE_LOG(LogTemp, Log, TEXT("[EmployeeManager] Game data saved after hiring employee"));
-    }
-
-    return true;
 }
 
 FText UEmployeeManager::GetCapacityFullMessage()
@@ -349,7 +315,7 @@ bool UEmployeeManager::HireEmployeeFromCardInternal(const FEmployeeInstance& Car
         UE_LOG(LogTemp, Warning, TEXT("Cannot hire from card: Portrait capture in progress"));
         if (UUIManagerSubsystem* UIMgr = GetGameInstance()->GetSubsystem<UUIManagerSubsystem>())
         {
-            UIMgr->ShowNotification(NSLOCTEXT("Notification", "ProcessingInProgress", "처리 중입니다. 잠시 후 다시 시도해주세요"), 3.0f, ENotificationType::Warning);
+            UIMgr->ShowNotification(NSLOCTEXT("Notification", "ProcessingInProgress", "처리 중입니다. 잠시 후 다시 시도해 주세요"), 3.0f, ENotificationType::Warning);
         }
         return false;
     }
@@ -433,7 +399,6 @@ bool UEmployeeManager::FireEmployee(int32 EmployeeInstanceID)
     FGameSaveData Candidate;
     if (!SaveMgr->BuildCurrentSnapshot(Candidate)) return false;
     const int32 FiredBuildingIndex = EmployeeList[EmployeeIndex].AssignedBuildingIndex;
-    Candidate.EmployeeList.RemoveAll([EmployeeInstanceID](const FEmployeeInstance& Entry) { return Entry.EmployeeID == EmployeeInstanceID; });
     for (auto& OfficePair : Candidate.OfficeDataMap)
     {
         OfficePair.Value.EmployeeList.RemoveAll([EmployeeInstanceID](const FEmployeeInstance& Entry) { return Entry.EmployeeID == EmployeeInstanceID; });
@@ -473,32 +438,6 @@ bool UEmployeeManager::FireEmployee(int32 EmployeeInstanceID)
     }
     UE_LOG(LogTemp, Log, TEXT("[EmployeeManager] Fired employee and returned equipment atomically: %d"), EmployeeInstanceID);
     return true;
-}
-
-FEmployeeInstance UEmployeeManager::CreateEmployeeInstance(EEmployeeDepartment Department)
-{
-    FEmployeeInstance Instance;
-    Instance.EmployeeID = NextInstanceID++;
-    Instance.Gender = GenerateRandomGender();
-    Instance.SpawnRarity = ELootBoxRarity::Common;  // 비가챠(스타터 등) 직원은 Common 밴드 핸들
-    Instance.EmployeeName = GenerateRandomName(Instance.SpawnRarity);
-    Instance.Department = Department;
-	// 전달된 부서가 생산직능이면 그 직능 집중 프로필 시드 → 부서 재파생(동일). 운영/None이면 프로필 없음(부서 유지).
-	const EProductionDiscipline SeedDisc = DepartmentToDiscipline(Department);
-	if (SeedDisc != EProductionDiscipline::Count)
-	{
-		Instance.DisciplinePoints = MakeDisciplineProfile(SeedDisc, Instance.SpawnRarity);
-	}
-	SyncDerivedDepartment(Instance);
-
-	// 초기 스탯 — 총량 30 랜덤 분배(최소 3). 등급은 관여하지 않는다(뾰족함은 직능 총량 전담).
-	Instance.Stats = FEmployeeStats();
-	ApplyStatProfile(Instance.Stats, MakeStatProfile());
-    Instance.Level = 1;
-    Instance.EnhancementLevel = 0;  // 0 = 인턴부터 시작
-    Instance.HiredDate = FDateTime::Now();
-
-    return Instance;
 }
 
 bool UEmployeeManager::AssignEmployeeToBuilding(int32 EmployeeID, int32 BuildingIndex)
@@ -627,6 +566,13 @@ TArray<FEmployeeInstance> UEmployeeManager::GetUnassignedEmployeesInBuilding(int
 
 TArray<FEmployeeInstance> UEmployeeManager::GetActiveEmployeesInBuilding(int32 BuildingIndex) const
 {
+    TArray<FEmployeeInstance> Active;
+    ForEachActiveEmployeeInBuilding(BuildingIndex, [&Active](const FEmployeeInstance& Employee) { Active.Add(Employee); });
+    return Active;
+}
+
+void UEmployeeManager::ForEachActiveEmployeeInBuilding(int32 BuildingIndex, TFunctionRef<void(const FEmployeeInstance&)> Visitor) const
+{
     // 서버 시각이 무효면 로컬 UTC 로 떨어진다(GetServerNowUnix 계약). 여기서는 관대한 쪽이 안전하다 —
     // 서버가 영영 안 오면 직원이 책상에 못 돌아오는 것보다, 기여가 일찍 살아나는 편이 낫다. 수령은 어차피 잠긴다.
     int64 NowUnix = 0;
@@ -635,12 +581,14 @@ TArray<FEmployeeInstance> UEmployeeManager::GetActiveEmployeesInBuilding(int32 B
         if (const UGameClockSubsystem* Clock = GI->GetSubsystem<UGameClockSubsystem>()) NowUnix = Clock->GetServerNowUnix();
     }
 
-    TArray<FEmployeeInstance> Active;
-    for (const FEmployeeInstance& Employee : GetEmployeesInBuilding(BuildingIndex))
+    for (const FEmployeeInstance& Employee : EmployeeList)
     {
-        if (!UEmployeeTypeHelper::IsOnBusinessTrip(Employee, NowUnix)) Active.Add(Employee);
+        if (Employee.bIsAssigned && Employee.AssignedBuildingIndex == BuildingIndex
+            && !UEmployeeTypeHelper::IsOnBusinessTrip(Employee, NowUnix))
+        {
+            Visitor(Employee);
+        }
     }
-    return Active;
 }
 
 TArray<FEmployeeInstance> UEmployeeManager::GetEmployeesInBuilding(int32 BuildingIndex) const
@@ -655,7 +603,7 @@ TArray<FEmployeeInstance> UEmployeeManager::GetEmployeesInBuilding(int32 Buildin
         }
     }
 
-    UE_LOG(LogTemp, Log, TEXT("[EmployeeManager] Found %d employees in building index %d"), BuildingEmployees.Num(), BuildingIndex);
+    UE_LOG(LogTemp, Verbose, TEXT("[EmployeeManager] Found %d employees in building index %d"), BuildingEmployees.Num(), BuildingIndex);
     return BuildingEmployees;
 }
 
@@ -924,8 +872,26 @@ int64 UEmployeeManager::GetEnhanceCost(int32 EnhancementLevel)
     return static_cast<int64>(EnhanceCostBase * FMath::Pow(EnhanceCostGrowth, static_cast<float>(E)));
 }
 
+bool UEmployeeManager::IsTutorialFreeEnhance(int32 EnhancementLevel) const
+{
+    const UMissionManagerSubsystem* Missions = GetGameInstance() ? GetGameInstance()->GetSubsystem<UMissionManagerSubsystem>() : nullptr;
+    return Missions && IsTutorialFreeEnhance(Missions->GetActiveConditionType(), EnhancementLevel);
+}
+
+int64 UEmployeeManager::GetEffectiveEnhanceCost(int32 EnhancementLevel) const
+{
+    return IsTutorialFreeEnhance(EnhancementLevel) ? 0 : GetEnhanceCost(EnhancementLevel);
+}
+
 void UEmployeeManager::GetEnhanceOdds(int32 EnhancementLevel, float& OutSuccess, float& OutMaintain, float& OutDowngrade) const
 {
+    if (IsTutorialFreeEnhance(EnhancementLevel))
+    {
+        OutSuccess = 1.0f;
+        OutMaintain = 0.0f;
+        OutDowngrade = 0.0f;
+        return;
+    }
     OutSuccess = const_cast<UEmployeeManager*>(this)->GetBaseEnhanceChance(EnhancementLevel);
     const float Fail = 1.0f - OutSuccess;
     // ★0~5 실패=유지, ★6+ 실패=하락 (파괴 없음)
@@ -951,7 +917,8 @@ bool UEmployeeManager::EnhanceEmployee(int32 TargetEmployeeID)
     }
 
     UResourceItemManager* ResourceMgr = GetGameInstance()->GetSubsystem<UResourceItemManager>();
-    const int64 Cost = GetEnhanceCost(TargetEmployee->EnhancementLevel);
+    const bool bTutorialFree = IsTutorialFreeEnhance(TargetEmployee->EnhancementLevel);
+    const int64 Cost = bTutorialFree ? 0 : GetEnhanceCost(TargetEmployee->EnhancementLevel);
     if (!ResourceMgr || !ResourceMgr->HasResource(EResourceType::Money, Cost))
     {
         if (UUIManagerSubsystem* UIMgr = GetGameInstance()->GetSubsystem<UUIManagerSubsystem>())
@@ -962,9 +929,12 @@ bool UEmployeeManager::EnhanceEmployee(int32 TargetEmployeeID)
     }
 
     // bShouldSave=false + 지연 저장 — 연타 경로 (리롤/직능 리셋과 동일)
-    ResourceMgr->SpendResource(EResourceType::Money, Cost, /*bShouldSave=*/false);
+    if (Cost > 0)
+    {
+        ResourceMgr->SpendResource(EResourceType::Money, Cost, /*bShouldSave=*/false);
+    }
 
-    const float SuccessChance = GetBaseEnhanceChance(TargetEmployee->EnhancementLevel);
+    const float SuccessChance = bTutorialFree ? 1.0f : GetBaseEnhanceChance(TargetEmployee->EnhancementLevel);
     const bool bSuccess = FMath::FRand() <= SuccessChance;
 
     EEnhanceResult Result = EEnhanceResult::Maintain;
@@ -1018,10 +988,6 @@ FString UEmployeeManager::GenerateRandomName(ELootBoxRarity Rarity)
     return ComposeEmployeeName(Surname, Row->Handle, false, Language);
 }
 
-EEmployeeGender UEmployeeManager::GenerateRandomGender()
-{
-    return FMath::RandBool() ? EEmployeeGender::Male : EEmployeeGender::Female;
-}
 
 const FEmployeeHandleData* UEmployeeManager::PickNameRow(const FString& Language, ELootBoxRarity Rarity)
 {
@@ -1306,7 +1272,7 @@ void UEmployeeManager::FinishPortraitPreparation(FPortraitCaptureRequest Request
 {
     if ((PortraitLoadHandle && !PortraitLoadHandle->HasLoadCompleted())
         || !AFunnyOfficeworker::AreAppearanceAssetsReady(PortraitAssetPaths)) return;
-    if (UWorld* CurrentWorld = GetWorld()) CurrentWorld->GetTimerManager().ClearTimer(PortraitPreparationTimer);
+    if (FTimerManager* Timers = CGTimer::GetLive(GetWorld())) Timers->ClearTimer(PortraitPreparationTimer);
     StartPortraitCapture(Request, true);
     if (!bPortraitCapturing)
     {
@@ -1461,7 +1427,15 @@ void UEmployeeManager::StartPortraitCapture(const FPortraitCaptureRequest& Reque
         GetWorld()->GetTimerManager().SetTimer(*MaterialCheckTimerPtr,
             [WeakWorker, MaterialCheckTimerPtr, MaterialCheckCountPtr, MaxMaterialChecks, this]()
             {
-                if (!WeakWorker.IsValid()) return;
+                // 월드 타이머는 GameInstance 타이머라 맵이 바뀌어도 남는다 — 촬영 워커가 사라졌으면 스스로 끈다
+                if (!WeakWorker.IsValid())
+                {
+                    if (UWorld* TimerWorld = GetWorld())
+                    {
+                        TimerWorld->GetTimerManager().ClearTimer(*MaterialCheckTimerPtr);
+                    }
+                    return;
+                }
 
                 (*MaterialCheckCountPtr)++;
                 AOfficeworker* W = WeakWorker.Get();
@@ -1664,7 +1638,7 @@ bool UEmployeeManager::CanLevelUpEmployee(int32 EmployeeID) const
     return Employee && EmployeeTrainingRules::CanLevelUp(*Employee);
 }
 
-bool UEmployeeManager::LevelUpEmployee(int32 EmployeeID)
+bool UEmployeeManager::LevelUpEmployee(int32 EmployeeID, bool bPlaySound)
 {
     if (bTrainingTransactionInProgress) { return false; }
     TGuardValue<bool> TransactionGuard(bTrainingTransactionInProgress, true);
@@ -1697,7 +1671,7 @@ bool UEmployeeManager::LevelUpEmployee(int32 EmployeeID)
     OnEmployeeLevelUp.Broadcast(EmployeeID, NewLevel);
     OnEmployeeDisciplineChanged.Broadcast(EmployeeID);
     OnEmployeeStatsChanged.Broadcast(EmployeeID);
-    PlayLevelUpEffects(EmployeeID, NewLevel);
+    PlayLevelUpEffects(EmployeeID, NewLevel, bPlaySound);
     return true;
 }
 
@@ -1733,15 +1707,10 @@ bool UEmployeeManager::AllocateStatPoint(int32 EmployeeID, EEmployeeStatIndex St
     {
         FEmployeeInstance* Employee = FindEmployee(EmployeeID);
         if (!Employee) { return false; }
-        const FEmployeeInstance Previous = *Employee;
         if (!EmployeeTrainingRules::TryAllocateStatPoint(*Employee, Stat)) { return false; }
-        const double ExperienceAfterSpend = Employee->Experience;
-        if (!SaveMgr->SaveGameData())
-        {
-            EmployeeTrainingRules::RollbackPreservingEarnedExperience(*Employee, Previous, ExperienceAfterSpend);
-            return false;
-        }
     }
+    // 꾹 누르면 0.1초마다 들어오는 연타 경로 ― 강화와 같은 지연 저장(3초 스로틀)으로 묶는다
+    SaveMgr->RequestDeferredSave();
     OnEmployeeStatsChanged.Broadcast(EmployeeID);
     OnEmployeeStatPointAllocated.Broadcast(EmployeeID);
     return true;
@@ -1875,10 +1844,16 @@ float UEmployeeManager::GetQualityMultiplier(EQualityGrade Grade) const
 
 // ========== 레벨업 이펙트 ==========
 
-void UEmployeeManager::PlayLevelUpEffects(int32 EmployeeID, int32 NewLevel)
+void UEmployeeManager::PlayLevelUpEffects(int32 EmployeeID, int32 NewLevel, bool bPlaySound)
 {
     FEmployeeInstance* Employee = FindEmployee(EmployeeID);
     if (!Employee) return;
+
+    bool bPlayedLevelUpSound = false;
+    if (USoundManagerSubsystem* SoundManager = bPlaySound ? GetGameInstance()->GetSubsystem<USoundManagerSubsystem>() : nullptr)
+    {
+        bPlayedLevelUpSound = SoundManager->PlayActionSound(TEXT("Employee_LevelUp")) != nullptr;
+    }
 
     // 워커 위치에 Niagara 스폰 (미스폰 시 스킵)
     const TArray<AOfficeworker*> Workers = GetSpawnedWorkersInBuilding(Employee->AssignedBuildingIndex);
@@ -1906,7 +1881,7 @@ void UEmployeeManager::PlayLevelUpEffects(int32 EmployeeID, int32 NewLevel)
     {
         const FText Msg = FText::FromString(
             FString::Printf(TEXT("레벨 업! %s Lv.%d"), *Employee->EmployeeName, NewLevel));
-        UIMgr->ShowNotification(Msg, 2.5f, ENotificationType::Success);
+        UIMgr->ShowNotification(Msg, 2.5f, ENotificationType::Success, bPlaySound && !bPlayedLevelUpSound);
     }
 }
 
@@ -1921,6 +1896,11 @@ bool UEmployeeManager::RerollEmployeePotential(int32 EmployeeID, EItemType CubeT
     // 명함 3종 외 타입은 리롤 불가 (GetCubeCeiling 폴백값 Common과 구분해 여기서 명시적으로 걸러낸다).
     // 리터럴을 이 본문에 남긴다 — export_catalog.py 가 consumeRules.json 의 items 를 여기서 파싱한다
     if (CubeType != EItemType::BusinessCardPaper && CubeType != EItemType::BusinessCardGold && CubeType != EItemType::BusinessCardBlack)
+    {
+        return false;
+    }
+
+    if (!HasPotentialRerollOdds(EmployeeID))
     {
         return false;
     }
@@ -1949,7 +1929,10 @@ bool UEmployeeManager::ApplyPotentialRerollEffect(int32 EmployeeID, EItemType Cu
         UEmployeeTypeHelper::GetRankFromEnhancementLevel(Employee->EnhancementLevel));
     const ELootBoxRarity Ceiling = UEmployeePotentialHelper::GetCubeCeiling(CubeType);
 
-    UEmployeePotentialHelper::ResetPotentialAbility(Employee->PotentialAbility, Slots, Ceiling);
+    if (!UEmployeePotentialHelper::ResetPotentialAbility(Employee->PotentialAbility, Slots, Ceiling))
+    {
+        return false;
+    }
 
     if (USaveLoadManager* SaveLoadManager = GetGameInstance()->GetSubsystem<USaveLoadManager>())
     {
@@ -2008,6 +1991,13 @@ void UEmployeeManager::RequestPotentialReroll(int32 EmployeeID, EItemType CubeTy
 void UEmployeeManager::RequestPotentialReroll(int32 EmployeeID, EItemType CubeType, FOnCloudEconomyOpDone Done)
 {
     const FName ActionKey = PotentialRerollActionKey(EmployeeID);
+
+    // 서버가 명함을 소모한 뒤에는 되돌릴 길이 없다 ― 요청 전에 거절한다
+    if (!HasPotentialRerollOdds(EmployeeID))
+    {
+        Done.ExecuteIfBound(false, CloudErr::Internal);
+        return;
+    }
 
     UCloudEconomySubsystem* Cloud = GetCloudEconomy();
     if (!Cloud)

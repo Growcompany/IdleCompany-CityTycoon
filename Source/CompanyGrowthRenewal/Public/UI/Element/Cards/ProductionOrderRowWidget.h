@@ -11,13 +11,15 @@
 class UImage;
 class UBorder;
 class UCommonTextBlock;
+class UTexture2D;
+class UWidget;
 
 DECLARE_DELEGATE_OneParam(FOnOrderRowClicked, int32 /*OrderID*/);
 
 /**
  * UIE_ProductionOrderRow
  * 제작 시작 팝업 좌측 레일의 주문서 한 줄.
- * 커버 · 이름 · 등급 · 남은수량/개당시간 + "재료로 N개까지" 류 상한 힌트.
+ * 커버 · 이름 · 등급 · 남은수량/개당시간 + 특화 국가 또는 상한 힌트.
  *
  * 열어보기 전에 만들 수 있는 것이 골라지도록 상한을 행에서 미리 알려준다.
  */
@@ -35,11 +37,13 @@ public:
 	 * @param bInSupplyBound  재료 또는 제품 입력이 주문서보다 먼저 막는가
 	 * @param InProductInputName 제품 입력(칩)이 상한을 정했을 때 그 제품 이름, 그 밖에는 빈 FText.
 	 *                           이 자리에서 "재료"라고 쓰면 칩이 모자랄 때 광석을 캐러 간다.
-	 * @param InEffectiveTimePerUnitSec 현재 국가의 자동화 배율을 반영한 1개 생산 시간.
+	 * @param InEffectiveTimePerUnitSec 현재 국가의 자동화·제품 특화 배율을 반영한 1개 생산 시간.
+	 * @param InSpecialtyCountryName 제품 특화 국가의 DT 표시명. 특화가 없으면 빈 값.
+	 * @param InSpecialtyFlag 제품 특화 국가의 DT FlagIcon. 없으면 국기 칸을 접는다.
 	 */
 	void SetOrderData(const FProductionOrder& InOrder, int32 InMaxProducible,
 		EResourceType InBottleneck, bool bInSupplyBound, const FText& InProductInputName,
-		float InEffectiveTimePerUnitSec);
+		float InEffectiveTimePerUnitSec, const FText& InSpecialtyCountryName, UTexture2D* InSpecialtyFlag);
 
 	// 상한/병목만 다시 칠한다 — 자원이 바뀔 때마다 이름·커버·레시피를 다시 조회하지 않기 위해
 	// SetOrderData(정적 1회) 와 분리했다 (플레이북 "부분 갱신, 전체 rebuild 금지").
@@ -75,9 +79,18 @@ protected:
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
 	TObjectPtr<UCommonTextBlock> MetaText;
 
-	// 상한/불가 안내. 여유가 있으면 Collapsed (경고가 상시면 경고가 아니다)
+	// 부족/상한 안내가 제품 특화 국가 안내보다 우선한다.
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
 	TObjectPtr<UCommonTextBlock> HintText;
+
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
+	TObjectPtr<UWidget> HintRow;
+
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
+	TObjectPtr<UWidget> SpecialtyFlagBox;
+
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
+	TObjectPtr<UImage> SpecialtyFlagImage;
 
 	// 선택 표시 = 링 하나. 블루는 기능색이라 선택 상태에만 쓴다.
 	// ⚠ 좌측 액센트 바 재도입 금지 (2026-07-29 사용자 지시) — 링과 중복이고 라운드 실루엣과 충돌한다.
@@ -108,6 +121,9 @@ private:
 	int32 CachedOrderID = 0;
 	EQualityGrade CachedGrade = EQualityGrade::C;
 	int32 CachedRemaining = 0;
+	float CachedEffectiveTimePerUnitSec = 0.0f;
+	FText CachedSpecialtyCountryName;
+	bool bHasSpecialtyFlag = false;
 
 	void ApplyMetaLine(int32 InMaxProducible, EResourceType InBottleneck, bool bInSupplyBound, const FText& InProductInputName);
 };

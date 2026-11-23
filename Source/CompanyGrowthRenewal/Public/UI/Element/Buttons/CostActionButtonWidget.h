@@ -14,6 +14,7 @@ class UTextBlock;
 class UResourceWidget;
 class UCommonButtonBase;
 class UCommonButtonStyle;
+class UTexture2D;
 
 /** 비용 표시 + 활성/비활성 테두리 색을 갖는 업그레이드 버튼. */
 UCLASS()
@@ -103,7 +104,7 @@ public:
 
 	// bCheckAfford=true면 재화 잔량을 체크해서 자동 활성/비활성
 	UFUNCTION(BlueprintCallable, Category = "UpgradeBtn")
-	void SetCost(int64 Cost, EResourceType ResourceType, bool bCheckAfford = true);
+	virtual void SetCost(int64 Cost, EResourceType ResourceType, bool bCheckAfford = true);
 
 	// 비용 표시는 유지하고, 해당 재화의 잔량 변화만 구매 가능 상태에 반영한다.
 	void RefreshAffordability(EResourceType ResourceType, int64 AvailableAmount);
@@ -120,10 +121,16 @@ public:
 	// 비용이 없는 행동 버튼(공장 재고 수령 등) — 비용 칩만 접고 라벨은 남긴다.
 	// MaxLevel 축과 분리: 만렙은 "더 못 올림", 이건 "애초에 값을 안 치름"이라 의미가 다르다.
 	UFUNCTION(BlueprintCallable, Category = "UpgradeBtn")
-	void SetCostVisible(bool bVisible);
+	virtual void SetCostVisible(bool bVisible);
 
 	// 비용 칸에 금액 대신 문구(돈이 들지 않는 책상 강화의 「무료」 등). 빈 문구면 금액 표시로 돌아간다
 	void SetCostLabel(const FText& Label);
+
+	// 재화가 아닌 아이템(입장권 등)을 가격으로 보인다. 잔량 게이트는 끈다 — 쓸 수 있는지는 소유 화면이 SetEnabled 로 정한다
+	void SetCostItem(UTexture2D* Icon, int64 Count);
+
+	// 버튼이 꺼졌을 때 가격 칸도 같이 흐리게(opt-in — 부르지 않는 기존 소비처는 그대로)
+	void SetCostDimmed(bool bDimmed, float DimOpacity = 0.45f);
 
 	// 홀드 중 억제 — 초당 N회 펀치 노이즈 차단. 홀드 시작/종료에서 쌍으로 토글할 것
 	UFUNCTION(BlueprintCallable, Category = "UpgradeBtn")
@@ -169,6 +176,11 @@ private:
 	bool bPunchSuppressed = false;
 	bool bIsMaxLevel = false;
 	bool bExplicitEnableOverride = false;
+
+	// 런타임에 비용(SetCost/SetCostItem)을 받았는가 — 재구성 PreConstruct 가 저작 기본값으로 덮지 않게 한다
+	bool bHasRuntimeCost = false;
+	// SetCostVisible(false) 로 접힌 상태 — 비용 칩이 재구성 때 스스로 다시 펴지므로 NativeConstruct 가 되돌린다
+	bool bCostChipHidden = false;
 
 	float LastRejectFeedbackTime = -1000.f;
 	// 같은 탭의 누름이 이미 받아들여졌는가 ― 누름에서 산 뒤 오른 값으로 클릭을 다시 판정해 부족 안내를 띄우지 않게

@@ -34,11 +34,11 @@ struct FCountryMarketState;
  *  - CountryNameText   : "한국"
  *  - RecoveryText      : "+50/min" (분당 회복량)
  *  - CapacityText      : "750 / 1,000" (RatioText 와 동일 정보 — WBP 에서 둘 중 하나만 사용 권장)
- *  - HubBadge          : 무역 허브 별표 (USA/Singapore만 표시)
+ *  - HubBadge          : 무역 허브 별표 (USA만 표시)
  *  - EfficiencyText    : "+25%" (외부에서 SetEfficiencyDelta 로 전달)
  *  - IconImage         : 국기 아이콘 (DT_CountryInfo.FlagIcon 자동 로드)
  */
-UCLASS()
+UCLASS(meta=(DisableNativeTick))
 class COMPANYGROWTHRENEWAL_API UCountrySellRowWidget : public UUserWidget
 {
 	GENERATED_BODY()
@@ -147,6 +147,9 @@ private:
 	UPROPERTY()
 	bool bIsTradeHub = false;
 
+	// 화면에 붙기 전에 받은 선택도 NativeConstruct 가 다시 입힌다
+	bool bRowSelected = false;
+
 	UPROPERTY()
 	TObjectPtr<UCountryMarketManager> MarketMgr;
 
@@ -158,4 +161,6 @@ private:
 	void ApplyState(const FCountryMarketState& State);
 	void ApplyRatioVisuals(float Ratio);
 	void ApplyStaticTexts();
+	// 산업 미지정 행 — 이 국가의 가용 업종 평균 비율로 게이지를 채운다
+	void ApplyAverageRatio();
 };

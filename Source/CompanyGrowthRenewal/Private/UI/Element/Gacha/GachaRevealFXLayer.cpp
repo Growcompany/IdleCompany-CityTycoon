@@ -107,7 +107,6 @@ void UGachaRevealFXLayer::Init(UCanvasPanel* InFXCanvas, UCanvasPanel* InUnderCa
 		UE_LOG(LogTemp, Warning, TEXT("[GachaRevealFX] Init: FXCanvas 없음 ― 효과를 그리지 않는다"));
 		return;
 	}
-	FXCanvas = InFXCanvas;
 	UnderCanvas = InUnderCanvas ? InUnderCanvas : InFXCanvas;
 	PillarCanvas = InPillarCanvas;
 	SetSeed(static_cast<int32>(FPlatformTime::Cycles()));
@@ -288,7 +287,6 @@ void UGachaRevealFXLayer::Release()
 	CoverageCompositeMaterial = nullptr;
 	ShownKinds.Reset();
 	ShownSerials.Reset();
-	FXCanvas.Reset();
 	UnderCanvas.Reset();
 	PillarCanvas.Reset();
 	Sim.Clear();
@@ -934,7 +932,6 @@ void UGachaRevealFXLayer::Curtain(FLinearColor Color, float Peak, float Duration
 	CurtainState.Peak = Peak;
 	CurtainState.PeakAt = Shape == EGachaCurtainShape::Spot ? SpotCurtainPeakAt : LidCurtainPeakAt;
 	CurtainState.Color = Color;
-	CurtainShape = Shape;
 	const int32 TextureId = Shape == EGachaCurtainShape::Spot ? TexCurtainSpot : TexCurtainLid;
 	if (ScreenMulMIDs.IsValidIndex(0) && ScreenMulMIDs[0] && Textures[TextureId])
 	{

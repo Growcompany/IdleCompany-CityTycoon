@@ -32,7 +32,7 @@ void ULegacyWorldMapLayerWidget::NativeConstruct()
 		ResourceWidgets.Add(Type, Widget);
 		if (RMgr)
 		{
-			Widget->SetValue(RMgr->GetResourceAmount(Type));
+			Widget->SetOwnedValue(RMgr->GetResourceAmount(Type));
 		}
 	};
 
@@ -48,16 +48,20 @@ void ULegacyWorldMapLayerWidget::NativeConstruct()
 	}
 
 	// 나라 이름표 생성 (다음 프레임에 — CountryActor가 BeginPlay 완료 후)
-	GetWorld()->GetTimerManager().SetTimerForNextTick([this]()
+	CountryNameTimerHandle = GetWorld()->GetTimerManager().SetTimerForNextTick(FTimerDelegate::CreateWeakLambda(this, [this]()
 	{
 		CreateCountryNameWidgets();
-	});
+	}));
 
 	TableMgr = GI->GetSubsystem<UTableManagerSubsystem>();
 }
 
 void ULegacyWorldMapLayerWidget::NativeDestruct()
 {
+	if (UWorld* World = GetWorld())
+	{
+		World->GetTimerManager().ClearTimer(CountryNameTimerHandle);
+	}
 	if (UGameInstance* GI = GetWorld()->GetGameInstance())
 	{
 		if (UUIManagerSubsystem* UIMgr = GI->GetSubsystem<UUIManagerSubsystem>())
@@ -67,9 +71,24 @@ void ULegacyWorldMapLayerWidget::NativeDestruct()
 	}
 
 	ResourceWidgets.Empty();
-	CountryNameDatas.Empty();
+	ClearCountryNameWidgets();
 
 	Super::NativeDestruct();
+}
+
+void ULegacyWorldMapLayerWidget::ClearCountryNameWidgets()
+{
+	// 재구성 때 이름표를 새로 만들므로 캔버스에 남은 옛 이름표를 떼어 겹쳐 쌓이지 않게 한다
+	for (const FCountryNameData& Data : CountryNameDatas)
+	{
+		if (UCountryNameWidget* NameWidget = Data.NameWidget)
+		{
+			NameWidget->OnFlagClicked.Unbind();
+			NameWidget->OnFlagRejected.Unbind();
+			NameWidget->RemoveFromParent();
+		}
+	}
+	CountryNameDatas.Empty();
 }
 
 void ULegacyWorldMapLayerWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTime)
@@ -85,7 +104,7 @@ void ULegacyWorldMapLayerWidget::HandleResourceChanged(EResourceType Type, int64
 	{
 		if (*FoundWidget)
 		{
-			(*FoundWidget)->SetValue(NewValue);
+			(*FoundWidget)->SetOwnedValue(NewValue);
 		}
 	}
 }
@@ -104,6 +123,8 @@ void ULegacyWorldMapLayerWidget::CreateCountryNameWidgets()
 
 	TSubclassOf<UUserWidget> WidgetClass = LocalTableMgr->GetWidgetClass(EWidgetType::CountryName);
 	if (!WidgetClass) return;
+
+	ClearCountryNameWidgets();
 
 	// 레벨의 모든 CountryActor 찾기
 	TArray<AActor*> FoundActors;

@@ -90,6 +90,16 @@ protected:
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
 	UBorder* OddsDowngradeChip;
 
+	// 막대 아래 숫자 줄 ― 확률 값을 말하는 유일한 곳(막대 칸은 글자 없이 폭으로만 보인다, 0% 칸만 Collapsed)
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
+	UTextBlock* OddsSuccessNumber;
+
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
+	UTextBlock* OddsMaintainNumber;
+
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
+	UTextBlock* OddsDowngradeNumber;
+
 	// 성공 버스트 — 카드 뒤 골드 방사 글로우 (Glow_Oval, 코드 스케일+페이드)
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
 	UImage* BurstGlow;
@@ -208,6 +218,10 @@ private:
 
 	// 화면 셰이크 (-1 = 비활성) — 하락 전용, 루트 오버레이째 흔들기
 	float ShakeElapsed = -1.f;
+
+	// 틱이 매 프레임 만지는 이름 조회 위젯 — 트리 순회는 NativeConstruct 1회로 끝낸다(미배선 WBP 면 비어 있다)
+	TWeakObjectPtr<UWidget> ShakeTargetWidget;
+	TWeakObjectPtr<UWidget> LevelGlowWidget;
 
 	// 성공: 새 별 내리꽂기 (크게 나타나 빈 칸에 박힘 — 착지 순간 플래시/버스트/사운드)
 	float SlamElapsed = -1.f;

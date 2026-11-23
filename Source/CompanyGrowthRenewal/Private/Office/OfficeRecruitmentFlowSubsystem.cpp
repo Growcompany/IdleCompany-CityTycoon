@@ -4,6 +4,8 @@
 #include "Office/OfficeInterior.h"
 #include "Office/WorkstationActorBase.h"
 #include "Entity/Door/InteractiveDoorActor.h"
+#include "Manager/SoundManagerSubsystem.h"
+#include "Components/AudioComponent.h"
 #include "Entity/Officeworker/Officeworker.h"
 #include "Entity/Officeworker/FunnyOfficeworker.h"
 #include "Entity/Officeworker/EmployeeBehaviorComponent.h"
@@ -167,12 +169,14 @@ bool UOfficeRecruitmentFlowSubsystem::RequestRecruitment(EGachaTier Tier, int32 
 
 	bBusy = true;
 	bPaymentPending = true;
-	bPreparingAppearance = false;
 	bAppearanceWaitTimedOut = false;
 	bCommitted = false;
 	bCardsStarted = false;
 	bSkippingEntrance = false;
 	bSaveFailureReported = false;
+	SettlementNotice = FText::GetEmpty();
+	bSettlementRefunded = false;
+	CommitAttempts = 0;
 	CommitRetryElapsed = 0.f;
 	CardElapsed = 0.f;
 	SkipElapsed = 0.f;
@@ -201,6 +205,22 @@ bool UOfficeRecruitmentFlowSubsystem::RequestRecruitment(EGachaTier Tier, int32 
 
 void UOfficeRecruitmentFlowSubsystem::HandlePull(bool bOk, const TArray<FGachaResultData>& Results)
 {
+	if (!bBusy)
+	{
+		// 흐름이 이미 내려간 뒤(월드 정리) 도착한 결제 결과 ― 이 월드의 입력막·연출을 다시 세우지 않고 결제분 전부를 환급한다
+		UCGGameInstance* GI = UCGGameInstance::GetInstance();
+		URecruitmentManagerSubsystem* RecruitMgr = GI ? GI->GetSubsystem<URecruitmentManagerSubsystem>() : nullptr;
+		if (RecruitMgr && !Results.IsEmpty())
+		{
+			TArray<bool> NoneHired;
+			NoneHired.Init(false, Results.Num());
+			FRecruitRefundPlan RefundPlan;
+			const ERecruitRefundOutcome RefundOutcome = RecruitMgr->RefundUnhiredPulls(Results, NoneHired, RefundPlan);
+			UE_LOG(LogTemp, Warning, TEXT("[OfficeRecruitment] Pull result arrived after the flow closed; refund=%d units=%d"),
+				static_cast<int32>(RefundOutcome), RefundPlan.RefundUnits);
+		}
+		return;
+	}
 	bPaymentPending = false;
 	if (!bOk || Results.IsEmpty())
 	{
@@ -211,62 +231,146 @@ void UOfficeRecruitmentFlowSubsystem::HandlePull(bool bOk, const TArray<FGachaRe
 	PendingResults = Results;
 	Elapsed = 0.f;
 	AppearanceAssetPaths.Reset();
-	for (const FGachaResultData& Result : Results)
-		AFunnyOfficeworker::GatherAppearanceAssets(GetWorld()->GetGameInstance(),
-			Result.ResultEmployee.EmployeeID, Result.ResultEmployee.Gender, AppearanceAssetPaths);
-	AppearanceLoadHandle = AppearanceAssetPaths.IsEmpty() ? nullptr
-		: UAssetManager::GetStreamableManager().RequestAsyncLoad(AppearanceAssetPaths);
-	// 결제 콜백 프레임에 파츠 로드/메시 준비/실제 직원 스폰을 함께 몰지 않는다.
-	bPreparingAppearance = true;
+	// 결제 저장과 같은 프레임에 고용도 저장한다 ― 외형 로드를 기다리는 사이 종료되면 채용권만 사라진다. 외형 로드·워커 스폰은 저장 뒤 Tick 이 맡는다
+	CommitResults();
 }
 
 bool UOfficeRecruitmentFlowSubsystem::CommitResults()
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(OfficeRecruitment_CommitResults);
 	UGameInstance* GI = GetWorld()->GetGameInstance();
-	UEmployeeManager* EmpMgr = GI->GetSubsystem<UEmployeeManager>();
 	URecruitmentManagerSubsystem* RecruitMgr = GI->GetSubsystem<URecruitmentManagerSubsystem>();
 	USaveLoadManager* SaveMgr = GI->GetSubsystem<USaveLoadManager>();
-	if (!EmpMgr || !RecruitMgr || !SaveMgr || PendingResults.IsEmpty()) return false;
-	int32 SeatedCount = 0;
-	int32 BenchedCount = 0;
-	bool bAllHired = true;
-	for (const FGachaResultData& Result : PendingResults)
+	// 매니저·결과가 없어도 시도는 센다 ― 결제 뒤 입력막이 풀리는 길은 시도 상한 하나뿐이다
+	++CommitAttempts;
+	TArray<bool> HiredByRoll;
+	int32 HiredCount = CollectHiredRolls(HiredByRoll);
+	bool bPersisted = false;
+	if (RecruitMgr && SaveMgr)
 	{
-		const FEmployeeInstance* Employee = EmpMgr->GetEmployeeData(Result.ResultEmployee.EmployeeID);
-		bAllHired &= Employee && Employee->AssignedBuildingIndex == Result.TargetBuildingIndex;
-		if (Employee && Employee->bIsAssigned) ++SeatedCount;
-		else if (Employee) ++BenchedCount;
-	}
-	bool bSaved = false;
-	if (bAllHired)
-	{
-		// 이미 생성된 직원은 다시 고용하지 않고 저장만 재시도한다.
-		bSaved = SaveMgr->SaveGameData();
+		if (HiredCount < PendingResults.Num())
+		{
+			// 이미 고용된 직원은 중복 ID 로 일괄 전체가 거절되므로 빼고, 정원을 넘는 몫도 일괄 전체를 거절시키므로 남은 정원만큼만 요청한다
+			TArray<FGachaResultData> HireRequest;
+			for (int32 RollIndex = 0; RollIndex < PendingResults.Num(); ++RollIndex)
+				if (!HiredByRoll[RollIndex]) HireRequest.Add(PendingResults[RollIndex]);
+			HireRequest.SetNum(FRecruitCommitRules::HireRequestCount(HireRequest.Num(), RecruitMgr->GetFreeCapacity(BuildingIndex)));
+			if (!HireRequest.IsEmpty())
+			{
+				TGuardValue<bool> CommitGuard(bCommittingSeats, true);
+				int32 SeatedCount = 0;
+				int32 BenchedCount = 0;
+				bPersisted = RecruitMgr->ConfirmGachaHireBatch(HireRequest, Preferred.Get(), SeatedCount, BenchedCount, true);
+			}
+			HiredCount = CollectHiredRolls(HiredByRoll);
+		}
+		else
+		{
+			// 이미 생성된 직원은 다시 고용하지 않고 저장만 재시도한다.
+			bPersisted = SaveMgr->SaveGameData();
+		}
 		// 로스터에 이미 들어갔으니 이후 어떤 저장이든 함께 실린다 ― 저장 불능(용량 부족·저장 억제)에 입력·전환을 영구히 묶지 않는다.
-		if (!bSaved && bSaveFailureReported)
+		if (!bPersisted && bSaveFailureReported && HiredCount == PendingResults.Num())
 		{
 			SaveMgr->RequestDeferredSave();
-			bSaved = true;
+			bPersisted = true;
 		}
 	}
-	else
+
+	switch (FRecruitCommitRules::Decide(PendingResults.Num(), HiredCount, bPersisted, CommitAttempts))
 	{
-		TGuardValue<bool> CommitGuard(bCommittingSeats, true);
-		bSaved = RecruitMgr->ConfirmGachaHireBatch(PendingResults, Preferred.Get(), SeatedCount, BenchedCount, true);
-	}
-	if (!bSaved)
-	{
+	case ERecruitCommitStep::Committed:
+		// 전원 고용됐다 ― 환급 근거인 결제 영수증을 닫는다
+		if (RecruitMgr) RecruitMgr->CloseCommittedPull(PendingResults);
+		CompleteCommit();
+		return true;
+	case ERecruitCommitStep::Retry:
 		if (!bSaveFailureReported)
 		{
 			bSaveFailureReported = true;
-			UE_LOG(LogTemp, Error, TEXT("[OfficeRecruitment] Hire persistence pending; retrying without another payment"));
+			UE_LOG(LogTemp, Error, TEXT("[OfficeRecruitment] Hire commit pending (hired %d/%d, attempt %d/%d); retrying without another payment"),
+				HiredCount, PendingResults.Num(), CommitAttempts, FRecruitCommitRules::MaxAttempts);
 			if (UUIManagerSubsystem* UIMgr = GI->GetSubsystem<UUIManagerSubsystem>())
 				UIMgr->ShowNotification(NSLOCTEXT("OfficeRecruitment", "SaveRetry", "채용 결과 저장을 다시 시도하고 있습니다"), 4.f, ENotificationType::Failed);
 		}
 		return false;
+	default:
+		SettleCommitFailure(HiredByRoll);
+		return bCommitted;
 	}
+}
+
+int32 UOfficeRecruitmentFlowSubsystem::CollectHiredRolls(TArray<bool>& OutHiredByRoll)
+{
+	UEmployeeManager* EmpMgr = GetWorld()->GetGameInstance()->GetSubsystem<UEmployeeManager>();
+	OutHiredByRoll.Init(false, PendingResults.Num());
+	int32 HiredCount = 0;
+	for (int32 RollIndex = 0; RollIndex < PendingResults.Num(); ++RollIndex)
+	{
+		const FGachaResultData& Result = PendingResults[RollIndex];
+		const FEmployeeInstance* Employee = EmpMgr ? EmpMgr->GetEmployeeData(Result.ResultEmployee.EmployeeID) : nullptr;
+		OutHiredByRoll[RollIndex] = Employee && Employee->AssignedBuildingIndex == Result.TargetBuildingIndex;
+		if (OutHiredByRoll[RollIndex]) ++HiredCount;
+	}
+	return HiredCount;
+}
+
+void UOfficeRecruitmentFlowSubsystem::SettleCommitFailure(const TArray<bool>& HiredByRoll)
+{
+	UGameInstance* GI = GetWorld()->GetGameInstance();
+	URecruitmentManagerSubsystem* RecruitMgr = GI->GetSubsystem<URecruitmentManagerSubsystem>();
+	USaveLoadManager* SaveMgr = GI->GetSubsystem<USaveLoadManager>();
+	FRecruitRefundPlan RefundPlan;
+	const ERecruitRefundOutcome RefundOutcome = RecruitMgr
+		? RecruitMgr->RefundUnhiredPulls(PendingResults, HiredByRoll, RefundPlan, /*bShouldSave=*/false)
+		: ERecruitRefundOutcome::Failed;
+	// 고용분과 환급을 한 번에 저장한다. 실패하면 다음 저장에 함께 싣고 입력은 더 붙들지 않는다
+	if (SaveMgr && !SaveMgr->SaveGameData()) SaveMgr->RequestDeferredSave();
+
+	TArray<FGachaResultData> HiredResults;
+	for (int32 RollIndex = 0; RollIndex < PendingResults.Num(); ++RollIndex)
+		if (HiredByRoll.IsValidIndex(RollIndex) && HiredByRoll[RollIndex]) HiredResults.Add(PendingResults[RollIndex]);
+	const int32 UnhiredCount = PendingResults.Num() - HiredResults.Num();
+	const bool bRefunded = RefundOutcome == ERecruitRefundOutcome::Refunded;
+	UE_LOG(LogTemp, Error, TEXT("[OfficeRecruitment] Hire commit settled after %d attempts: hired=%d unhired=%d refund=%d units=%d"),
+		CommitAttempts, HiredResults.Num(), UnhiredCount, static_cast<int32>(RefundOutcome), RefundPlan.RefundUnits);
+
+	if (HiredResults.IsEmpty())
+	{
+		// 아무도 들어오지 못해 채용 창이 열린 채 남는다 ― 토스트는 창 제목을 가리므로 창 안 실패 문구가 안내한다
+		FinishEntrance();
+		OnRequestFinished.Broadcast(false, bRefunded ? FName(TEXT("HireFailedRefunded")) : FName(TEXT("HireFailedNotRefunded")));
+		return;
+	}
+
+	// 공개·입장은 실제로 고용된 직원만 받는다
+	PendingResults = MoveTemp(HiredResults);
+	if (UnhiredCount > 0)
+	{
+		bSettlementRefunded = bRefunded;
+		SettlementNotice = FText::Format(bRefunded
+			? NSLOCTEXT("OfficeRecruitment", "UnhiredRefunded", "채용하지 못한 직원 {0}명분 비용을 돌려드렸습니다")
+			: NSLOCTEXT("OfficeRecruitment", "UnhiredNotRefunded", "직원 {0}명은 채용하지 못했습니다"),
+			FText::AsNumber(UnhiredCount));
+	}
+	CompleteCommit();
+}
+
+void UOfficeRecruitmentFlowSubsystem::CompleteCommit()
+{
+	UGameInstance* GI = GetWorld()->GetGameInstance();
 	bCommitted = true;
+	int32 SeatedCount = 0;
+	int32 BenchedCount = 0;
+	if (UEmployeeManager* EmpMgr = GI->GetSubsystem<UEmployeeManager>())
+	{
+		for (const FGachaResultData& Result : PendingResults)
+		{
+			const FEmployeeInstance* Employee = EmpMgr->GetEmployeeData(Result.ResultEmployee.EmployeeID);
+			if (Employee && Employee->bIsAssigned) ++SeatedCount;
+			else if (Employee) ++BenchedCount;
+		}
+	}
 	// 고용 중 지급된 장비까지 준비한 뒤 입장 워커에 외형을 적용한다.
 	for (const FGachaResultData& Result : PendingResults)
 		AFunnyOfficeworker::GatherAppearanceAssets(GI, Result.ResultEmployee.EmployeeID,
@@ -278,7 +382,6 @@ bool UOfficeRecruitmentFlowSubsystem::CommitResults()
 	OnRequestFinished.Broadcast(true, NAME_None);
 	// 모달이 퇴장 연출을 마칠 때까지 문 입장을 미룬다(ReleaseEntrance 또는 안전 시한).
 	if (EntranceHold.OnCommitted()) BeginEntrance();
-	return true;
 }
 
 void UOfficeRecruitmentFlowSubsystem::BeginEntrance()
@@ -294,7 +397,11 @@ void UOfficeRecruitmentFlowSubsystem::BeginEntrance()
 	AOfficeGameMode* OfficeGM = GetWorld()->GetAuthGameMode<AOfficeGameMode>();
 	AOfficeInterior* Interior = OfficeGM ? OfficeGM->GetOfficeInterior() : nullptr;
 	Door = Interior ? Interior->GetRecruitmentDoor() : nullptr;
-	if (Door.IsValid()) Door->OpenDoor();
+	if (Door.IsValid() && Door->OpenDoorForRecruitment())
+	{
+		if (USoundManagerSubsystem* SoundMgr = GetWorld()->GetGameInstance()->GetSubsystem<USoundManagerSubsystem>())
+			DoorActionSound = SoundMgr->PlayActionSound(TEXT("Recruit_DoorOpen"));
+	}
 	Elapsed = 0.f;
 	UOfficeManager* OfficeMgr = GetWorld()->GetSubsystem<UOfficeManager>();
 	for (int32 Index = 0; Index < PendingResults.Num(); ++Index)
@@ -313,6 +420,14 @@ void UOfficeRecruitmentFlowSubsystem::BeginEntrance()
 		InputBlocker = SNew(SRecruitmentSkipInput)
 			.OnSkip(FSimpleDelegate::CreateUObject(this, &ThisClass::RequestSkipEntrance));
 		ViewportClient->AddViewportWidgetContent(InputBlocker.ToSharedRef(), 1001);
+	}
+	// 채용 창이 닫힌 뒤라 미고용 안내가 창 제목을 가리지 않는다
+	if (!SettlementNotice.IsEmpty())
+	{
+		if (UUIManagerSubsystem* UIMgr = GetWorld()->GetGameInstance()->GetSubsystem<UUIManagerSubsystem>())
+			UIMgr->ShowNotification(SettlementNotice, 4.f,
+				bSettlementRefunded ? ENotificationType::Warning : ENotificationType::Failed);
+		SettlementNotice = FText::GetEmpty();
 	}
 }
 
@@ -363,18 +478,10 @@ void UOfficeRecruitmentFlowSubsystem::PrepareArrivalWorker(int32 ArrivalIndex)
 void UOfficeRecruitmentFlowSubsystem::Tick(float DeltaTime)
 {
 	if (!bBusy || bPaymentPending) return;
-	if (bPreparingAppearance)
-	{
-		if ((AppearanceLoadHandle && !AppearanceLoadHandle->HasLoadCompleted())
-			|| !AFunnyOfficeworker::AreAppearanceAssetsReady(AppearanceAssetPaths)) return;
-		bPreparingAppearance = false;
-		CommitResults();
-		return;
-	}
 	if (!bCommitted)
 	{
 		CommitRetryElapsed += DeltaTime;
-		if (CommitRetryElapsed >= 1.f)
+		if (CommitRetryElapsed >= FRecruitCommitRules::RetryIntervalSeconds)
 		{
 			CommitRetryElapsed = 0.f;
 			CommitResults();
@@ -527,6 +634,8 @@ void UOfficeRecruitmentFlowSubsystem::RequestSkipEntrance()
 	if (!bBusy || !bCommitted || !bCardsStarted || EntranceHold.IsHeld() || bSkippingEntrance) return;
 	bSkippingEntrance = true;
 	SkipElapsed = 0.f;
+	if (UAudioComponent* ActiveSound = DoorActionSound.Get()) { ActiveSound->Stop(); if (IsValid(ActiveSound)) ActiveSound->DestroyComponent(); }
+	DoorActionSound.Reset();
 	if (Presentation) { Presentation->RemoveFromParent(); Presentation = nullptr; }
 	for (FArrival& Arrival : Arrivals)
 		if (Arrival.bWorkerPrepared) SettleArrivalWorker(Arrival);
@@ -576,10 +685,15 @@ void UOfficeRecruitmentFlowSubsystem::FinishEntrance()
 	if (AppearanceLoadHandle) AppearanceLoadHandle->CancelHandle();
 	AppearanceLoadHandle.Reset();
 	AppearanceAssetPaths.Reset();
-	bPreparingAppearance = false;
 	for (FArrival& Arrival : Arrivals) SettleArrivalWorker(Arrival);
 	if (Presentation) { Presentation->RemoveFromParent(); Presentation = nullptr; }
-	if (Door.IsValid()) Door->CloseDoor();
+	if (UAudioComponent* ActiveSound = DoorActionSound.Get()) { ActiveSound->Stop(); if (IsValid(ActiveSound)) ActiveSound->DestroyComponent(); }
+	DoorActionSound.Reset();
+	if (Door.IsValid() && Door->CloseDoorForRecruitment())
+	{
+		if (USoundManagerSubsystem* SoundMgr = GetWorld()->GetGameInstance()->GetSubsystem<USoundManagerSubsystem>())
+			DoorActionSound = SoundMgr->PlayActionSound(TEXT("Recruit_DoorClose"));
+	}
 	Door.Reset();
 	if (InputBlocker)
 	{
@@ -591,6 +705,7 @@ void UOfficeRecruitmentFlowSubsystem::FinishEntrance()
 	bPaymentPending = false;
 	bSkippingEntrance = false;
 	bCardsStarted = false;
+	SettlementNotice = FText::GetEmpty();
 	EntranceHold.Reset();
 	Arrivals.Reset();
 	PendingResults.Reset();
@@ -615,6 +730,8 @@ void UOfficeRecruitmentFlowSubsystem::ReleaseEntrance()
 void UOfficeRecruitmentFlowSubsystem::Deinitialize()
 {
 	FinishEntrance();
+	if (UAudioComponent* ActiveSound = DoorActionSound.Get()) { ActiveSound->Stop(); if (IsValid(ActiveSound)) ActiveSound->DestroyComponent(); }
+	DoorActionSound.Reset();
 	OnRequestFinished.Clear();
 	Super::Deinitialize();
 }

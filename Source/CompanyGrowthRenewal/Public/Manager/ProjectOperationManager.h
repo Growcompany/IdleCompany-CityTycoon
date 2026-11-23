@@ -3,8 +3,10 @@
 #include "CoreMinimal.h"
 #include "Subsystems/GameInstanceSubsystem.h"
 #include "Containers/Ticker.h"
+#include "Engine/TimerHandle.h"
 #include "Data/StageProgressData.h"
 #include "Data/OperationData.h"
+#include "Data/OperationAccelerationQuote.h"
 #include "Data/BuildingSaveData.h"
 #include "Data/ProjectReportData.h"
 #include "Enum/QualityGrade.h"
@@ -15,6 +17,10 @@
 class UResourceItemManager;
 class UTableManagerSubsystem;
 class UEmployeeManager;
+struct FCloudOpResult;
+struct FOperationAccelerationTransaction;
+struct FOperationRerunTransaction;
+namespace OperationAccelerationRules { struct FWindow; }
 
 // ===== Delegate Declarations =====
 
@@ -45,6 +51,16 @@ DECLARE_MULTICAST_DELEGATE_TwoParams(FOnBuildingIncomeStreamed, int32, int64);
 // 명시적 금고 수거(오프라인 리포트·운영 종료 자동 수령)에서만 방송 — 틱 적립은 타지 않는다.
 // 비-dynamic = BP 구독 봉쇄. 퀘스트 카운터처럼 "1회 = 1행동" 인 원장이 초당 가산되면 안 되는 신호 전용.
 DECLARE_MULTICAST_DELEGATE_OneParam(FOnStoredRevenueCollected, int64);
+
+// 건물의 재출시 상태
+enum class ERerunState : uint8
+{
+	NoRecord,          // 출시 기록이 없다
+	Idle,              // 놀고 있다 ― 재출시권을 쓸 수 있다
+	Running,           // 재출시 중
+	PausedOperating,   // 새 프로젝트 운영 중 ― 남은 재출시 시간은 운영이 끝나면 이어진다
+	PausedDeveloping,  // 그 사무실에서 개발 중 ― 남은 재출시 시간은 개발이 끝나면 이어진다
+};
 
 // 한 건물의 한 틱 지급 결과 — 연출과 무관한 순수 산식(가시성 인자를 받지 않는 것이 계약이다)
 struct FOperationTickPayout
@@ -148,6 +164,19 @@ public:
 	// StartOperation 과 같은 초기 운영값을 읽기 전용으로 계산한다.
 	FOperationLaunchForecast GetLaunchForecast(const FStageProgressData& StageData, int32 BuildingID) const;
 
+	FOperationAccelerationQuote GetAccelerationQuote(int32 BuildingID, bool bAllRemaining) const;
+	/**
+	 * 로컬 경제: 저장까지 끝낸 뒤 true. 서버 경제: 저널을 저장하고 `POST /operation/accelerate` 를 보낸 뒤 true ―
+	 * OutPayout 은 견적이고, 가속권 차감은 응답 state, 운영 적용·자금 지급은 응답의 서버 지급액으로 확정된다.
+	 */
+	bool TryAccelerateOperation(const FOperationAccelerationQuote& PresentedQuote, bool bAllRemaining, FText& OutError, int64* OutPayout = nullptr);
+
+	/** 서버 경제: 저널에 남은 운영 가속을 같은 opId 로 다시 보낸다. 경제가 준비될 때 UCloudEconomySubsystem 이 부른다 */
+	void ResumePendingServerAccelerations();
+
+	/** 서버가 아직 확정하지 않은 가속이 걸린 건물인가 ― 그동안 새 가속을 막는다 */
+	bool HasPendingServerAcceleration(int32 BuildingID) const;
+
 	/**
 	 * 운영 종료 (수동 종료 또는 수명 만료)
 	 * @param OperationIndex 운영 인덱스
@@ -244,6 +273,51 @@ public:
 	// 회사 전체 = Σ빌딩 표시순수익. Money 툴팁 드릴다운이 클릭 시 조회.
 	double GetCompanyNetPerSec() const;
 
+	// ===== 재출시 (내부 식별자는 Rerun) =====
+	// 재출시권 1장 = 그 건물 최고 출시작의 운영 1회분. 돈만 벌고 개발·출시 보상·결산은 없다.
+
+	// 한 번에 쓸 수 있는 재출시권 상한(서버 소모 규칙 maxPerOp 과 같은 값 ― 카탈로그 생성기가 이 줄을 읽는다)
+	static constexpr int32 MaxRerunTicketsPerOp = 30;
+
+	DECLARE_DELEGATE_OneParam(FOnRerunTicketUsed, bool /*bApplied*/);
+	// 재출시 시작·종료·자동 스위치 변경. 전체 스위치 변경은 INDEX_NONE.
+	DECLARE_MULTICAST_DELEGATE_OneParam(FOnRerunChanged, int32 /*BuildingID*/);
+	FOnRerunChanged OnRerunChanged;
+	// 아이템 소모 경로의 reason. 서버 소모 규칙 카탈로그와 같은 문자열이어야 한다.
+	static FName GetRerunConsumeReason();
+	// 본사 레벨이 재출시 해금 레벨(DT_MenuUnlock.RerunTicket)에 닿았는가
+	bool IsRerunUnlocked() const;
+	// 재출시권 Count 장을 쓸 수 있는가. 못 쓰면 OutReason 에 플레이어에게 보일 이유를 담는다.
+	bool CanUseRerunTicket(int32 BuildingID, FText& OutReason, int32 Count = 1) const;
+	// 재출시권 Count 장을 소모하고 운영 Count 회분 시간을 더한다. 서버 경제에서는 소모 응답이 온 뒤에 적용한다.
+	void RequestUseRerunTicket(int32 BuildingID, int32 Count, FOnRerunTicketUsed Done);
+	// 지금 이 건물에 쓸 수 있는 최대 장수(보유·한 번 상한). 쓸 수 없으면 0.
+	int32 GetMaxUsableRerunTickets(int32 BuildingID) const;
+	// Count 장을 썼을 때 받을 돈(핫타임 제외, 현재 강화·직원 배율 기준)
+	double GetRerunPreviewRevenue(int32 BuildingID, int32 Count) const;
+	// 건물의 재출시 상태
+	ERerunState GetRerunState(int32 BuildingID) const;
+	// 이번 재출시(자동으로 이어진 것 포함)에 지금까지 번 돈
+	double GetRerunEarnedThisRun(int32 BuildingID) const;
+	// 출시 기록이 있는 건물 ― 초당 재출시 수익이 높은 순
+	void GetRerunBuildings(TArray<int32>& OutBuildingIDs) const;
+	// 자동 재출시 스위치 ― 전체와 건물별이 모두 켜져 있으면 끝날 때마다 1장씩 쓴다
+	bool IsRerunAutoMasterEnabled() const;
+	void SetRerunAutoMasterEnabled(bool bEnabled);
+	bool IsRerunAutoEnabled(int32 BuildingID) const;
+	void SetRerunAutoEnabled(int32 BuildingID, bool bEnabled);
+	/** 서버 경제에서 저장된 재출시 거래를 같은 opId 로 다시 보낸다. */
+	void ResumePendingServerReruns();
+	// 남은 재출시 시간(초)
+	float GetRerunRemainingSeconds(int32 BuildingID) const;
+
+	// 지금 재출시 수익이 들어오는 건물인가 ― 남은 재출시 시간이 있고, 운영 중이 아니며, 그 사무실에서 개발 중이 아니다.
+	bool IsRerunActive(int32 BuildingID) const;
+	// 재출시 초당 수익(핫타임 제외). 기록이 없으면 0. 조건(IsRerunActive)은 보지 않는다 ― 오프라인 정산도 이 값을 쓴다.
+	float GetRerunRatePerSecond(int32 BuildingID) const;
+	// 재출시 기준 기록. 없으면 nullptr.
+	const FBestLaunchRecord* GetBestLaunchRecord(int32 BuildingID) const;
+
 	// ===== Query =====
 
 	/**
@@ -311,16 +385,6 @@ public:
 	 */
 	UFUNCTION(BlueprintPure, Category = "Operation|Query")
 	float GetStoredRevenue(int32 BuildingID) const;
-
-	// ===== 백로그 제품 등록 =====
-
-	// 클리어 완료 제품을 백로그에 추가 — 자동 순익 엔트리 생성 및 세이브
-	void AddBacklogProduct(const FStageProgressData& StageData, int32 BuildingID);
-
-	// ===== 백로그 순익 계산 (Phase 1, double) =====
-	double ComputeProductNetPerSec(const FBacklogProductEntry& E, const FDateTime& NowUtc) const;
-	double ComputeBuildingNetPerSec(int32 BuildingID, const FDateTime& NowUtc) const;
-	double ComputeBuildingAccrual(int32 BuildingID, const FDateTime& FromUtc, const FDateTime& ToUtc) const;
 
 	// ===== Calculations =====
 
@@ -522,6 +586,49 @@ private:
 	// UpdateOperations 순회 동안 모으는 틱 합계. 건물마다 StoreResource 를 부르면
 	// 건물 80개에서 초당 80회 재화 브로드캐스트가 나가 HUD 가 그만큼 갱신된다.
 	int64 PendingTickPayout = 0;
+	bool bAccelerationInProgress = false;
+
+	// 가속 창 1개를 운영·세이브에 확정한다. TicketsToDeduct = 로컬 경제만(서버 경제는 응답 state 가 차감을 싣는다),
+	// JournalOpId = 같은 스냅샷에서 지울 서버 저널
+	bool CommitAccelerationWindow(int32 Index, const FOperationData& Before, const OperationAccelerationRules::FWindow& Window,
+		int32 TicketsToDeduct, const FString& JournalOpId, FText& OutError);
+	bool BeginServerAcceleration(const FOperationData& Before, const OperationAccelerationRules::FWindow& Window,
+		bool bAllRemaining, FText& OutError);
+	void DispatchServerAcceleration(const FOperationAccelerationTransaction& Transaction);
+	void FinishServerAcceleration(const FString& OpId, int32 BuildingID, const FCloudOpResult& Result);
+	void ApplyServerAcceleration(const FOperationAccelerationTransaction& Transaction, const FCloudOpResult& Result);
+	void RemoveServerAccelerationJournal(const FString& OpId);
+	void ScheduleServerAccelerationRetry();
+	bool CommitRerunTicket(int32 BuildingID, float AddedSeconds, int32 TicketCount, bool bConsumeLocalTicket, const FString& JournalOpId);
+	bool HasPendingServerRerun(int32 BuildingID) const;
+	bool BeginServerRerun(int32 BuildingID, float AddedSeconds, int32 TicketCount, FOnRerunTicketUsed Done);
+	// 자리를 비운 동안 쓴 재출시권을 차감한다(로컬 경제는 바로, 서버 경제는 저널로)
+	void ProcessOfflineRerunDebt();
+	// 자동 재출시 ― 놀고 있는 대상 건물에 재출시권 1장씩(벌이가 좋은 건물부터)
+	void TickAutoRerun();
+	// 이번 재출시가 끝났고 이어지지 않으면 번 돈을 알린다
+	void NotifyRerunEnded(int32 BuildingID, double Earned);
+	bool WillAutoRerunContinue(int32 BuildingID) const;
+	TSet<int32> AutoRerunRequestsInFlight;
+	void DispatchServerRerun(const FOperationRerunTransaction& Transaction);
+	void FinishServerRerun(const FString& OpId, int32 BuildingID, const FCloudOpResult& Result);
+	bool RemoveServerRerunJournal(const FString& OpId);
+	void CompleteServerRerun(const FString& OpId, bool bApplied);
+	void ScheduleServerRerunRetry();
+	TSet<int32> ServerRerunsInFlight;
+	TMap<FString, FOnRerunTicketUsed> ServerRerunCallbacks;
+	int32 ServerRerunRetryAttempt = 0;
+	FTimerHandle ServerRerunRetryTimer;
+
+#if WITH_DEV_AUTOMATION_TESTS
+	friend class FCGROperationRerunTransactionTest;
+	friend class FCGROperationRerunAutoTest;
+#endif
+
+	// 서버 응답을 기다리는 건물 ― 견적 시점과 적용 시점 사이에 운영이 흐르지 않게 이 동안 틱을 멈춘다
+	TSet<int32> ServerAccelerationsInFlight;
+	int32 ServerAccelerationRetryAttempt = 0;
+	FTimerHandle ServerAccelerationRetryTimer;
 
 	// FTSTicker 델리게이트 핸들
 	FTSTicker::FDelegateHandle TickDelegateHandle;
@@ -545,8 +652,11 @@ private:
 
 	// ===== Building 데이터 접근 (수익 저장/피로도) =====
 
-	// BuildingID로 OfficeSaveData 조회
+	// BuildingID로 OfficeSaveData 조회 — 없으면 만든다(쓰기 경로 전용)
 	FOfficeSaveData* GetOfficeSaveDataByBuildingID(int32 BuildingID) const;
+
+	// 읽기 전용 조회 — 없으면 nullptr. 조회만으로 세이브에 빈 엔트리가 생기지 않게 한다.
+	const FOfficeSaveData* FindOfficeSaveDataByBuildingID(int32 BuildingID) const;
 
 	// BuildingID로 저장된 수익 수령.
 	// bSaveImmediately=false 는 전 건물 순회 호출처 전용 — 건물마다 전체 스냅샷+디스크 쓰기를 돌지 않게 한다(저장은 호출처가 1회).
@@ -561,8 +671,10 @@ private:
 	// 빌딩별 스탯 보너스 캐시(체력+수익보너스) — 이벤트 기반 무효화. 매 tick 순회 비용 회피.
 	mutable TMap<int32, float> CachedStatBonus;
 
-	// 백로그 소수점 수익 누적 버퍼 (매 틱 분수 누락 방지 — 1.0 초과 시 정산)
-	TMap<int32, double> EarningsBuffer;
+	// 재출시 1원 미만 잔돈 버퍼(건물별). 저장하지 않는다.
+	TMap<int32, double> RerunPendingPayout;
+	void UpdateRerunStreams(float DeltaTime);
+	void RecordBestLaunch(const FOperationData& Operation, ECompanyType Industry);
 
 	// 기본 상수
 	// BaseVaultCapacity는 ABuildingBaseActor::BaseVaultCapacity 참조
@@ -572,4 +684,7 @@ private:
 
 	// 운영 완료 시 결산서 생성
 	void GenerateReport(const FOperationData& CompletedOperation);
+	FProjectReportData BuildReport(const FOperationData& CompletedOperation, ECompanyType Industry) const;
+	double GetUndecayedOperationRate(const FOperationData& Operation) const;
+	float CalculateCurrentOperationRate(const FOperationData& Operation) const;
 };

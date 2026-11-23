@@ -16,13 +16,14 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 	"CGR.Pitch.ExpectedQuality",
 	EAutomationTestFlags::ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
-// 단일 직능 프로젝트 + 그 직능만 가진 직원 1명 = 배분이 100% 라 got 을 손으로 역산할 수 있다.
+// 그 직능만 가진 직원 1명 = 주 직능 하나에만 기여하므로 got 을 손으로 역산할 수 있다.
 static FEstimateWorkerInput MakeSoloWorker(int32 Level, int32 Slot, int32 Points)
 {
 	FEstimateWorkerInput W;
 	W.Level = Level;
 	W.DisciplinePoints.Init(0, 6);
 	W.DisciplinePoints[Slot] = Points;
+	W.PrimarySlot = Slot;
 	return W;
 }
 
@@ -45,17 +46,13 @@ bool FCGRExpectedQualityTest::RunTest(const FString& Parameters)
 	const float TargetBase = FStageProgressData::ComputeDisciplineTargetBase(R1, R2, R3);
 	const float Target = FStageProgressData::ComputeDisciplineTarget(5, 5, TargetBase);
 	{
-		// 주 직능이 활성 목록에 없어도 현재 프로젝트의 업무를 배분한다.
+		// 주 직능이 활성 목록에 없으면 다른 직능을 돕지 않는다 — 그 직능 전망은 0, 출시 위험.
 		TArray<FEstimateWorkerInput> Roster;
 		Roster.Add(MakeSoloWorker(1, 0, 20));
-		const float ActiveAffinity = UOfficeStageProgressManager::DisciplineAffinity(0);
-		const float PerSec = UEmployeeTypeHelper::CalculateBaseOutput(1)
-			* UEmployeeBehaviorComponent::ScoreNormInterval * ActiveAffinity;
 		const FProjectOutlookEstimate Outlook = FStageProgressData::EstimateProjectOutlook(
-			Roster, Weights, R1, R2, R3, Target / PerSec, 1.f);
-		TestTrue(TEXT("주 직능 부재 시에도 예상 점수가 발생"), Outlook.ExpectedDisciplineScores[1] > 0.f);
-		TestTrue(TEXT("주 직능 부재 시 활성 직능으로 전량 배분"),
-			FMath::IsNearlyEqual(Outlook.ExpectedDisciplineScores[1], Target, 0.01f));
+			Roster, Weights, R1, R2, R3, 600.f, 1.f);
+		TestEqual(TEXT("주 직능 부재 시 활성 직능 예상 점수는 0"), Outlook.ExpectedDisciplineScores[1], 0.f);
+		TestTrue(TEXT("주 직능 부재 시 출시 위험"), Outlook.bGateRisk);
 	}
 
 	{
@@ -204,38 +201,40 @@ bool FCGRExpectedQualityTest::RunTest(const FString& Parameters)
 		TestEqual(TEXT("상한 2.0 클램프"), Q, 2.0f);
 	}
 	{
-		// 캡은 **직능별**이다 — 주력 직능을 목표의 4배로 채워도 방치 직능의 미달을 못 메운다.
-		// 직능별 Min(,2.0) 이 빠지면 (4 + 0.16)/2 = 2.08 을 바깥 클램프가 2.0 으로 만들어 조용히 통과한다.
+		// 캡은 **직능별**이다 — 주력 직능을 목표의 4배로 채워도 약한 직능의 미달을 못 메운다.
+		// 직능별 Min(,2.0) 이 빠지면 (4 + 0.19)/2 = 2.1 을 바깥 클램프가 2.0 으로 만들어 조용히 통과한다.
 		TArray<int32> TwoW; TwoW.Init(0, 6); TwoW[0] = 5; TwoW[1] = 5;
-		TArray<FEstimateWorkerInput> Roster; Roster.Add(MakeSoloWorker(1, 0, 20));
+		TArray<FEstimateWorkerInput> Roster;
+		Roster.Add(MakeSoloWorker(1, 0, 20));
+		Roster.Add(MakeSoloWorker(1, 1, 10));
+		Roster[1].OutputScale = 0.1f;
 		const float AffHi = UOfficeStageProgressManager::DisciplineAffinity(20);
-		const float AffLo = UOfficeStageProgressManager::DisciplineAffinity(0);
-		const float ShareHi = AffHi * AffHi / (AffHi + AffLo);
-		const float ShareLo = AffLo * AffLo / (AffHi + AffLo);
+		const float AffLo = UOfficeStageProgressManager::DisciplineAffinity(10) * 0.1f;
 		const float PerSec = UEmployeeTypeHelper::CalculateBaseOutput(1)
 			* UEmployeeBehaviorComponent::ScoreNormInterval;
-		const float OverDuration = 4.f * Target / (PerSec * ShareHi);
-		const float ExpectedQ = (2.0f + 4.f * ShareLo / ShareHi) / 2.f;
+		const float OverDuration = 4.f * Target / (PerSec * AffHi);
+		const float ExpectedQ = (2.0f + 4.f * AffLo / AffHi) / 2.f;
 		TestEqual(TEXT("캡은 직능별 — 초과분이 미달 직능을 못 메운다"),
 			FStageProgressData::EstimateProjectOutlook(
 				Roster, TwoW, R1, R2, R3, OverDuration, 1.f).ExpectedQuality,
 			ExpectedQ, 0.001f);
 	}
 	{
-		// weight 가중평균 + 목표의 가중 비례성. 단순평균이면 (1.0+0.2)/2 = 0.6,
-		// 목표가 가중치에 비례하지 않으면 낮은 가중 직능 달성률이 0.2 가 아니라 0.04 가 된다 — 둘 다 어긋난다.
+		// weight 가중평균 + 목표의 가중 비례성. 단순평균이면 (1.0+0.24)/2 = 0.62,
+		// 목표가 가중치에 비례하지 않으면 낮은 가중 직능 달성률이 0.24 가 아니라 0.05 가 된다 — 둘 다 어긋난다.
 		TArray<int32> UnevenW; UnevenW.Init(0, 6); UnevenW[0] = 5; UnevenW[1] = 1;
-		TArray<FEstimateWorkerInput> Roster; Roster.Add(MakeSoloWorker(1, 0, 20));
+		TArray<FEstimateWorkerInput> Roster;
+		Roster.Add(MakeSoloWorker(1, 0, 20));
+		Roster.Add(MakeSoloWorker(1, 1, 10));
+		Roster[1].OutputScale = 0.1f;
 		const float AffHi = UOfficeStageProgressManager::DisciplineAffinity(20);
-		const float AffLo = UOfficeStageProgressManager::DisciplineAffinity(0);
-		const float ShareHi = AffHi * AffHi / (AffHi + AffLo);
-		const float ShareLo = AffLo * AffLo / (AffHi + AffLo);
+		const float AffLo = UOfficeStageProgressManager::DisciplineAffinity(10) * 0.1f;
 		const float PerSec = UEmployeeTypeHelper::CalculateBaseOutput(1)
 			* UEmployeeBehaviorComponent::ScoreNormInterval;
 		const float TargetHi = FStageProgressData::ComputeDisciplineTarget(5, 5, TargetBase);
 		const float TargetLo = FStageProgressData::ComputeDisciplineTarget(1, 5, TargetBase);
-		const float ExactDuration = TargetHi / (PerSec * ShareHi);
-		const float RateLo = (PerSec * ExactDuration * ShareLo) / TargetLo;
+		const float ExactDuration = TargetHi / (PerSec * AffHi);
+		const float RateLo = (PerSec * ExactDuration * AffLo) / TargetLo;
 		const float ExpectedQ = (1.0f * 5 + RateLo * 1) / 6.f;
 		TestEqual(TEXT("가중치 5:1 가중평균"),
 			FStageProgressData::EstimateProjectOutlook(
@@ -285,36 +284,22 @@ bool FCGRExpectedQualityTest::RunTest(const FString& Parameters)
 				1.0f, 0.01f));
 	}
 	{
-		// 2직능 프로젝트, 총 포인트는 같고 배분만 다른 두 직원.
+		// 2직능 프로젝트 — 다른 직능 포인트가 있어도 주 직능 밖에는 기여하지 않는다.
+		// 담당자 없는 직능은 0 이라 출시 위험, 그 직능 담당을 한 명 더 두면 통과한다.
 		TArray<int32> TwoW; TwoW.Init(0, 6); TwoW[0] = 5; TwoW[1] = 5;
-		FEstimateWorkerInput Spec; Spec.Level = 1; Spec.DisciplinePoints.Init(0, 6);
-		Spec.DisciplinePoints[0] = 20;
 		FEstimateWorkerInput Flat; Flat.Level = 1; Flat.DisciplinePoints.Init(0, 6);
-		Flat.DisciplinePoints[0] = 10; Flat.DisciplinePoints[1] = 10;
-		TArray<FEstimateWorkerInput> A; A.Add(Spec);
-		TArray<FEstimateWorkerInput> B; B.Add(Flat);
+		Flat.DisciplinePoints[0] = 10; Flat.DisciplinePoints[1] = 10; Flat.PrimarySlot = 0;
+		TArray<FEstimateWorkerInput> Solo; Solo.Add(Flat);
+		const FProjectOutlookEstimate SoloOutlook = FStageProgressData::EstimateProjectOutlook(
+			Solo, TwoW, R1, R2, R3, 15.f, 1.f);
+		TestTrue(TEXT("주 직능에는 기여한다"), SoloOutlook.ExpectedDisciplineScores[0] > 0.f);
+		TestEqual(TEXT("부 직능 포인트가 있어도 주 직능 밖은 0"), SoloOutlook.ExpectedDisciplineScores[1], 0.f);
+		TestTrue(TEXT("담당자 없는 직능은 출시 위험"), SoloOutlook.bGateRisk);
 
-		// 전문화의 대가 = 방치한 직능이 최소선(목표 절반)에 못 미쳐 출시 게이트가 막힌다.
-		TestTrue(TEXT("전문화는 방치 직능이 게이트에 걸린다"),
-			FStageProgressData::EstimateProjectOutlook(
-				A, TwoW, R1, R2, R3, 15.f, 1.f).bGateRisk);
-		TestFalse(TEXT("균등 배치는 게이트 통과"),
-			FStageProgressData::EstimateProjectOutlook(
-				B, TwoW, R1, R2, R3, 15.f, 1.f).bGateRisk);
-
-		// 전문화의 이득 = affinity 제곱 배분이라 총 산출 자체가 크다. 배분이 선형(affinity/Σ)이면 두 직원의
-		// 총 산출이 같아져 이 비교가 뒤집힌다. 직능당 캡(2.0)/Q 하한(0.5)이 총량을 가리지 않는 구간에서 잰다.
-		const float AffHi = UOfficeStageProgressManager::DisciplineAffinity(20);
-		const float AffLo = UOfficeStageProgressManager::DisciplineAffinity(0);
-		const float SpecShare = AffHi * AffHi / (AffHi + AffLo);
-		const float PerSec = UEmployeeTypeHelper::CalculateBaseOutput(1)
-			* UEmployeeBehaviorComponent::ScoreNormInterval;
-		const float UncappedDuration = 1.75f * Target / (PerSec * SpecShare);
-		TestTrue(TEXT("전문화가 총 산출은 높다 (affinity 제곱)"),
-			FStageProgressData::EstimateProjectOutlook(
-				A, TwoW, R1, R2, R3, UncappedDuration, 1.f).ExpectedQuality
-			> FStageProgressData::EstimateProjectOutlook(
-				B, TwoW, R1, R2, R3, UncappedDuration, 1.f).ExpectedQuality);
+		TArray<FEstimateWorkerInput> Pair = Solo;
+		Pair.Add(MakeSoloWorker(1, 1, 10));
+		TestFalse(TEXT("직능마다 담당자를 두면 게이트 통과"),
+			FStageProgressData::EstimateProjectOutlook(Pair, TwoW, R1, R2, R3, 15.f, 1.f).bGateRisk);
 	}
 
 	return true;

@@ -13,16 +13,29 @@ bool FManufacturingResearchWorkTest::RunTest(const FString& Parameters)
     FManufacturingResearchState Research;
     Research.ProjectIndex = 1;
     const TArray<int32> Required = {5, 4, 3};
-    TestFalse(TEXT("Surplus in other fields cannot cover a capability shortage"),
-        Advance(Research, {100, 100, 2}, Required, 10., 1000., 2));
-    TestEqual(TEXT("Unqualified team does not earn progress"), Research.CompletedWorkSeconds, 0.);
-    TestFalse(TEXT("No actual work cannot earn progress"), Advance(Research, Required, Required, 10., 0., 2));
-    TestFalse(TEXT("One working member of two earns half time"), Advance(Research, Required, Required, 10., 10., 2));
-    TestEqual(TEXT("Partial rest slows research"), Research.CompletedWorkSeconds, 5.);
-    TestFalse(TEXT("Removing required staff pauses partial research"), Advance(Research, {0, 0, 0}, Required, 10., 20., 2));
-    TestEqual(TEXT("Paused research retains work already earned"), Research.CompletedWorkSeconds, 5.);
-    TestTrue(TEXT("Qualified team can resume and finish"), Advance(Research, Required, Required, 10., 10., 2));
-    TestEqual(TEXT("Progress caps at the authored duration"), Research.CompletedWorkSeconds, 10.);
+    const TArray<double> Targets = {10., 8., 6.};
+    TestTrue(TEXT("Surplus in other fields cannot cover a capability shortage"),
+        Advance(Research, {100, 100, 2}, Required, Targets, 10., 4.) == EManufacturingResearchStep::Paused);
+    TestEqual(TEXT("Paused development keeps no time"), Research.ElapsedSeconds, 0.);
+    TestTrue(TEXT("Qualified team runs the timer"),
+        Advance(Research, Required, Required, Targets, 10., 4.) == EManufacturingResearchStep::Running);
+    TestEqual(TEXT("Time passes at the real rate"), Research.ElapsedSeconds, 4.);
+    TestTrue(TEXT("Removing required staff pauses the timer"),
+        Advance(Research, {0, 0, 0}, Required, Targets, 10., 4.) == EManufacturingResearchStep::Paused);
+    TestEqual(TEXT("Paused development retains elapsed time"), Research.ElapsedSeconds, 4.);
+    Research.Scores = {10., 8., 5.};
+    TestTrue(TEXT("One short field fails when time runs out"),
+        Advance(Research, Required, Required, Targets, 10., 6.) == EManufacturingResearchStep::Failed);
+    TestEqual(TEXT("Timer caps at the authored duration"), Research.ElapsedSeconds, 10.);
+    FManufacturingResearchState Passing;
+    Passing.ProjectIndex = 2;
+    Passing.Scores = {12., 8., 6.};
+    TestTrue(TEXT("Every field at target succeeds when time runs out"),
+        Advance(Passing, Required, Required, Targets, 10., 10.) == EManufacturingResearchStep::Succeeded);
+    const TArray<double> Computed = ComputeTargets({4, 3, 3}, 18, 22, 19);
+    TestTrue(TEXT("Largest weight takes the project minimum line"), FMath::IsNearlyEqual(Computed[0], 59. / 3., 1.e-3));
+    TestTrue(TEXT("Other fields scale by weight"), FMath::IsNearlyEqual(Computed[1], 59. / 3. * .75, 1.e-3));
+    TestTrue(TEXT("Zero weight needs no score"), FMath::IsNearlyZero(ComputeTargets({4, 0, 3}, 18, 22, 19)[1]));
     return true;
 }
 
@@ -33,16 +46,22 @@ bool FManufacturingResearchSaveTest::RunTest(const FString& Parameters)
     TStrongObjectPtr<USaveGame_GameData> Save(NewObject<USaveGame_GameData>());
     auto& Office = Save->GameData.OfficeDataMap.FindOrAdd(7);
     Office.ManufacturingResearch.ProjectIndex = 1;
-    Office.ManufacturingResearch.CompletedWorkSeconds = 4.75;
+    Office.ManufacturingResearch.ElapsedSeconds = 4.75;
+    Office.ManufacturingResearch.Scores = {3., 2., 1.};
+    Office.PendingManufacturingResearchFailure.ProjectIndex = 2;
+    Office.PendingManufacturingResearchFailure.Scores = {5., 4., 0.5};
     TArray<uint8> Bytes;
     if (!TestTrue(TEXT("Save partial research"), UGameplayStatics::SaveGameToMemory(Save.Get(), Bytes))) return false;
     TStrongObjectPtr<USaveGame_GameData> Loaded(Cast<USaveGame_GameData>(UGameplayStatics::LoadGameFromMemory(Bytes)));
     if (!TestNotNull(TEXT("Reload partial research"), Loaded.Get())) return false;
     auto& Restored = Loaded->GameData.OfficeDataMap.FindChecked(7);
     TestEqual(TEXT("Active product survives restart"), Restored.ManufacturingResearch.ProjectIndex, 1);
-    TestEqual(TEXT("Actual work survives restart"), Restored.ManufacturingResearch.CompletedWorkSeconds, 4.75);
-    TestTrue(TEXT("Only the remaining work is needed after restart"), ManufacturingResearchRules::Advance(
-        Restored.ManufacturingResearch, {5, 4, 3}, {5, 4, 3}, 10., 5.25, 1));
+    TestEqual(TEXT("Elapsed time survives restart"), Restored.ManufacturingResearch.ElapsedSeconds, 4.75);
+    TestEqual(TEXT("Field scores survive restart"), Restored.ManufacturingResearch.Scores[1], 2.);
+    TestEqual(TEXT("Failed result survives restart"), Restored.PendingManufacturingResearchFailure.ProjectIndex, 2);
+    TestEqual(TEXT("Failed scores survive restart"), Restored.PendingManufacturingResearchFailure.Scores[2], .5);
+    TestTrue(TEXT("Only the remaining time is needed after restart"), ManufacturingResearchRules::Advance(
+        Restored.ManufacturingResearch, {5, 4, 3}, {5, 4, 3}, {1., 1., 1.}, 10., 5.25) == EManufacturingResearchStep::Succeeded);
     Restored.TierProgress.RecordProjectClear(1);
     Restored.TierProgress.RecordProjectClear(1);
     TestEqual(TEXT("Same product cannot count twice toward tier unlock"), Restored.TierProgress.ClearedProjects.Num(), 1);

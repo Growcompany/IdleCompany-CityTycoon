@@ -4,6 +4,7 @@
 #include "Core/CGGameInstance.h"
 #include "Data/EmployeeTypes.h"
 #include "Data/OfficeRosterSummary.h"
+#include "Enum/ProductionDiscipline.h"
 #include "Global/GlobalUtilFunctions.h"
 #include "Manager/EmployeeManager.h"
 
@@ -47,7 +48,6 @@ void UOfficeRosterSummaryWidget::Refresh()
 		SetVisibility(ESlateVisibility::Collapsed);
 		return;
 	}
-	// GetEmployeesInBuilding 은 책상에 앉은 직원(bIsAssigned)만 준다 ― 인원 칩과 같은 집합(대기석 포함)으로 센다
 	TArray<FOfficeRosterLine> Lines;
 	int32 MemberCount = 0;
 	OfficeRosterSummary::BuildForBuilding(EmpMgr->GetAllEmployeesRef(), GI->GetCurrentManagedBuildingIndex(),
@@ -57,7 +57,6 @@ void UOfficeRosterSummaryWidget::Refresh()
 
 void UOfficeRosterSummaryWidget::ApplyLines(const TArray<FOfficeRosterLine>& Lines, int32 MemberCount)
 {
-	// 0명이면 6줄이 전부 붉은 0 이라 오류 화면처럼 읽힌다 ― 첫 채용 전엔 판을 접는다
 	if (MemberCount <= 0)
 	{
 		SetVisibility(ESlateVisibility::Collapsed);
@@ -67,8 +66,7 @@ void UOfficeRosterSummaryWidget::ApplyLines(const TArray<FOfficeRosterLine>& Lin
 	{
 		if (UOfficeRosterRowWidget* Row = GetRow(Index))
 		{
-			Row->SetVisibility(ESlateVisibility::HitTestInvisible);
-			Row->SetLine(UGlobalUtilFunctions::GetDisciplineIcon(GetDisciplineIconSlot(Index, Lines.Num())), Lines[Index].Headcount,
+			Row->SetLine(UGlobalUtilFunctions::GetDisciplineIcon(Index, Lines.Num()),
 				UGlobalUtilFunctions::AbbreviateNumber(Lines[Index].Power));
 		}
 	}

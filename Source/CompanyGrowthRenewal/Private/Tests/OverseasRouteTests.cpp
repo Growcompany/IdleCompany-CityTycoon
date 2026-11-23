@@ -17,8 +17,7 @@ namespace
 		return Row;
 	}
 
-	// DT_CountryInfo_Import.csv 의 MapAnchor·bSupportsFactory·bIsTradeHub. 미국·캐나다는 1차 계획이 옮긴 자리 ―
-	// 옛 미국 자리(0.14, 0.279)면 판 픽셀 거리로 독일이 싱가포르와 짝이 된다.
+	// DT_CountryInfo_Import.csv 의 MapAnchor·bSupportsFactory·bIsTradeHub.
 	TArray<FProductionRouteInput> OverseasRouteTable()
 	{
 		return {
@@ -32,7 +31,6 @@ namespace
 			OverseasRouteRow(ECountryType::Canada,      0.070000, 0.150000, false, false),
 			OverseasRouteRow(ECountryType::Brazil,      0.296667, 0.696721, false, false),
 			OverseasRouteRow(ECountryType::Saudi,       0.620000, 0.418033, false, false),
-			OverseasRouteRow(ECountryType::Singapore,   0.813333, 0.606557, false, true),
 		};
 	}
 
@@ -77,20 +75,31 @@ bool FOverseasRouteNearestHubTest::RunTest(const FString& Parameters)
 	const TArray<FProductionRouteInput> Table = OverseasRouteTable();
 	const TArray<FProductionRoute> Found = OverseasRouteResolve(Table);
 
+	TestEqual(TEXT("활성 국가 10곳"), Table.Num(), 10);
+	int32 HubCount = 0;
+	for (const FProductionRouteInput& Row : Table)
+	{
+		if (Row.bHub)
+		{
+			++HubCount;
+			TestEqual(TEXT("유일한 허브는 미국"), Row.Country, ECountryType::USA);
+		}
+	}
+	TestEqual(TEXT("활성 허브 1곳"), HubCount, 1);
 	TestEqual(TEXT("항로 수 = 무역항이 아닌 공장 나라 4곳"), Found.Num(), 4);
-	TestEqual(TEXT("한국 → 싱가포르"), OverseasRouteHubOf(Found, ECountryType::Korea), ECountryType::Singapore);
-	TestEqual(TEXT("중국 → 싱가포르"), OverseasRouteHubOf(Found, ECountryType::China), ECountryType::Singapore);
-	TestEqual(TEXT("일본 → 싱가포르"), OverseasRouteHubOf(Found, ECountryType::Japan), ECountryType::Singapore);
+	TestEqual(TEXT("한국 → 미국"), OverseasRouteHubOf(Found, ECountryType::Korea), ECountryType::USA);
+	TestEqual(TEXT("중국 → 미국"), OverseasRouteHubOf(Found, ECountryType::China), ECountryType::USA);
+	TestEqual(TEXT("일본 → 미국"), OverseasRouteHubOf(Found, ECountryType::Japan), ECountryType::USA);
 	TestEqual(TEXT("독일 → 미국"), OverseasRouteHubOf(Found, ECountryType::Germany), ECountryType::USA);
 
 	const FProductionRouteInput* KoreaRow = OverseasRouteFind(Table, ECountryType::Korea);
-	const FProductionRouteInput* SingaporeRow = OverseasRouteFind(Table, ECountryType::Singapore);
+	const FProductionRouteInput* UsaRow = OverseasRouteFind(Table, ECountryType::USA);
 	for (const FProductionRoute& Route : Found)
 	{
-		if (Route.From == ECountryType::Korea && KoreaRow && SingaporeRow)
+		if (Route.From == ECountryType::Korea && KoreaRow && UsaRow)
 		{
 			TestTrue(TEXT("출발 앵커 = 한국 앵커"), Route.FromAnchor.Equals(KoreaRow->Anchor, 1e-9));
-			TestTrue(TEXT("도착 앵커 = 싱가포르 앵커"), Route.HubAnchor.Equals(SingaporeRow->Anchor, 1e-9));
+			TestTrue(TEXT("도착 앵커 = 미국 앵커"), Route.HubAnchor.Equals(UsaRow->Anchor, 1e-9));
 		}
 	}
 
@@ -119,7 +128,6 @@ bool FOverseasRouteSkipsLockedAndHubsTest::RunTest(const FString& Parameters)
 	{
 		const TArray<FProductionRoute> Found = OverseasRouteResolve(OverseasRouteTable());
 		TestEqual(TEXT("공장 겸 무역항(미국)은 출발지가 아니다"), OverseasRouteHubOf(Found, ECountryType::USA), ECountryType::None);
-		TestEqual(TEXT("무역항(싱가포르)은 출발지가 아니다"), OverseasRouteHubOf(Found, ECountryType::Singapore), ECountryType::None);
 		TestEqual(TEXT("광산만 있는 캐나다는 출발지가 아니다"), OverseasRouteHubOf(Found, ECountryType::Canada), ECountryType::None);
 		TestEqual(TEXT("광산만 있는 사우디는 출발지가 아니다"), OverseasRouteHubOf(Found, ECountryType::Saudi), ECountryType::None);
 	}
@@ -134,15 +142,11 @@ bool FOverseasRouteSkipsLockedAndHubsTest::RunTest(const FString& Parameters)
 
 	{
 		TArray<FProductionRouteInput> Table = OverseasRouteTable();
-		OverseasRouteSetUnlocked(Table, ECountryType::Singapore, false);
+		OverseasRouteSetUnlocked(Table, ECountryType::USA, false);
 		const TArray<FProductionRoute> Found = OverseasRouteResolve(Table);
-		TestEqual(TEXT("싱가포르가 잠기면 공장 4곳 모두 미국으로"), Found.Num(), 4);
-		for (const FProductionRoute& Route : Found)
-		{
-			TestEqual(FString::Printf(TEXT("%d 출발 → 잠금 해제된 미국"), static_cast<int32>(Route.From)), Route.Hub, ECountryType::USA);
-		}
-		const FProductionRouteInput* SingaporeRow = OverseasRouteFind(Table, ECountryType::Singapore);
-		TestTrue(TEXT("잠긴 싱가포르에는 무역항 점이 없다"), SingaporeRow && !UTradeRouteWidget::IsProductionHub(*SingaporeRow));
+		TestEqual(TEXT("유일한 미국 허브가 잠기면 항로가 없다"), Found.Num(), 0);
+		const FProductionRouteInput* UsaRow = OverseasRouteFind(Table, ECountryType::USA);
+		TestTrue(TEXT("잠긴 미국에는 무역항 점이 없다"), UsaRow && !UTradeRouteWidget::IsProductionHub(*UsaRow));
 	}
 
 	{

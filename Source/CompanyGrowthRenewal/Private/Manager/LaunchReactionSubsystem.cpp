@@ -1,4 +1,5 @@
 #include "Manager/LaunchReactionSubsystem.h"
+#include "Utils/CGTimerUtils.h"
 #include "Core/CGGameInstance.h"
 #include "Manager/TableManagerSubsystem.h"
 #include "Table/CompanyInfoTable.h"
@@ -16,9 +17,9 @@ bool ULaunchReactionSubsystem::ShouldCreateSubsystem(UObject* Outer) const
 
 void ULaunchReactionSubsystem::Deinitialize()
 {
-	if (UWorld* World = GetWorld())
+	if (FTimerManager* Timers = CGTimer::GetLive(GetWorld()))
 	{
-		for (auto& Pair : Queues) { World->GetTimerManager().ClearTimer(Pair.Value.Timer); }
+		for (auto& Pair : Queues) { Timers->ClearTimer(Pair.Value.Timer); }
 	}
 	Queues.Empty();
 	Super::Deinitialize();

@@ -1,14 +1,13 @@
 // Fill out your copyright notice in the Description page of Project Settings.
 
 #include "Entity/Ambient/TrafficManager.h"
+#include "Entity/Ambient/NightLightSwitchSubsystem.h"
 
 #include "Entity/Ambient/TrafficRoute.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Components/SplineComponent.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/StaticMeshSocket.h"
-#include "Materials/MaterialParameterCollection.h"
-#include "Materials/MaterialParameterCollectionInstance.h"
 #include "Engine/World.h"
 #include "Materials/MaterialInterface.h"
 #include "UObject/ConstructorHelpers.h"
@@ -167,10 +166,12 @@ void ATrafficManager::BeginPlay()
 
 	// 라이트 ISM 생성(CreateInstanceComponents) 후 현재 day/night 상태 반영(낮이면 숨김).
 	ApplyNightVisibility(bGlowVisible);
+	UNightLightSwitchSubsystem::RegisterOwner(this, true, [this]() { ApplyNightVisibility(UNightLightSwitchSubsystem::IsLitFor(this, CachedTimeCycle.Get())); });
 }
 
 void ATrafficManager::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+	UNightLightSwitchSubsystem::UnregisterOwner(this);
 	if (ATimeCycleManager* Clock = CachedTimeCycle.Get())
 	{
 		Clock->OnVisualTimeChanged.RemoveDynamic(this, &ATrafficManager::HandleVisualTimeChanged);
@@ -194,6 +195,7 @@ void ATrafficManager::ApplyNightVisibility(bool bNight)
 
 void ATrafficManager::HandleVisualTimeChanged()
 {
+	if (UNightLightSwitchSubsystem::Defer(this)) { return; }
 	if (const ATimeCycleManager* Clock = CachedTimeCycle.Get())
 	{
 		ApplyNightVisibility(Clock->IsVisualNight());
@@ -1230,54 +1232,13 @@ void ATrafficManager::Tick(float DeltaTime)
 	// 밤 게이트를 매 스텝 재평가한다. 시각 변경 이벤트만 믿으면 어긋나는 경우가 셋이다:
 	// 시계를 늦게 찾는 경우, 시계의 BeginPlay 전에 시각을 읽는 경우, 치트가 시간을 점프시켜
 	// 이벤트를 안 거치는 경우. 어느 쪽이든 라이트 ISM 이 숨겨진 채 복귀하지 못한다.
-	int32 DiagCurSec = -1;
-	bool bDiagNight = false;
 	if (const ATimeCycleManager* Clock = CachedTimeCycle.Get())
 	{
 		if (Clock->HasActorBegunPlay())
 		{
-			const int32 CurSec = Clock->GetVisualTime().ToSeconds();
-			const int32 RiseSec = Clock->GetSunRiseTime().ToSeconds();
-			const int32 SetSec = Clock->GetSunSetTime().ToSeconds();
-			const bool bNightNow = (CurSec >= SetSec) || (CurSec < RiseSec);
-			DiagCurSec = CurSec;
-			bDiagNight = bNightNow;
-			if (bNightNow != bGlowVisible) { ApplyNightVisibility(bNightNow); }
+			const bool bLitNow = UNightLightSwitchSubsystem::IsLitFor(this, Clock);
+			if (bLitNow != bGlowVisible && !UNightLightSwitchSubsystem::Defer(this)) { ApplyNightVisibility(bLitNow); }
 		}
-	}
-
-	// [진단/임시] 시계 유무와 무관하게 1회 찍는다 - 시계 블록 안에 두면 시계가 없을 때 아무것도 안 나와
-	// "로그가 안 보인다" 외에 정보가 없다. 원인 확정되면 이 블록째로 지운다.
-	static int32 DiagCount = 0;
-	static double NextDiagAt = 0.0;
-	const double DiagNow = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
-	if (DiagNow < 1.0 && DiagCount > 0) { DiagCount = 0; NextDiagAt = 0.0; }   // 새 PIE 면 리셋
-	if (DiagCount < 6 && DiagNow >= NextDiagAt)
-	{
-		++DiagCount;
-		NextDiagAt = DiagNow + 3.0;
-		float NightVal = -999.f;
-		if (UMaterialParameterCollection* MPC = LoadObject<UMaterialParameterCollection>(nullptr, TEXT("/Game/CompanyGrowth/Resources/Materials/MainMap/MPC_WindowLight")))
-		{
-			if (UMaterialParameterCollectionInstance* MPCI = GetWorld()->GetParameterCollectionInstance(MPC))
-			{
-				MPCI->GetScalarParameterValue(TEXT("Night_Intensity"), NightVal);
-			}
-		}
-		const int32 FrontN = FrontLightISM ? FrontLightISM->GetInstanceCount() : -1;
-		const int32 RearN = RearLightISM ? RearLightISM->GetInstanceCount() : -1;
-		FTransform T0;
-		if (FrontLightISM && FrontN > 0) { FrontLightISM->GetInstanceTransform(0, T0, true); }
-		const ATimeCycleManager* DiagClock = CachedTimeCycle.Get();
-		UE_LOG(LogTemp, Warning, TEXT("[LightDiag] #%d t=%.1f 시계=%s BegunPlay=%s 시각=%d초 밤=%d 글로우표시=%d | Night_Intensity=%.3f | 헤드ISM %d개 보임=%d 메시=%s 머티=%s | 테일ISM %d개 | 샘플0 스케일=%.3f 위치=%s | 차량 %d대"),
-			DiagCount, DiagNow,
-			DiagClock ? TEXT("있음") : TEXT("없음"),
-			DiagClock ? (DiagClock->HasActorBegunPlay() ? TEXT("예") : TEXT("아니오")) : TEXT("-"),
-			DiagCurSec, bDiagNight ? 1 : 0, bGlowVisible ? 1 : 0, NightVal,
-			FrontN, FrontLightISM ? (FrontLightISM->IsVisible() ? 1 : 0) : -1,
-			(FrontLightISM && FrontLightISM->GetStaticMesh()) ? *FrontLightISM->GetStaticMesh()->GetName() : TEXT("NULL"),
-			(FrontLightISM && FrontLightISM->GetMaterial(0)) ? *FrontLightISM->GetMaterial(0)->GetName() : TEXT("NULL"),
-			RearN, T0.GetScale3D().X, *T0.GetLocation().ToCompactString(), GCars.Num());
 	}
 
 	// 라이트 빌보드용 카메라 위치 캐시(라이트마다 GetPlayerCameraManager 호출 방지).

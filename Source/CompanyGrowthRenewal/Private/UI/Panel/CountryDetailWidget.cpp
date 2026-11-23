@@ -92,10 +92,6 @@ void UCountryDetailWidget::NativeConstruct()
 	{
 		FactoryHero->OnActionClicked().AddUObject(this, &UCountryDetailWidget::HandleFactoryHeroAction);
 	}
-	if (MineHero)
-	{
-		MineHero->OnActionClicked().AddUObject(this, &UCountryDetailWidget::HandleMineHeroAction);
-	}
 	if (PortHero)
 	{
 		PortHero->OnActionClicked().AddUObject(this, &UCountryDetailWidget::HandlePortHeroAction);
@@ -135,6 +131,7 @@ void UCountryDetailWidget::NativeConstruct()
 
 void UCountryDetailWidget::NativeDestruct()
 {
+	ResetSuccessPops();
 	CloseInstantFinishConfirm();
 	CloseProductionPopup();
 	CloseMinePicker();
@@ -223,6 +220,8 @@ void UCountryDetailWidget::NativeDestruct()
 void UCountryDetailWidget::NativeOnActivated()
 {
 	Super::NativeOnActivated();
+	ObservedRunningFactoryLines.Reset();
+	bFactoryCompletionWatchPrimed = false;
 	// 닫혀 있는 동안 끝난 라인·가득 찬 광산은 방송이 없다 ― 열릴 때 요약 줄·빨간 점·경계 타이머를 다시 잡는다
 	HandleLineEdge();
 }
@@ -231,12 +230,20 @@ void UCountryDetailWidget::HandleAppEnteredForeground()
 {
 	if (IsActivated())
 	{
+		ObservedRunningFactoryLines.Reset();
+		bFactoryCompletionWatchPrimed = false;
 		HandleLineEdge();
 	}
 }
 
 void UCountryDetailWidget::NativeOnDeactivated()
 {
+	// 강화 홀드는 활성 동안만 ― 닫히는 전환 동안 손을 떼지 않아도 더 사지 않는다
+	StopFactoryHold();
+	StopMineHold();
+	ResetSuccessPops();
+	ObservedRunningFactoryLines.Reset();
+	bFactoryCompletionWatchPrimed = false;
 	if (UWorld* World = GetWorld())
 	{
 		World->GetTimerManager().ClearTimer(LineEdgeTimerHandle);
@@ -247,9 +254,141 @@ void UCountryDetailWidget::NativeOnDeactivated()
 	Super::NativeOnDeactivated();
 }
 
+void UCountryDetailWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTime)
+{
+	Super::NativeTick(MyGeometry, InDeltaTime);
+	if (SuccessPops.IsEmpty()) return;
+	if (FMotionGate::IsReduced() && SuccessPops.ContainsByPredicate([](const FSuccessPop& Pop) { return !Pop.bReduced; }))
+	{
+		ResetSuccessPops();
+		return;
+	}
+
+	for (int32 Index = SuccessPops.Num() - 1; Index >= 0; --Index)
+	{
+		FSuccessPop& Pop = SuccessPops[Index];
+		UUserWidget* Target = Pop.Target.Get();
+		if (!Target)
+		{
+			SuccessPops.RemoveAtSwap(Index);
+			continue;
+		}
+		Pop.Elapsed += InDeltaTime;
+		const float T = FMath::Clamp(Pop.Elapsed / (Pop.bReduced ? 0.15f : 0.35f), 0.f, 1.f);
+		FWidgetTransform Transform = Pop.OriginalTransform;
+		const float Scale = Pop.bReduced ? 1.f : Pop.bEntrance
+			? FMath::Lerp(0.88f, 1.f, FWidgetAnimationUtils::EaseOutBack(T))
+			: Pop.Punch.Tick(InDeltaTime);
+		Transform.Scale *= Scale;
+		Target->SetRenderTransform(Transform);
+		const float Highlight = FMath::Sin(PI * T);
+		Target->SetColorAndOpacity(FMath::Lerp(Pop.OriginalTint,
+			Pop.OriginalTint * FLinearColor(1.f, 0.91f, 0.67f, 1.f), Highlight * 0.55f));
+		Target->SetRenderOpacity(Pop.OriginalOpacity * (Pop.bReduced ? FMath::Lerp(0.85f, 1.f, T)
+			: Pop.bEntrance ? FMath::Lerp(0.65f, 1.f, FMath::Min(1.f, T * 4.f)) : 1.f));
+		if (T >= 1.f)
+		{
+			Target->SetRenderTransform(Pop.OriginalTransform);
+			Target->SetRenderTransformPivot(Pop.OriginalPivot);
+			Target->SetClipping(Pop.OriginalClipping);
+			Target->SetColorAndOpacity(Pop.OriginalTint);
+			Target->SetRenderOpacity(Pop.OriginalOpacity);
+			SuccessPops.RemoveAtSwap(Index);
+		}
+	}
+}
+
+void UCountryDetailWidget::StartSuccessPop(UUserWidget* Target, bool bEntrance)
+{
+	if (!Target || !IsActivated()) return;
+	for (int32 Index = SuccessPops.Num() - 1; Index >= 0; --Index)
+	{
+		if (SuccessPops[Index].Target.Get() == Target)
+		{
+			Target->SetRenderTransform(SuccessPops[Index].OriginalTransform);
+			Target->SetRenderTransformPivot(SuccessPops[Index].OriginalPivot);
+			Target->SetClipping(SuccessPops[Index].OriginalClipping);
+			Target->SetColorAndOpacity(SuccessPops[Index].OriginalTint);
+			Target->SetRenderOpacity(SuccessPops[Index].OriginalOpacity);
+			SuccessPops.RemoveAtSwap(Index);
+			break;
+		}
+	}
+	FSuccessPop& Pop = SuccessPops.AddDefaulted_GetRef();
+	Pop.Target = Target;
+	Pop.OriginalTransform = Target->GetRenderTransform();
+	Pop.OriginalPivot = Target->GetRenderTransformPivot();
+	Pop.OriginalClipping = Target->GetClipping();
+	Pop.OriginalTint = Target->GetColorAndOpacity();
+	Pop.OriginalOpacity = Target->GetRenderOpacity();
+	Pop.bEntrance = bEntrance;
+	Pop.bReduced = FMotionGate::IsReduced();
+	if (!Pop.bReduced)
+	{
+		Target->SetRenderTransformPivot(FVector2D(0.5f, 0.5f));
+		if (!bEntrance && Target->IsA<UUpgradeSlot>())
+		{
+			// 확대된 강화 행은 부모 트레이 대신 자신의 렌더 경계까지 그린다.
+			Target->SetClipping(EWidgetClipping::ClipToBoundsWithoutIntersecting);
+		}
+		Pop.Punch.Start(1.025f, 0.35f);
+		if (bEntrance)
+		{
+			FWidgetTransform Transform = Pop.OriginalTransform;
+			Transform.Scale *= 0.88f;
+			Target->SetRenderTransform(Transform);
+			Target->SetRenderOpacity(Pop.OriginalOpacity * 0.65f);
+		}
+	}
+	else
+	{
+		Target->SetRenderOpacity(Pop.OriginalOpacity * 0.85f);
+	}
+}
+
+void UCountryDetailWidget::ResetSuccessPops()
+{
+	for (const FSuccessPop& Pop : SuccessPops)
+	{
+		if (UUserWidget* Target = Pop.Target.Get())
+		{
+			Target->SetRenderTransform(Pop.OriginalTransform);
+			Target->SetRenderTransformPivot(Pop.OriginalPivot);
+			Target->SetClipping(Pop.OriginalClipping);
+			Target->SetColorAndOpacity(Pop.OriginalTint);
+			Target->SetRenderOpacity(Pop.OriginalOpacity);
+		}
+	}
+	SuccessPops.Reset();
+}
+
+void UCountryDetailWidget::PlaySuccessSound() const
+{
+	if (USoundManagerSubsystem* SoundMgr = GetGameInstance() ? GetGameInstance()->GetSubsystem<USoundManagerSubsystem>() : nullptr)
+	{
+		SoundMgr->PlayUISound(CGUISoundTags::UpgradeSuccess);
+	}
+}
+
+bool UCountryDetailWidget::IsSuccessPageVisible(EDioramaModule Facility, CountryDrawer::EDrawerPage Page) const
+{
+	return IsActivated() && !bApplyingCountry && bHasFacility && CurrentFacility == Facility && CurrentPage == Page;
+}
+
 bool UCountryDetailWidget::NativeOnHandleBackAction()
 {
-	if (!CGBackNav::IsTopWindow(*this)) return false;
+	if (UInstantFinishConfirmWidget* Window = InstantFinishWindow.Get(); Window && Window->IsInViewport()
+		&& CGBackNav::FindTopWindow(GetWorld()) == Window)
+	{
+		UWidget* Dismiss = CGBackNav::FindDismissControl(*Window);
+		if (Dismiss && !CGBackNav::IsBlockedByGuide(*this, Dismiss))
+		{
+			CGBackNav::Press(*Dismiss);
+		}
+		return true;
+	}
+	if (!CGBackNav::IsTopWindow(*this)) return CGBackNav::ForwardToTopWindow(*this);
+	if (CGBackNav::IsCloseBlockedByGuide(*this)) return true;
 	if (ActiveProductionPopup && ActiveProductionPopup->IsInViewport())
 	{
 		ActiveProductionPopup->CloseFromBack();
@@ -277,6 +416,50 @@ void UCountryDetailWidget::CloseProductionPopup()
 bool UCountryDetailWidget::IsProductionStartPopupOpen() const
 {
 	return ActiveProductionPopup && ActiveProductionPopup->IsInViewport();
+}
+
+UWidget* UCountryDetailWidget::GetFactoryHeroActionWidget() const
+{
+	return FactoryHero ? FactoryHero->GetActionButtonWidget() : nullptr;
+}
+
+UWidget* UCountryDetailWidget::GetPortHeroActionWidget() const
+{
+	return PortHero ? PortHero->GetActionButtonWidget() : nullptr;
+}
+
+UWidget* UCountryDetailWidget::GetFirstEmptyFactoryRowActionWidget() const
+{
+	for (UDrawerInfoRowWidget* Row : SpawnedEmptyLineRows)
+	{
+		if (Row && Row->IsVisible())
+		{
+			return Row->GetActionButtonWidget();
+		}
+	}
+	return nullptr;
+}
+
+UWidget* UCountryDetailWidget::GetFirstEmptyMineRowActionWidget() const
+{
+	for (UDrawerInfoRowWidget* Row : SpawnedEmptyMineRows)
+	{
+		if (Row && Row->IsVisible())
+		{
+			return Row->GetActionButtonWidget();
+		}
+	}
+	return nullptr;
+}
+
+UProductionStartPopupWidget* UCountryDetailWidget::GetOpenProductionPopup() const
+{
+	return IsProductionStartPopupOpen() ? ActiveProductionPopup.Get() : nullptr;
+}
+
+UMinePickerWidget* UCountryDetailWidget::GetOpenMinePicker() const
+{
+	return ActiveMinePicker && ActiveMinePicker->IsInViewport() ? ActiveMinePicker.Get() : nullptr;
 }
 
 void UCountryDetailWidget::CloseMinePicker()
@@ -331,18 +514,34 @@ void UCountryDetailWidget::OpenInstantFinishConfirm(UTexture2D* Icon, const FTex
 	UInstantFinishConfirmWidget* Window = (WindowClass && PC) ? CreateWidget<UInstantFinishConfirmWidget>(PC, WindowClass) : nullptr;
 	if (Window)
 	{
+		const int32 LineIndex = bMine
+			? SpawnedMineLines.IndexOfByPredicate([this](const UMineLineWidget* Line)
+				{ return Line && Line->GetResource() == InstantFinishResource; })
+			: SpawnedFactoryLines.IndexOfByPredicate([this](const UWorldFactoryLineWidget* Line)
+				{ return Line && Line->GetLineId() == InstantFinishLineId; });
+		FCountryInfoTable CountryInfo;
+		const FText Context = GetCountryRow(CountryInfo) && LineIndex != INDEX_NONE
+			? FText::Format(NSLOCTEXT("CountryDetail", "AccelerationContext", "{0} {1} · {2}번 라인"),
+				CountryInfo.DisplayName, bMine ? CountryDrawer::MineTabLabel(InstantFinishResource == EResourceType::Oil)
+					: CountryDrawer::FactoryTitle(FText::GetEmpty()), FText::AsNumber(LineIndex + 1)) : FText::GetEmpty();
 		InstantFinishWindow = Window;
 		Window->AddToViewport(10000);
-		Window->Configure(Icon, Name, Current, Target, Unit01, Remaining,
+		Window->Configure(Icon, Name, Context, Current, Target, Unit01, Remaining,
 			static_cast<int32>(FMath::Min<int64>(Cost, MAX_int32)), bMine);
 		Window->PlayOverlayAppear();
 		// 창이 스스로 닫힌다 ― 여기서 RemoveAll 하면 방송 중인 이 람다가 풀린다
-		Window->OnCancelled().AddWeakLambda(this, [this]() { ForgetInstantFinishConfirm(); });
+		Window->OnCancelled().AddWeakLambda(this, [this]()
+		{
+			ForgetInstantFinishConfirm();
+			ScheduleLineEdgeRefresh();
+		});
 		Window->OnConfirmed().AddWeakLambda(this, [this, OnConfirm]()
 		{
 			ForgetInstantFinishConfirm();
+			ScheduleLineEdgeRefresh();
 			OnConfirm();
 		});
+		ScheduleLineEdgeRefresh();
 		return;
 	}
 
@@ -423,8 +622,7 @@ void UCountryDetailWidget::BindManagerEvents()
 	{
 		MineMgr->OnLineCreated.AddDynamic(this, &UCountryDetailWidget::HandleMineMgrLineCreated);
 		MineMgr->OnLineStorageChanged.AddDynamic(this, &UCountryDetailWidget::HandleMineMgrLineStorageChanged);
-		MineMgr->OnLineSaturated.AddDynamic(this, &UCountryDetailWidget::HandleMineMgrLineSaturated);
-		MineMgr->OnResourceClaimed.AddDynamic(this, &UCountryDetailWidget::HandleMineMgrResourceClaimed);
+		MineMgr->OnIntakeFullChanged.AddDynamic(this, &UCountryDetailWidget::HandleMineMgrIntakeFullChanged);
 		MineMgr->OnLineRemoved.AddDynamic(this, &UCountryDetailWidget::HandleMineMgrLineRemoved);
 		MineMgr->OnUpgradeChanged.AddDynamic(this, &UCountryDetailWidget::HandleMineMgrUpgradeChanged);
 	}
@@ -468,8 +666,7 @@ void UCountryDetailWidget::UnbindManagerEvents()
 	{
 		MineMgr->OnLineCreated.RemoveDynamic(this, &UCountryDetailWidget::HandleMineMgrLineCreated);
 		MineMgr->OnLineStorageChanged.RemoveDynamic(this, &UCountryDetailWidget::HandleMineMgrLineStorageChanged);
-		MineMgr->OnLineSaturated.RemoveDynamic(this, &UCountryDetailWidget::HandleMineMgrLineSaturated);
-		MineMgr->OnResourceClaimed.RemoveDynamic(this, &UCountryDetailWidget::HandleMineMgrResourceClaimed);
+		MineMgr->OnIntakeFullChanged.RemoveDynamic(this, &UCountryDetailWidget::HandleMineMgrIntakeFullChanged);
 		MineMgr->OnLineRemoved.RemoveDynamic(this, &UCountryDetailWidget::HandleMineMgrLineRemoved);
 		MineMgr->OnUpgradeChanged.RemoveDynamic(this, &UCountryDetailWidget::HandleMineMgrUpgradeChanged);
 	}
@@ -490,9 +687,14 @@ void UCountryDetailWidget::UnbindManagerEvents()
 
 void UCountryDetailWidget::SetCurrentCountry(ECountryType Country)
 {
+	bApplyingCountry = true;
 	const bool bCountryChanged = Country != CurrentCountry;
 	if (bCountryChanged)
 	{
+		// 홀드 틱은 매번 CurrentCountry 로 강화하므로 나라가 바뀌기 전에 끊는다(누르던 강화 행도 아래에서 다시 만들어진다)
+		StopFactoryHold();
+		StopMineHold();
+		ResetSuccessPops();
 		CloseProductionPopup();
 		CloseMinePicker();
 		CloseInstantFinishConfirm();
@@ -529,6 +731,8 @@ void UCountryDetailWidget::SetCurrentCountry(ECountryType Country)
 		SelectPage(CountryDrawer::EDrawerPage::Production, false);
 	}
 	RebuildAllPages();
+	bApplyingCountry = false;
+	RefreshFactoryCompletionSound();
 }
 
 bool UCountryDetailWidget::GetCountryRow(FCountryInfoTable& OutRow) const
@@ -650,6 +854,7 @@ void UCountryDetailWidget::SelectFacility(EDioramaModule Facility)
 void UCountryDetailWidget::ApplyFacilitySelection(EDioramaModule Facility)
 {
 	const bool bChanged = !bHasFacility || CurrentFacility != Facility;
+	if (bChanged) ResetSuccessPops();
 	CurrentFacility = Facility;
 	bHasFacility = true;
 	CurrentTabIndex = CountryDrawer::TabIndexOf(Facility);
@@ -672,6 +877,12 @@ void UCountryDetailWidget::ApplyFacilitySelection(EDioramaModule Facility)
 		OnTabChanged.Broadcast(CurrentTabIndex);
 	}
 	UpdatePageToggleVisibility();
+	if (bChanged)
+	{
+		ObservedRunningFactoryLines.Reset();
+		bFactoryCompletionWatchPrimed = false;
+		RefreshFactoryCompletionSound();
+	}
 	RefreshProductionDot();
 }
 
@@ -687,7 +898,14 @@ void UCountryDetailWidget::RebuildAllPages()
 void UCountryDetailWidget::SelectPage(CountryDrawer::EDrawerPage Page, bool bFromUser)
 {
 	const bool bChanged = CurrentPage != Page;
+	if (bChanged) ResetSuccessPops();
 	CurrentPage = Page;
+	if (bChanged)
+	{
+		ObservedRunningFactoryLines.Reset();
+		bFactoryCompletionWatchPrimed = false;
+		RefreshFactoryCompletionSound();
+	}
 	const int32 PageIndex = Page == CountryDrawer::EDrawerPage::Upgrade ? 1 : 0;
 	FactoryPageSwitcher->SetActiveWidgetIndex(PageIndex);
 	MinePageSwitcher->SetActiveWidgetIndex(PageIndex);
@@ -718,10 +936,6 @@ void UCountryDetailWidget::RefreshProductionDot()
 		int32 Running = 0;
 		int32 Ready = 0;
 		CountFactoryLines(Running, Ready, Pending);
-	}
-	else if (bHasFacility && CurrentFacility == EDioramaModule::Mine)
-	{
-		Pending = HasClaimableFullMineLine() ? 1 : 0;
 	}
 	PageToggle->SetProductionDot(CountryDrawer::ShowsProductionDot(CurrentPage, Pending));
 	ScheduleLineEdgeRefresh();
@@ -754,29 +968,65 @@ void UCountryDetailWidget::ScheduleLineEdgeRefresh()
 	}
 	else if (CurrentFacility == EDioramaModule::Mine && MineMgr)
 	{
-		const double RateMul = MineMgr->GetRateMultiplier(CurrentCountry);
 		for (const FMineLineState& Line : MineMgr->GetMineLines(CurrentCountry))
 		{
-			FMineLineState Live;
-			const double Rate = static_cast<double>(Line.BaseRatePerSecond) * RateMul;
-			const int64 LineMax = MineMgr->GetEffectiveMaxStorage(CurrentCountry, Line.Resource);
-			if (Rate > 0.0 && LineMax > 0 && MineMgr->GetLineState(CurrentCountry, Line.Resource, Live) && !Live.bSaturated)
+			FMineIntakeState Intake;
+			if (MineMgr->GetIntakeState(CurrentCountry, Line.Resource, Intake) && !Intake.bFull && Intake.RatePerMinute > 0.0f)
 			{
-				const double Left = static_cast<double>(LineMax - Live.CurrentQty) - Live.PendingFraction;
-				Soonest = FMath::Min(Soonest, Left / Rate);
+				Soonest = FMath::Min(Soonest, Intake.SecondsToFull);
 			}
 		}
 	}
+	const bool bWindowOpen = InstantFinishWindow.IsValid() && InstantFinishWindow->IsInViewport();
+	if (bWindowOpen)
+	{
+		Soonest = FMath::Min(Soonest, 1.0);
+	}
 	if (Soonest < static_cast<double>(MAX_int32))
 	{
-		// 하한 0.1초 = 경계 직전 연타 방지, 상한 10초 = 월드 시간이 벽시계보다 늦게 간 만큼(히치·백그라운드)을 몇 초 안에 따라잡는다
+		// 열린 확인 창은 같은 경계 타이머로 표시를 갱신한다.
 		Timers.SetTimer(LineEdgeTimerHandle, this, &UCountryDetailWidget::HandleLineEdge,
-			static_cast<float>(FMath::Clamp(Soonest + 0.05, 0.1, 10.0)), false);
+			static_cast<float>(FMath::Clamp(Soonest + 0.05, 0.1, bWindowOpen ? 1.0 : 10.0)), false);
 	}
 }
 
 void UCountryDetailWidget::HandleLineEdge()
 {
+	if (UInstantFinishConfirmWidget* Window = InstantFinishWindow.Get(); Window && Window->IsInViewport())
+	{
+		if (InstantFinishLineId != INDEX_NONE && FactoryMgr)
+		{
+			FWorldFactoryLineState State;
+			if (!FactoryMgr->GetLineState(CurrentCountry, InstantFinishLineId, State) || State.bCompleted
+				|| FactoryMgr->GetInstantFinishCost(CurrentCountry, InstantFinishLineId) <= 0)
+			{
+				CloseInstantFinishConfirm();
+			}
+			else
+			{
+				const double Made = State.LineElapsedSec * static_cast<double>(State.RatePerSecond);
+				const double Unit01 = State.RatePerSecond > 0.0f ? Made - FMath::FloorToDouble(Made) : 0.0;
+				Window->RefreshPresentation(State.CurrentQty, State.TargetQty, Unit01, CalcRemainingTime(State),
+					static_cast<int32>(FMath::Min<int64>(FactoryMgr->GetInstantFinishCost(CurrentCountry, InstantFinishLineId), MAX_int32)), false);
+			}
+		}
+		else if (InstantFinishResource != EResourceType::None && MineMgr)
+		{
+			// 막대는 창을 열 때와 같은 창고 보유량 / 한도
+			FMineIntakeState Intake;
+			const int64 Cost = MineMgr->GetInstantFinishCost(CurrentCountry, InstantFinishResource);
+			if (!MineMgr->GetIntakeState(CurrentCountry, InstantFinishResource, Intake) || Intake.bFull || Cost <= 0)
+			{
+				CloseInstantFinishConfirm();
+			}
+			else
+			{
+				Window->RefreshPresentation(Intake.Stock, Intake.Cap, 0.0,
+					FTimespan::FromSeconds(FMath::Max(FMath::FloorToDouble(Intake.SecondsToFull), 0.0)),
+					static_cast<int32>(FMath::Min<int64>(Cost, MAX_int32)), true);
+			}
+		}
+	}
 	// 보이는 시설의 요약 줄만 ― 무역항을 보고 있으면 숨은 공장 요약을 다시 그릴 이유가 없다
 	if (!bHasFacility)
 	{
@@ -790,24 +1040,6 @@ void UCountryDetailWidget::HandleLineEdge()
 	{
 		RefreshFactoryHero();
 	}
-}
-
-bool UCountryDetailWidget::HasClaimableFullMineLine() const
-{
-	// 자동 수령 나라는 가득 차면 틱이 바로 받으므로 점을 띄울 이유가 없다
-	if (!MineMgr || !bSupportsMine || MineMgr->IsAutoClaimEnabled(CurrentCountry))
-	{
-		return false;
-	}
-	for (const FMineLineState& Line : MineMgr->GetMineLines(CurrentCountry))
-	{
-		FMineLineState Live;
-		if (MineMgr->GetLineState(CurrentCountry, Line.Resource, Live) && Live.bSaturated)
-		{
-			return true;
-		}
-	}
-	return false;
 }
 
 void UCountryDetailWidget::CountFactoryLines(int32& OutRunning, int32& OutReady, int64& OutReadyQty) const
@@ -837,24 +1069,6 @@ void UCountryDetailWidget::CountFactoryLines(int32& OutRunning, int32& OutReady,
 			++OutRunning;
 		}
 	}
-}
-
-int64 UCountryDetailWidget::PendingMineQuantity() const
-{
-	if (!MineMgr || !bSupportsMine)
-	{
-		return 0;
-	}
-	int64 Total = 0;
-	for (const FMineLineState& Line : MineMgr->GetMineLines(CurrentCountry))
-	{
-		FMineLineState Live;
-		if (MineMgr->GetLineState(CurrentCountry, Line.Resource, Live))
-		{
-			Total += FMath::Max<int64>(Live.CurrentQty, 0);
-		}
-	}
-	return Total;
 }
 
 void UCountryDetailWidget::SwitchToTab(int32 TabIndex)
@@ -955,7 +1169,6 @@ int32 UCountryDetailWidget::MineMaxSlots() const
 	{
 		return 0;
 	}
-	const int32 ResourceCap = MineMgr->GetResourceLineCap(CurrentCountry);
 	UGameInstance* GI = GetGameInstance();
 	UTableManagerSubsystem* TableMgr = GI ? GI->GetSubsystem<UTableManagerSubsystem>() : nullptr;
 	FMineUpgradeDefinition Def;
@@ -965,10 +1178,10 @@ int32 UCountryDetailWidget::MineMaxSlots() const
 	}
 	if (Def.MaxLevel <= 0)
 	{
-		return ResourceCap;
+		return UMineManager::MaxLineCount;
 	}
 	// MineManager::GetMaxLines 와 같은 식을 최대 레벨에 넣는다
-	return FMath::Min(ResourceCap, FMath::Max(1, FMath::FloorToInt32(Def.BaseValue + Def.PerLevel * Def.MaxLevel)));
+	return FMath::Min(UMineManager::MaxLineCount, FMath::Max(1, FMath::FloorToInt32(Def.BaseValue + Def.PerLevel * Def.MaxLevel)));
 }
 
 bool UCountryDetailWidget::IsCompanyTypeSupportedByCountry(ECompanyType Company) const
@@ -994,6 +1207,7 @@ void UCountryDetailWidget::RebuildFactoryPage()
 
 void UCountryDetailWidget::ClearFactoryLineWidgets()
 {
+	ResetSuccessPops();
 	for (UWorldFactoryLineWidget* Line : SpawnedFactoryLines)
 	{
 		if (Line)
@@ -1031,7 +1245,7 @@ void UCountryDetailWidget::RebuildFactoryLineList()
 		return;
 	}
 
-	// 가동 라인 다음에 빈 슬롯 — 빈 슬롯 「생산 시작」이 새 라인을 맨 뒤에 붙이므로 번호가 유지된다
+	// 가동 라인 다음에 빈 슬롯 — 빈 슬롯 「제품 선택」이 새 라인을 맨 뒤에 붙이므로 번호가 유지된다
 	const TArray<FWorldFactoryLineState> Lines = FactoryMgr->GetActiveLines(CurrentCountry);
 	int32 Number = 0;
 	for (const FWorldFactoryLineState& State : Lines)
@@ -1154,13 +1368,13 @@ void UCountryDetailWidget::RefreshFactoryHero()
 	{
 		return;
 	}
+	RefreshFactoryCompletionSound();
 
 	int32 Running = 0;
 	int32 Ready = 0;
 	int64 ReadyQty = 0;
 	CountFactoryLines(Running, Ready, ReadyQty);
 
-	FText IndustryName;
 	UTexture2D* Glyph = nullptr;
 	FLinearColor TileColor = FLinearColor::White;
 	FCountryInfoTable Info;
@@ -1177,17 +1391,54 @@ void UCountryDetailWidget::RefreshFactoryHero()
 		const FCompanyInfoTable Company = TableMgr->GetCompanyInfo(Industry, bOk);
 		if (bOk)
 		{
-			IndustryName = Company.DisplayName;
 			Glyph = Company.GlyphIcon.IsNull() ? nullptr : Company.GlyphIcon.LoadSynchronous();
 			TileColor = Company.AccentColor;
 		}
 	}
 
 	FactoryHero->SetFacilityTile(Glyph, TileColor);
-	FactoryHero->SetSummary(CountryDrawer::FactoryTitle(IndustryName),
+	FactoryHero->SetSummary(CountryDrawer::FactoryTitle(Info.SpecialtyName),
 		CountryDrawer::FactorySummary(FactoryMgr->GetMaxLines(CurrentCountry), Running, Ready));
 	FactoryHero->SetAction(CountryDrawer::ClaimFactoryLabel(), EResourceType::Box, ReadyQty);
 	RefreshProductionDot();
+}
+
+void UCountryDetailWidget::RefreshFactoryCompletionSound()
+{
+	if (!FactoryMgr || !IsSuccessPageVisible(EDioramaModule::Factory, CountryDrawer::EDrawerPage::Production))
+	{
+		ObservedRunningFactoryLines.Reset();
+		bFactoryCompletionWatchPrimed = false;
+		return;
+	}
+
+	TSet<int32> RunningLines;
+	bool bJustCompleted = false;
+	for (const FWorldFactoryLineState& Line : FactoryMgr->GetActiveLines(CurrentCountry))
+	{
+		FWorldFactoryLineState Live;
+		if (!FactoryMgr->GetLineState(CurrentCountry, Line.LineId, Live))
+		{
+			continue;
+		}
+		if (Live.bCompleted)
+		{
+			bJustCompleted |= bFactoryCompletionWatchPrimed && ObservedRunningFactoryLines.Contains(Line.LineId);
+		}
+		else
+		{
+			RunningLines.Add(Line.LineId);
+		}
+	}
+	ObservedRunningFactoryLines = MoveTemp(RunningLines);
+	bFactoryCompletionWatchPrimed = true;
+	if (bJustCompleted)
+	{
+		if (USoundManagerSubsystem* SoundMgr = GetGameInstance() ? GetGameInstance()->GetSubsystem<USoundManagerSubsystem>() : nullptr)
+		{
+			SoundMgr->PlaySound(TEXT("Production_Complete"));
+		}
+	}
 }
 
 UWorldFactoryLineWidget* UCountryDetailWidget::SpawnFactoryLineWidget(const FWorldFactoryLineState& State, int32 Number)
@@ -1337,7 +1588,13 @@ void UCountryDetailWidget::HandleLineInstantFinish(UWorldFactoryLineWidget* Line
 void UCountryDetailWidget::HandleLineClaim(UWorldFactoryLineWidget* Line)
 {
 	if (!Line || !FactoryMgr) return;
-	FactoryMgr->ClaimLine(CurrentCountry, Line->GetLineId());
+	if (FactoryMgr->ClaimLine(CurrentCountry, Line->GetLineId()))
+	{
+		if (USoundManagerSubsystem* SoundMgr = GetGameInstance() ? GetGameInstance()->GetSubsystem<USoundManagerSubsystem>() : nullptr)
+		{
+			SoundMgr->PlaySound(TEXT("Production_Claim"));
+		}
+	}
 }
 
 void UCountryDetailWidget::HandleFactoryLineCompleted(UWorldFactoryLineWidget* Line)
@@ -1350,12 +1607,21 @@ void UCountryDetailWidget::HandleFactoryLineCompleted(UWorldFactoryLineWidget* L
 
 // ── Manager 이벤트 핸들러 ──
 
-void UCountryDetailWidget::HandleMgrLineStarted(ECountryType Country, FWorldFactoryLineState /*LineState*/)
+void UCountryDetailWidget::HandleMgrLineStarted(ECountryType Country, FWorldFactoryLineState LineState)
 {
 	if (Country != CurrentCountry) return;
+	const bool bShowFeedback = IsSuccessPageVisible(EDioramaModule::Factory, CountryDrawer::EDrawerPage::Production);
 	// 빈 슬롯 행이 새 라인 행으로 바뀐다 — 번호·순서를 지키려고 목록을 다시 쌓는다
 	RebuildFactoryLineList();
 	RefreshFactoryHero();
+	if (bShowFeedback)
+	{
+		if (UWorldFactoryLineWidget* NewLine = FindFactoryLineWidgetById(LineState.LineId))
+		{
+			StartSuccessPop(NewLine, true);
+			PlaySuccessSound();
+		}
+	}
 }
 
 void UCountryDetailWidget::HandleMgrLineProgressed(ECountryType Country, int32 LineId, int64 CurrentQty)
@@ -1417,12 +1683,19 @@ void UCountryDetailWidget::HandleMgrLineRemoved(ECountryType Country, int32 /*Li
 void UCountryDetailWidget::HandleMgrUpgradeChanged(ECountryType Country, EWorldFactoryUpgradeType UpgradeType, int32 /*NewLevel*/)
 {
 	if (Country != CurrentCountry) return;
+	const bool bShowProduction = IsSuccessPageVisible(EDioramaModule::Factory, CountryDrawer::EDrawerPage::Production);
+	const bool bShowUpgrade = IsSuccessPageVisible(EDioramaModule::Factory, CountryDrawer::EDrawerPage::Upgrade);
 
 	// 라인 증설은 빈 슬롯 행 수와 「라인 N개」를 바꾼다
 	if (UpgradeType == EWorldFactoryUpgradeType::LineExpansion)
 	{
 		RebuildFactoryLineList();
 		RefreshFactoryHero();
+		if (bShowProduction && !SpawnedEmptyLineRows.IsEmpty())
+		{
+			StartSuccessPop(SpawnedEmptyLineRows.Last(), true);
+			PlaySuccessSound();
+		}
 	}
 
 	// 변경된 enum 의 슬롯만 부분 갱신 (전체 rebuild 회피)
@@ -1430,7 +1703,12 @@ void UCountryDetailWidget::HandleMgrUpgradeChanged(ECountryType Country, EWorldF
 	if (UUpgradeSlot* TargetSlot = FactoryEnhanceSlots.FindRef(UpgradeType))
 	{
 		UpdateFactoryEnhancementSlot(UpgradeType, TargetSlot);
-		TargetSlot->PlayUpgradeEffect();
+		if (bShowUpgrade)
+		{
+			if (!FMotionGate::IsReduced()) { TargetSlot->PlayUpgradeEffect(false); }
+			StartSuccessPop(TargetSlot, false);
+			PlaySuccessSound();
+		}
 	}
 }
 
@@ -1438,6 +1716,7 @@ void UCountryDetailWidget::HandleMgrUpgradeChanged(ECountryType Country, EWorldF
 
 void UCountryDetailWidget::RebuildFactoryEnhancementSlots()
 {
+	ResetSuccessPops();
 	// 기존 슬롯 전체 제거 + 캐시 초기화
 	FactoryEnhanceList->ClearChildren();
 	FactoryEnhanceSlots.Reset();
@@ -1570,6 +1849,7 @@ void UCountryDetailWidget::ApplyUpgradeMaxedValue(UUpgradeSlot* InSlot, bool bMa
 void UCountryDetailWidget::ApplyUpgradeLabelInk(UUpgradeSlot* InSlot, bool bMaxed) const
 {
 	UCostActionButtonWidget* Button = InSlot ? InSlot->GetUpgradeButton() : nullptr;
+	CountryDrawer::StyleChipCount(Button, false);
 	UTextBlock* Label = Button && Button->WidgetTree ? Cast<UTextBlock>(Button->WidgetTree->FindWidget(TEXT("BtnText"))) : nullptr;
 	if (Label && Button->bOverrideTextStyle)
 	{
@@ -1829,7 +2109,14 @@ bool UCountryDetailWidget::AddPortGoodsTile(int32 Index, UTexture2D* Icon, const
 void UCountryDetailWidget::HandlePortHeroAction()
 {
 	// 창고·주문 델리게이트가 이 페이지를 다시 그린다
-	OverseasActions::SellAllAt(GetGameInstance(), CurrentCountry);
+	const int64 Money = OverseasActions::SellAllAt(GetGameInstance(), CurrentCountry);
+	if (Money > 0)
+	{
+		if (USoundManagerSubsystem* SoundMgr = GetGameInstance() ? GetGameInstance()->GetSubsystem<USoundManagerSubsystem>() : nullptr)
+		{
+			SoundMgr->PlaySound(TEXT("Trade_Sale"));
+		}
+	}
 	RefreshPortPage();
 }
 
@@ -1876,13 +2163,23 @@ void UCountryDetailWidget::HandleTradeOrderDismissed(int32 /*OrderId*/, bool /*b
 
 // ===== 광산 페이지 (Mine) =====
 
+namespace
+{
+	float MineIndividualRate(const UMineManager* MineMgr, ECountryType Country, const FMineLineState& Line)
+	{
+		return MineMgr ? Line.BaseRatePerSecond * 60.0f * MineMgr->GetRateMultiplier(Country)
+			* MineMgr->GetHoldBoostMultiplier(Country) : 0.0f;
+	}
+
+}
+
 void UCountryDetailWidget::ClearMineLineWidgets()
 {
+	ResetSuccessPops();
 	for (UMineLineWidget* Line : SpawnedMineLines)
 	{
 		if (Line)
 		{
-			Line->OnClaimRequested.RemoveDynamic(this, &UCountryDetailWidget::HandleMineLineClaim);
 			Line->OnInstantFinishRequested.RemoveDynamic(this, &UCountryDetailWidget::HandleMineLineInstantFinish);
 			Line->OnQuantityChanged.RemoveDynamic(this, &UCountryDetailWidget::HandleMineLineQuantityChanged);
 		}
@@ -1904,6 +2201,11 @@ void UCountryDetailWidget::ClearMineLineWidgets()
 
 void UCountryDetailWidget::RebuildMinePage()
 {
+	// 서랍을 열 때 미정산분을 원자재 창고로 옮겨 막대·요약·생산 설정 창이 같은 수를 보게 한다.
+	if (MineMgr)
+	{
+		MineMgr->SettleAllIntake();
+	}
 	RebuildMineLineList();
 	RefreshMineHero();
 	RebuildMineEnhancementSlots();
@@ -1927,7 +2229,7 @@ void UCountryDetailWidget::RebuildMineLineList()
 	const int32 MaxLines = MineMgr->GetMaxLines(CurrentCountry);
 	const int32 EmptySlots = FMath::Max(0, MaxLines - Lines.Num());
 	const TArray<EResourceType> Available = MineMgr->GetAvailableResources(CurrentCountry);
-	for (int32 Index = 0; Index < FMath::Min(EmptySlots, Available.Num()); ++Index)
+	for (int32 Index = 0; Index < (Available.IsEmpty() ? 0 : EmptySlots); ++Index)
 	{
 		UDrawerInfoRowWidget* Row = SpawnInfoRow(MineLineList);
 		if (!Row)
@@ -1976,22 +2278,26 @@ void UCountryDetailWidget::RefreshMineHero()
 
 	const TArray<FMineLineState> Lines = MineMgr->GetMineLines(CurrentCountry);
 	TArray<EResourceType> Resources;
-	int32 FullLines = 0;
-	const int64 Total = PendingMineQuantity();
+	float IntakePerMinute = 0.0f;
+	TSet<EResourceType> CountedResources;
 	for (const FMineLineState& Line : Lines)
 	{
 		Resources.Add(Line.Resource);
-		FMineLineState Live;
-		if (MineMgr->GetLineState(CurrentCountry, Line.Resource, Live) && Live.bSaturated)
+		if (CountedResources.Contains(Line.Resource)) continue;
+		CountedResources.Add(Line.Resource);
+		FMineIntakeState Intake;
+		// 가득 찬 자원은 멈춰 있으므로 지금 들어오는 속도에서 뺀다
+		if (MineMgr->GetIntakeState(CurrentCountry, Line.Resource, Intake) && !Intake.bFull)
 		{
-			++FullLines;
+			IntakePerMinute += Intake.RatePerMinute;
 		}
 	}
 
 	// 시설 칸 그림 = 첫 라인 자원, 라인이 없으면 나라의 첫 채광 자원
 	EResourceType TileResource = Resources.Num() > 0 ? Resources[0] : EResourceType::None;
 	FCountryInfoTable Info;
-	if (TileResource == EResourceType::None && GetCountryRow(Info) && Info.MinableResources.Num() > 0)
+	const bool bHasCountryRow = GetCountryRow(Info);
+	if (TileResource == EResourceType::None && bHasCountryRow && Info.MinableResources.Num() > 0)
 	{
 		TileResource = Info.MinableResources[0];
 	}
@@ -2001,20 +2307,13 @@ void UCountryDetailWidget::RefreshMineHero()
 	MineHero->SetFacilityTile(bResOk && !TileInfo.Icon.IsNull() ? TileInfo.Icon.LoadSynchronous() : nullptr,
 		MineFacilityTileColor);
 
-	const bool bAllOil = CountryDrawer::IsAllOil(Resources);
+	// 시설 이름은 탭과 같은 출처(나라 DT 의 채굴 자원)로 정한다 ― 설치 라인으로 정하면 0곳일 때 「광산」으로 바뀐다
+	const bool bAllOil = bHasCountryRow && CountryDrawer::IsAllOil(Info.MinableResources);
 	MineHero->SetSummary(CountryDrawer::MineTitle(bAllOil, Lines.Num()),
-		CountryDrawer::MineHeroSummary(Lines.Num(), FullLines));
-	// 칩 아이콘 = 받을 자원. 섞여 있으면 한 자원 그림이 합계를 대표하지 않게 상자
-	const bool bOneResource = Resources.Num() > 0 && !Resources.ContainsByPredicate(
-		[&Resources](EResourceType R) { return R != Resources[0]; });
-	MineHero->SetAction(CountryDrawer::ClaimMineLabel(), bOneResource ? Resources[0] : EResourceType::Box, Total);
+		Lines.Num() > 0 ? CountryDrawer::MineIntakeSummary(IntakePerMinute) : CountryDrawer::MineHeroSummary(0, 0));
+	// 라인이 없으면 들어올 것이 없다 ― 켜진 표시(초록 점)를 접는다
+	MineHero->SetAutoStatus(Lines.Num() > 0 ? CountryDrawer::MineIntakeTitle() : FText::GetEmpty());
 	RefreshProductionDot();
-}
-
-void UCountryDetailWidget::HandleMineHeroAction()
-{
-	OverseasActions::ClaimCountryMine(GetGameInstance(), CurrentCountry);
-	RefreshMineHero();
 }
 
 UMineLineWidget* UCountryDetailWidget::SpawnMineLineWidget(const FMineLineState& State)
@@ -2031,38 +2330,38 @@ UMineLineWidget* UCountryDetailWidget::SpawnMineLineWidget(const FMineLineState&
 	UMineLineWidget* Line = CreateWidget<UMineLineWidget>(this, LineClass);
 	if (!Line) return nullptr;
 
-	// 라인별 한도 — Override 가 있으면 그 값, 아니면 Country MaxStorage.
-	const int64 LineMax = MineMgr->GetEffectiveMaxStorage(CurrentCountry, State.Resource);
+	const int64 WarehouseCap = MineMgr->GetEffectiveMaxStorage(CurrentCountry, State.Resource);
 	const int32 RateLevel = MineMgr->GetUpgradeLevel(CurrentCountry, EMineUpgradeType::MiningRate);
-	const float EffRate = MineMgr->GetEffectiveRatePerMinute(CurrentCountry, State.Resource);
 
 	FMineLineState LiveState;
+	const FMineLineState& Individual = MineMgr->GetLineStateByIndex(CurrentCountry, State.LineIndex, LiveState) ? LiveState : State;
 	Line->SetLineState(CurrentCountry,
-		MineMgr->GetLineState(CurrentCountry, State.Resource, LiveState) ? LiveState : State,
-		LineMax, RateLevel, EffRate);
-	Line->OnClaimRequested.AddDynamic(this, &UCountryDetailWidget::HandleMineLineClaim);
+		Individual, WarehouseCap, RateLevel, MineIndividualRate(MineMgr, CurrentCountry, Individual));
 	Line->OnInstantFinishRequested.AddDynamic(this, &UCountryDetailWidget::HandleMineLineInstantFinish);
 	Line->OnQuantityChanged.AddDynamic(this, &UCountryDetailWidget::HandleMineLineQuantityChanged);
 
 	AddListRow(MineLineList, Line);
 	SpawnedMineLines.Add(Line);
-	Line->SetLineNumber(SpawnedMineLines.Num());
+	Line->SetLineNumber(State.LineIndex + 1);
 	return Line;
 }
 
-UMineLineWidget* UCountryDetailWidget::FindMineLineWidgetByResource(EResourceType Resource) const
+void UCountryDetailWidget::RefreshMineRowsByResource(EResourceType Resource)
 {
+	if (!MineMgr) return;
+	FMineIntakeState Intake;
+	if (!MineMgr->GetIntakeState(CurrentCountry, Resource, Intake)) return;
 	for (UMineLineWidget* Line : SpawnedMineLines)
 	{
-		if (Line && Line->GetResource() == Resource) return Line;
+		if (Line && Line->GetResource() == Resource) Line->ApplyIntakeState(Intake);
 	}
-	return nullptr;
 }
 
 // ===== Mine 강화 행 동적 슬롯 (Factory 동일 패턴) =====
 
 void UCountryDetailWidget::RebuildMineEnhancementSlots()
 {
+	ResetSuccessPops();
 	if (!MineEnhanceList) return;
 
 	MineEnhanceList->ClearChildren();
@@ -2148,7 +2447,7 @@ void UCountryDetailWidget::UpdateMineEnhancementSlot(EMineUpgradeType UpgradeTyp
 	const int32 CurLv = MineMgr->GetUpgradeLevel(CurrentCountry, UpgradeType);
 	const int64 Cost = MineMgr->GetUpgradeCost(CurrentCountry, UpgradeType);
 
-	// 라인이 없는 저장 한도는 국가 값, 설치된 라인은 실제 라인 한도를 표시한다.
+	// 설치된 자원은 같은 자원 전체가 공유하는 창고 한도를 표시한다.
 	const bool bPercent = (Def.ValueUnit == TEXT("%"));
 	float CurDisplay = bPercent
 		? (Def.PerLevel * CurLv * 100.0f)
@@ -2164,9 +2463,14 @@ void UCountryDetailWidget::UpdateMineEnhancementSlot(EMineUpgradeType UpgradeTyp
 		{
 			const FMineLineState& Example = Lines[0];
 			const int64 CurrentCap = MineMgr->GetEffectiveMaxStorage(CurrentCountry, Example.Resource);
-			const int64 CountryCap = MineMgr->GetMaxStorage(CurrentCountry);
 			const int64 NextCountryCap = static_cast<int64>(NextDisplay);
-			const int64 NextCap = FMath::Min<int64>(CurrentCap + FMath::Max<int64>(0, NextCountryCap - CountryCap), NextCountryCap);
+			int64 NextCap = 0;
+			for (const FMineLineState& Line : Lines)
+			{
+				if (Line.Resource != Example.Resource) continue;
+				const int64 Contribution = FMath::Max<int64>(0, NextCountryCap);
+				NextCap += FMath::Min<int64>(Contribution, MAX_int64 - NextCap);
+			}
 			CurDisplay = static_cast<float>(CurrentCap);
 			NextDisplay = static_cast<float>(NextCap);
 			bool bResourceFound = false;
@@ -2182,13 +2486,13 @@ void UCountryDetailWidget::UpdateMineEnhancementSlot(EMineUpgradeType UpgradeTyp
 	int32 DisplayMaxLevel = Def.MaxLevel;
 	if (UpgradeType == EMineUpgradeType::LineExpansion)
 	{
-		const int32 ResourceCap = MineMgr->GetResourceLineCap(CurrentCountry);
+		const int32 LineCap = UMineManager::MaxLineCount;
 		const int32 CountryMaxLevel = Def.PerLevel > 0.0f
-			? FMath::Max(0, FMath::CeilToInt((ResourceCap - Def.BaseValue) / Def.PerLevel))
+			? FMath::Max(0, FMath::CeilToInt((LineCap - Def.BaseValue) / Def.PerLevel))
 			: 0;
 		DisplayMaxLevel = Def.MaxLevel > 0 ? FMath::Min(Def.MaxLevel, CountryMaxLevel) : CountryMaxLevel;
 		CurDisplay = static_cast<float>(MineMgr->GetMaxLines(CurrentCountry));
-		NextDisplay = static_cast<float>(FMath::Min(ResourceCap,
+		NextDisplay = static_cast<float>(FMath::Min(LineCap,
 			FMath::Max(1, FMath::FloorToInt32(Def.BaseValue + Def.PerLevel * (CurLv + 1)))));
 		// 공용 슬롯에서 MaxLevel=0은 무제한이므로 레벨 0에서 끝나는 국가는 배지를 직접 표시한다.
 		InSlot->SetLevelBadgeOverride(DisplayMaxLevel == 0
@@ -2321,12 +2625,6 @@ void UCountryDetailWidget::OnMineHoldTick()
 
 // ===== Mine 라인 위젯 → 매니저 =====
 
-void UCountryDetailWidget::HandleMineLineClaim(UMineLineWidget* Line)
-{
-	if (!Line || !MineMgr) return;
-	MineMgr->ClaimResource(CurrentCountry, Line->GetResource());
-}
-
 void UCountryDetailWidget::HandleMineLineInstantFinish(UMineLineWidget* Line)
 {
 	if (!Line || !MineMgr) return;
@@ -2334,17 +2632,11 @@ void UCountryDetailWidget::HandleMineLineInstantFinish(UMineLineWidget* Line)
 	CloseInstantFinishConfirm();
 	const ECountryType Country = CurrentCountry;
 	const EResourceType Resource = Line->GetResource();
-	FMineLineState QuotedState;
-	if (!MineMgr->GetLineState(Country, Resource, QuotedState)) return;
-	const FDateTime QuotedStartWallUtc = QuotedState.StartWallUtc;
+	MineMgr->SettleIntake(Country, Resource);
+	FMineIntakeState Quoted;
+	if (!MineMgr->GetIntakeState(Country, Resource, Quoted) || Quoted.bFull) return;
 	const int64 Cost = MineMgr->GetInstantFinishCost(Country, Resource);
 	if (Cost <= 0 || MineMgr->IsInstantFinishPending(Country, Resource)) return;
-
-	const int64 Target = MineMgr->GetEffectiveMaxStorage(Country, Resource);
-	const double RatePerSec = static_cast<double>(MineMgr->GetEffectiveRatePerMinute(Country, Resource)) / 60.0;
-	const double Unit01 = static_cast<double>(QuotedState.PendingFraction);
-	const double UntilFullSec = RatePerSec > 0.0
-		? (static_cast<double>(Target - QuotedState.CurrentQty) - Unit01) / RatePerSec : 0.0;
 	UTexture2D* Icon = nullptr;
 	FText Name;
 	if (UTableManagerSubsystem* TableMgr = GetGameInstance() ? GetGameInstance()->GetSubsystem<UTableManagerSubsystem>() : nullptr)
@@ -2359,14 +2651,12 @@ void UCountryDetailWidget::HandleMineLineInstantFinish(UMineLineWidget* Line)
 	}
 
 	InstantFinishResource = Resource;
-	OpenInstantFinishConfirm(Icon, Name, QuotedState.CurrentQty, Target, Unit01,
-		FTimespan::FromSeconds(FMath::Max(FMath::FloorToDouble(UntilFullSec), 0.0)), Cost, /*bMine=*/true,
-		[this, Country, Resource, Cost, QuotedStartWallUtc]()
+	OpenInstantFinishConfirm(Icon, Name, Quoted.Stock, Quoted.Cap, 0.0,
+		FTimespan::FromSeconds(FMath::FloorToDouble(Quoted.SecondsToFull)), Cost, /*bMine=*/true,
+		[this, Country, Resource, Cost]()
 	{
-		if (!MineMgr || MineMgr->IsInstantFinishPending(Country, Resource)) return;
-		FMineLineState LiveState;
-		if (!MineMgr->GetLineState(Country, Resource, LiveState)
-			|| LiveState.StartWallUtc != QuotedStartWallUtc
+		// 확인 사이에 더 들어와 남은 칸이 줄면 값은 같거나 내려간다 ― 견적보다 비싸지면 RequestInstantFinish 가 거절한다.
+		if (!MineMgr || MineMgr->IsInstantFinishPending(Country, Resource)
 			|| MineMgr->GetInstantFinishCost(Country, Resource) <= 0) return;
 		MineMgr->RequestInstantFinish(Country, Resource, Cost,
 			FOnCloudEconomyOpDone::CreateWeakLambda(this, [this, Cost](bool bOk, FName Code)
@@ -2389,74 +2679,95 @@ void UCountryDetailWidget::HandleMineLineQuantityChanged(UMineLineWidget* /*Line
 
 // ===== Mine Manager 이벤트 핸들러 =====
 
-void UCountryDetailWidget::HandleMineMgrLineCreated(ECountryType Country, FMineLineState /*LineState*/)
+void UCountryDetailWidget::HandleMineMgrLineCreated(ECountryType Country, FMineLineState LineState)
 {
 	if (Country != CurrentCountry) return;
+	const bool bShowFeedback = IsSuccessPageVisible(EDioramaModule::Mine, CountryDrawer::EDrawerPage::Production);
 	// 새 라인은 빈 칸 행 앞에 와야 하므로 목록을 다시 쌓는다
 	RebuildMineLineList();
 	RefreshMineHero();
+	// 창고 한도 행은 설치 라인(첫 라인 자원·라인 수)으로 값과 설명을 정한다
+	if (UUpgradeSlot* StorageSlot = MineEnhanceSlots.FindRef(EMineUpgradeType::MiningStorage))
+	{
+		UpdateMineEnhancementSlot(EMineUpgradeType::MiningStorage, StorageSlot);
+	}
+	if (bShowFeedback)
+	{
+		for (UMineLineWidget* Line : SpawnedMineLines)
+		{
+			if (Line && Line->GetLineIndex() == LineState.LineIndex)
+			{
+				StartSuccessPop(Line, true);
+				PlaySuccessSound();
+				break;
+			}
+		}
+	}
 }
 
 void UCountryDetailWidget::HandleMineMgrLineStorageChanged(ECountryType Country, EResourceType Resource, int64 NewQty)
 {
 	if (Country != CurrentCountry || !MineMgr) return;
 	RefreshMineHero();
-	UMineLineWidget* Line = FindMineLineWidgetByResource(Resource);
-	if (!Line) return;
-
-	// 라인별 effective max — Override 가 있으면 그 값 우선.
-	const int64 LineMax = MineMgr->GetEffectiveMaxStorage(Country, Resource);
-	FMineLineState State;
-	const bool bSat = MineMgr->GetLineState(Country, Resource, State) ? State.bSaturated : false;
-	Line->UpdateStorage(NewQty, LineMax, bSat);
+	RefreshMineRowsByResource(Resource);
 }
 
-void UCountryDetailWidget::HandleMineMgrLineSaturated(ECountryType Country, EResourceType Resource, bool bSaturated)
+void UCountryDetailWidget::HandleMineMgrIntakeFullChanged(ECountryType Country, EResourceType Resource, bool bFull)
 {
 	if (Country != CurrentCountry || !MineMgr) return;
-	if (bSaturated && Resource == InstantFinishResource && IsInstantFinishConfirmOpen())
+	if (bFull && Resource == InstantFinishResource && IsInstantFinishConfirmOpen())
 	{
 		CloseInstantFinishConfirm();
 	}
 	RefreshMineHero();
-	UMineLineWidget* Line = FindMineLineWidgetByResource(Resource);
-	if (!Line) return;
-
-	FMineLineState State;
-	const int64 CurQty = MineMgr->GetLineState(Country, Resource, State) ? State.CurrentQty : 0;
-	Line->UpdateStorage(CurQty, MineMgr->GetEffectiveMaxStorage(Country, Resource), bSaturated);
+	RefreshMineRowsByResource(Resource);
 }
 
 void UCountryDetailWidget::HandleMineMgrLineRemoved(ECountryType Country, EResourceType Resource)
 {
-	if (Country != CurrentCountry || !FindMineLineWidgetByResource(Resource)) return;
+	if (Country != CurrentCountry) return;
+	bool bHasResourceRow = false;
+	for (const UMineLineWidget* Line : SpawnedMineLines)
+	{
+		if (Line && Line->GetResource() == Resource) { bHasResourceRow = true; break; }
+	}
+	if (!bHasResourceRow) return;
 	// 지운 라인 자리가 빈 칸 「채광 시작」으로 돌아와야 하므로 목록을 다시 쌓는다
 	RebuildMineLineList();
 	RefreshMineHero();
-}
-
-void UCountryDetailWidget::HandleMineMgrResourceClaimed(ECountryType Country, EResourceType /*Resource*/, int64 /*ClaimedQty*/)
-{
-	if (Country != CurrentCountry || !MineMgr) return;
-	// LineStorageChanged 가 0 으로 후속 호출되어 행 갱신은 거기서 처리. 여기서는 향후 토스트/이펙트 훅용.
+	if (UUpgradeSlot* StorageSlot = MineEnhanceSlots.FindRef(EMineUpgradeType::MiningStorage))
+	{
+		UpdateMineEnhancementSlot(EMineUpgradeType::MiningStorage, StorageSlot);
+	}
 }
 
 void UCountryDetailWidget::HandleMineMgrUpgradeChanged(ECountryType Country, EMineUpgradeType UpgradeType, int32 /*NewLevel*/)
 {
 	if (Country != CurrentCountry) return;
+	const bool bShowProduction = IsSuccessPageVisible(EDioramaModule::Mine, CountryDrawer::EDrawerPage::Production);
+	const bool bShowUpgrade = IsSuccessPageVisible(EDioramaModule::Mine, CountryDrawer::EDrawerPage::Upgrade);
 
-	// 강화 슬롯 부분 갱신 + 강화 이펙트
-	if (UUpgradeSlot* TargetSlot = MineEnhanceSlots.FindRef(UpgradeType))
-	{
-		UpdateMineEnhancementSlot(UpgradeType, TargetSlot);
-		TargetSlot->PlayUpgradeEffect();
-	}
-
-	// 채광 속도/한도/자동 수령 변경은 모든 라인과 큰 버튼 줄의 표시값에 영향
+	// 채광 속도/한도 변경은 모든 라인과 요약 줄의 표시값에 영향
 	if (!MineMgr) return;
 	if (UpgradeType == EMineUpgradeType::LineExpansion)
 	{
 		RebuildMineLineList();
+		if (bShowProduction && !SpawnedEmptyMineRows.IsEmpty())
+		{
+			StartSuccessPop(SpawnedEmptyMineRows.Last(), true);
+			PlaySuccessSound();
+		}
+	}
+	// 증설의 목록 재구성이 진행 중인 팝을 복원하므로 새 행을 만든 뒤 강화 행을 강조한다.
+	if (UUpgradeSlot* TargetSlot = MineEnhanceSlots.FindRef(UpgradeType))
+	{
+		UpdateMineEnhancementSlot(UpgradeType, TargetSlot);
+		if (bShowUpgrade)
+		{
+			if (!FMotionGate::IsReduced()) { TargetSlot->PlayUpgradeEffect(false); }
+			StartSuccessPop(TargetSlot, false);
+			PlaySuccessSound();
+		}
 	}
 	RefreshMineHero();
 	const int32 NewRateLv = MineMgr->GetUpgradeLevel(Country, EMineUpgradeType::MiningRate);
@@ -2465,16 +2776,14 @@ void UCountryDetailWidget::HandleMineMgrUpgradeChanged(ECountryType Country, EMi
 	{
 		if (!Line) continue;
 		const EResourceType Res = Line->GetResource();
-		const float EffRate = MineMgr->GetEffectiveRatePerMinute(Country, Res);
-		// 라인별 effective max — Override 라인은 강화 ceiling 까지만 영향 받음.
-		const int64 LineMax = MineMgr->GetEffectiveMaxStorage(Country, Res);
+		const int64 WarehouseCap = MineMgr->GetEffectiveMaxStorage(Country, Res);
 
 		FMineLineState State;
-		const bool bHasState = MineMgr->GetLineState(Country, Res, State);
+		const bool bHasState = MineMgr->GetLineStateByIndex(Country, Line->GetLineIndex(), State);
 
 		if (bHasState)
 		{
-			Line->SetLineState(Country, State, LineMax, NewRateLv, EffRate);
+			Line->SetLineState(Country, State, WarehouseCap, NewRateLv, MineIndividualRate(MineMgr, Country, State));
 		}
 	}
 }

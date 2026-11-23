@@ -78,7 +78,15 @@ bool FManufacturingWorkGrowthTest::RunTest(const FString& Parameters)
     TestEqual(TEXT("No seated workers means no research work"), EmptyResult.WorkedSeconds, 0.);
     TestEqual(TEXT("Healthy work counts actual time"), BaseResult.WorkedSeconds, 120.);
     TestEqual(TEXT("Unassigned employee has no record"), EmptyState.Employees.Num(), 0);
-    TestTrue(TEXT("Off-specialty fields also accrue"), BaseResult.Points[2] > 0);
+    TestTrue(TEXT("Primary field accrues"), BaseResult.Points[0] > 0);
+    TestEqual(TEXT("Off-specialty fields stay empty"), BaseResult.Points[1] + BaseResult.Points[2], 0.);
+    auto Rotating = Base;
+    FEmployeeEquipmentEffectRow RoundRobin;
+    RoundRobin.EffectId = TEXT("EQF_ROUND_ROBIN");
+    Rotating.Loadout.UniqueEffects.Add(RoundRobin.EffectId, RoundRobin);
+    FManufacturingWorkState RotatingState;
+    const auto RotatingResult = FManufacturingWorkSimulator::Advance(RotatingState, 7, {Rotating}, *Config, 1, 120);
+    TestTrue(TEXT("Round-robin equipment still reaches other fields"), RotatingResult.Points[1] + RotatingResult.Points[2] > 0);
     FManufacturingWorkState ContinuousState;
     auto SecondWorker = Base;
     SecondWorker.EmployeeId = 13;
@@ -136,7 +144,7 @@ bool FManufacturingResearchWorkSwitchTest::RunTest(const FString& Parameters)
     FManufacturingWorkState WholeWork;
     FManufacturingResearchState WholeResearch;
     WholeResearch.ProjectIndex = 1;
-    FManufacturingResearchSimulation WholeContext{&WholeResearch, {5, 4, 3}, {5, 4, 3}, 2.0};
+    FManufacturingResearchSimulation WholeContext{&WholeResearch, {5, 4, 3}, {5, 4, 3}, {0., 0., 0.}, 2.0};
     const auto Whole = FManufacturingWorkSimulator::Advance(WholeWork, 7, Roster, *Config, 1, 10.13, &WholeContext);
     TestEqual(TEXT("Research completes once"), Whole.CompletedResearchProjectIndex, 1);
     TestEqual(TEXT("Research state is cleared"), WholeResearch.ProjectIndex, INDEX_NONE);
@@ -146,12 +154,15 @@ bool FManufacturingResearchWorkSwitchTest::RunTest(const FString& Parameters)
     FManufacturingWorkState SplitWork;
     FManufacturingResearchState SplitResearch;
     SplitResearch.ProjectIndex = 1;
-    FManufacturingResearchSimulation SplitContext{&SplitResearch, {5, 4, 3}, {5, 4, 3}, 2.0};
+    FManufacturingResearchSimulation SplitContext{&SplitResearch, {5, 4, 3}, {5, 4, 3}, {0., 0., 0.}, 2.0};
     const auto First = FManufacturingWorkSimulator::Advance(SplitWork, 7, Roster, *Config, 1, 1.13, &SplitContext);
     TestEqual(TEXT("Research does not create spendable points"), First.Points[0] + First.Points[1] + First.Points[2], 0.);
     TestTrue(TEXT("Research contributions still drive equipment period progress"),
         SplitWork.PeriodPoints[0] + SplitWork.PeriodPoints[1] + SplitWork.PeriodPoints[2] > 0.);
-    TestTrue(TEXT("Research advances on actual work"), SplitResearch.CompletedWorkSeconds > 0);
+    TestTrue(TEXT("Research contributions fill the development scores"),
+        SplitResearch.Scores[0] + SplitResearch.Scores[1] + SplitResearch.Scores[2] > 0.);
+    TestTrue(TEXT("Each research contribution is reported for the office"), !First.ResearchContributions.IsEmpty());
+    TestTrue(TEXT("Research timer follows elapsed time"), FMath::IsNearlyEqual(SplitResearch.ElapsedSeconds, 1.0));
     TestTrue(TEXT("Research still pays personal XP"), SumXP(First) > 0);
     TStrongObjectPtr<USaveGame_GameData> Save(NewObject<USaveGame_GameData>());
     auto& Office = Save->GameData.OfficeDataMap.FindOrAdd(7);
@@ -162,7 +173,7 @@ bool FManufacturingResearchWorkSwitchTest::RunTest(const FString& Parameters)
     TStrongObjectPtr<USaveGame_GameData> Loaded(Cast<USaveGame_GameData>(UGameplayStatics::LoadGameFromMemory(Bytes)));
     if (!TestNotNull(TEXT("Reload active research"), Loaded.Get())) return false;
     auto& Restored = Loaded->GameData.OfficeDataMap.FindChecked(7);
-    FManufacturingResearchSimulation RestoredContext{&Restored.ManufacturingResearch, {5, 4, 3}, {5, 4, 3}, 2.0};
+    FManufacturingResearchSimulation RestoredContext{&Restored.ManufacturingResearch, {5, 4, 3}, {5, 4, 3}, {0., 0., 0.}, 2.0};
     const auto Second = FManufacturingWorkSimulator::Advance(Restored.ManufacturingWork, 7, Roster, *Config, 1, 9., &RestoredContext);
     TestEqual(TEXT("Reloaded research finishes once"), Second.CompletedResearchProjectIndex, 1);
     for (int32 Field = 0; Field < 3; ++Field)
@@ -170,13 +181,26 @@ bool FManufacturingResearchWorkSwitchTest::RunTest(const FString& Parameters)
             FMath::IsNearlyEqual(Whole.Points[Field], First.Points[Field] + Second.Points[Field], .001));
     TestTrue(TEXT("Long and split settlement earn equal XP"), FMath::IsNearlyEqual(SumXP(Whole), SumXP(First) + SumXP(Second), .001));
 
+    FManufacturingWorkState FailWork;
+    FManufacturingResearchState FailResearch;
+    FailResearch.ProjectIndex = 4;
+    FManufacturingResearchSimulation FailContext{&FailResearch, {5, 4, 3}, {5, 4, 3}, {1.e9, 1.e9, 1.e9}, 2.0};
+    const auto Failed = FManufacturingWorkSimulator::Advance(FailWork, 10, Roster, *Config, 1, 3., &FailContext);
+    TestEqual(TEXT("Unmet targets do not complete research"), Failed.CompletedResearchProjectIndex, INDEX_NONE);
+    TestEqual(TEXT("Unmet targets report the failed product"), Failed.FailedResearch.ProjectIndex, 4);
+    TestTrue(TEXT("Failed result keeps the earned scores"),
+        Failed.FailedResearch.Scores[0] + Failed.FailedResearch.Scores[1] + Failed.FailedResearch.Scores[2] > 0.);
+    TestEqual(TEXT("Failed research leaves the office free"), FailResearch.ProjectIndex, INDEX_NONE);
+
     FManufacturingWorkState PausedWork;
     FManufacturingResearchState PausedResearch;
     PausedResearch.ProjectIndex = 2;
-    FManufacturingResearchSimulation PausedContext{&PausedResearch, {5, 4, 2}, {5, 4, 3}, 2.0};
+    FManufacturingResearchSimulation PausedContext{&PausedResearch, {5, 4, 2}, {5, 4, 3}, {0., 0., 0.}, 2.0};
     const auto Paused = FManufacturingWorkSimulator::Advance(PausedWork, 8, Roster, *Config, 1, 4., &PausedContext);
     TestEqual(TEXT("Capability pause suppresses points"), Paused.Points[0] + Paused.Points[1] + Paused.Points[2], 0.);
-    TestEqual(TEXT("Capability pause holds research"), PausedResearch.CompletedWorkSeconds, 0.);
+    TestEqual(TEXT("Capability pause holds the timer"), PausedResearch.ElapsedSeconds, 0.);
+    TestEqual(TEXT("Capability pause earns no development score"),
+        PausedResearch.Scores[0] + PausedResearch.Scores[1] + PausedResearch.Scores[2], 0.);
     TestTrue(TEXT("Capability pause keeps XP and work"), SumXP(Paused) > 0 && Paused.WorkedSeconds > 0);
 
     FManufacturingWorkState RestWork;
@@ -185,10 +209,10 @@ bool FManufacturingResearchWorkSwitchTest::RunTest(const FString& Parameters)
     Resting.RestRemaining = 1.0;
     FManufacturingResearchState RestResearch;
     RestResearch.ProjectIndex = 3;
-    FManufacturingResearchSimulation RestContext{&RestResearch, {5, 4, 3}, {5, 4, 3}, 2.0};
+    FManufacturingResearchSimulation RestContext{&RestResearch, {5, 4, 3}, {5, 4, 3}, {0., 0., 0.}, 4.0};
     const auto RestResult = FManufacturingWorkSimulator::Advance(RestWork, 9, Roster, *Config, 1, 2., &RestContext);
     TestEqual(TEXT("Rest keeps research active"), RestResearch.ProjectIndex, 3);
-    TestTrue(TEXT("Rest reduces research work"), RestResearch.CompletedWorkSeconds > 0. && RestResearch.CompletedWorkSeconds < 2.);
+    TestTrue(TEXT("Rest does not slow the timer"), FMath::IsNearlyEqual(RestResearch.ElapsedSeconds, 2.0));
     TestEqual(TEXT("Resting research earns no points"), RestResult.Points[0] + RestResult.Points[1] + RestResult.Points[2], 0.);
     return true;
 }

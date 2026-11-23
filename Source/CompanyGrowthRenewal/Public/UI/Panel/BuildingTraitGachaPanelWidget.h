@@ -11,7 +11,6 @@
 #include "Enum/LootBoxRarity.h"
 #include "BuildingTraitGachaPanelWidget.generated.h"
 
-class UButtonWidget;
 class UIconWithButtonWidget;
 class UTextBlock;
 class UProgressBar;
@@ -29,7 +28,7 @@ class UGachaRevealPresentationWidget;
  * - 내부 배너 [일반]/[고급] 배타 선택 (UCommonButtonGroupBase)
  * - 히어로 + 등급 확률 필 + 천장 2종(Epic 60 / Legendary 150) + 마일리지 게이지
  * - 동적 CTA 1개(티켓 전용, 다이아 폴백 없음) + 확률 정보/마일리지 교환(스텁)
- * - 뽑기는 2D 가챠 오버레이(TraitGachaPresentationWidget)로 라우팅 (즉시 grant)
+ * - 뽑기는 특성/스킨 공용 연출 오버레이(UGachaRevealPresentationWidget)로 라우팅 (즉시 grant)
  * 백엔드는 UBuildingTraitManagerSubsystem 그대로 (획득=글로벌, 장착=건물별)
  */
 UCLASS(meta=(DisableNativeTick))
@@ -98,10 +97,6 @@ protected:
 
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
 	UIconWithButtonWidget* PullButton30;
-
-	// [분해 상점] (후속 — 현재 미바인딩/스텁)
-	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
-	UButtonWidget* DismantleShopButton;
 
 protected:
 	// ========== UI 갱신 함수 ==========

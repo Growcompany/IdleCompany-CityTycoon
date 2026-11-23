@@ -15,6 +15,7 @@ class UUIBase;
 class UUserWidget;
 class ACityOpeningSequence;
 class ATimeCycleManager;
+class UAudioComponent;
 
 /**
  * 
@@ -37,6 +38,9 @@ protected:
 	// 도시 기본 시작 구도 = Brick Factory. 더 구체적인 포커스(오피스 복귀)가 없을 때만.
 	void FocusCameraOnCityHomeAnchor();
 
+	// 방문 시작 구도 = 상대 도시의 건물 전체가 한 화면에 드는 전경. 건물이 없으면 기본 시작 구도.
+	void FocusCameraOnVisitedCityOverview();
+
 public:
 	ACGGameModeBase();
 
@@ -54,7 +58,7 @@ private:
 	bool PrepareCityOpeningViews();
 	void HandleCityOpeningLayerReady();
 	void FinishCityOpening();
-	void ClearCityOpeningPresentation();
+	void ClearCityOpeningPresentation(bool bResumeMusic = true);
 
 	bool bCityOpeningActive = false;
 	bool bCityOpeningPreview = false;
@@ -66,6 +70,7 @@ private:
 	FMinimalViewInfo CityOpeningView;
 	TWeakObjectPtr<ACityOpeningSequence> CityOpeningSequence;
 	TWeakObjectPtr<ATimeCycleManager> CityOpeningClock;
+	TWeakObjectPtr<UAudioComponent> CityOpeningHelicopterAudio;
 	int32 CityOpeningSection = INDEX_NONE;
 	bool bCityOpeningClockOverride = false;
 	TWeakObjectPtr<UUIBase> CityOpeningHiddenUI;

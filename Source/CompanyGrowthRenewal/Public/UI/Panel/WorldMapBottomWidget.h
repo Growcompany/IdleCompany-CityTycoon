@@ -88,10 +88,6 @@ private:
 	void RefreshCollectBadge();
 	void SetCollectBadgeVisible(bool bVisible);
 
-	UFUNCTION() void HandleMineLineCreated(ECountryType Country, FMineLineState LineState) { RefreshCollectBadge(); }
-	UFUNCTION() void HandleMineLineSaturated(ECountryType Country, EResourceType Resource, bool bSaturated) { RefreshCollectBadge(); }
-	UFUNCTION() void HandleMineResourceClaimed(ECountryType Country, EResourceType Resource, int64 ClaimedQty) { RefreshCollectBadge(); }
-	UFUNCTION() void HandleMineUpgradeChanged(ECountryType Country, EMineUpgradeType UpgradeType, int32 NewLevel) { RefreshCollectBadge(); }
 	UFUNCTION() void HandleFactoryLineStarted(ECountryType Country, FWorldFactoryLineState LineState) { RefreshCollectBadge(); }
 	UFUNCTION() void HandleFactoryLineCompleted(ECountryType Country, int32 LineId) { RefreshCollectBadge(); }
 	UFUNCTION() void HandleFactoryLineClaimed(ECountryType Country, int32 LineId, int64 FinalQty) { RefreshCollectBadge(); }

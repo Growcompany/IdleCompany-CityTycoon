@@ -1,6 +1,7 @@
 // Fill out your copyright notice in the Description page of Project Settings.
 
 #include "Entity/Ambient/AviationBeaconManager.h"
+#include "Entity/Ambient/NightLightSwitchSubsystem.h"
 
 #include "Components/SceneComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
@@ -46,6 +47,8 @@ void AAviationBeaconManager::BeginPlay()
 		bGlowVisible = (Cur >= Set) || (Cur < Rise);
 	}
 
+	UNightLightSwitchSubsystem::RegisterOwner(this, true, [this]() { ApplyNightVisibility(UNightLightSwitchSubsystem::IsLitFor(this, CachedTimeCycle.Get())); });
+
 	// 회사 철거 완료 시 해당 건물 비콘 제거 — 런타임 철거 대응(비콘은 건물 자식이 아니라 매니저 소유 ISM).
 	if (UCityAcquisitionManager* Acq = GetWorld()->GetSubsystem<UCityAcquisitionManager>())
 	{
@@ -64,6 +67,7 @@ void AAviationBeaconManager::BeginPlay()
 
 void AAviationBeaconManager::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+	UNightLightSwitchSubsystem::UnregisterOwner(this);
 	if (UWorld* W = GetWorld())
 	{
 		W->GetTimerManager().ClearTimer(BuildTimerHandle);
@@ -93,6 +97,7 @@ void AAviationBeaconManager::ApplyNightVisibility(bool bNight)
 
 void AAviationBeaconManager::HandleVisualTimeChanged()
 {
+	if (UNightLightSwitchSubsystem::Defer(this)) { return; }
 	if (const ATimeCycleManager* Clock = CachedTimeCycle.Get())
 	{
 		ApplyNightVisibility(Clock->IsVisualNight());

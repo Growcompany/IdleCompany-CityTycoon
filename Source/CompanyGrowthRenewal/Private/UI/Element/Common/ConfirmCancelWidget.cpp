@@ -35,14 +35,25 @@ void UConfirmCancelWidget::NativePreConstruct()
 {
     Super::NativePreConstruct();
 
-    SetTitle(DefaultTitle);
+    // 런타임에 이미 받은 제목·아이콘·버튼 라벨은 재구성(뷰포트 추가, 풀 재사용) 때 저작 기본값으로 되돌리지 않는다.
+    // 디자이너 프리뷰는 항상 저작 기본값을 보여준다.
+    const bool bApplyDefaults = IsDesignTime();
+    if (bApplyDefaults || !bHasRuntimeTitle)
+    {
+        ApplyTitle(DefaultTitle);
+    }
+    if (bApplyDefaults || !bHasRuntimeTitleIcon)
+    {
+        ApplyTitleIcon(EConfirmDialogIcon::None);
+    }
 
-    SetTitleIconType(EConfirmDialogIcon::None);
-
-    // 버튼 텍스트/스타일은 런타임에도 기본값 적용 (SetConfirmButtonText로 덮어쓸 수 있음)
+    // 버튼 스타일은 항상 저작값, 텍스트는 런타임에 받은 값이 없을 때만 기본값
     if (ConfirmButton)
     {
-        ConfirmButton->SetButtonText(DefaultConfirmText);
+        if (bApplyDefaults || !bHasRuntimeConfirmText)
+        {
+            ConfirmButton->SetButtonText(DefaultConfirmText);
+        }
         if (ConfirmButtonStyle)
         {
             ConfirmButton->SetStyle(ConfirmButtonStyle);
@@ -50,7 +61,10 @@ void UConfirmCancelWidget::NativePreConstruct()
     }
     if (CancelButton)
     {
-        CancelButton->SetButtonText(DefaultCancelText);
+        if (bApplyDefaults || !bHasRuntimeCancelText)
+        {
+            CancelButton->SetButtonText(DefaultCancelText);
+        }
         if (CancelButtonStyle)
         {
             CancelButton->SetStyle(CancelButtonStyle);
@@ -91,6 +105,12 @@ void UConfirmCancelWidget::SetMessage(const FText& Message)
 
 void UConfirmCancelWidget::SetTitle(const FText& Title)
 {
+    bHasRuntimeTitle = true;
+    ApplyTitle(Title);
+}
+
+void UConfirmCancelWidget::ApplyTitle(const FText& Title)
+{
     if (PanelHeader)
     {
         PanelHeader->SetTitle(Title);
@@ -109,6 +129,12 @@ void UConfirmCancelWidget::SetTitle(const FText& Title)
 }
 
 void UConfirmCancelWidget::SetTitleIconType(EConfirmDialogIcon Type)
+{
+    bHasRuntimeTitleIcon = true;
+    ApplyTitleIcon(Type);
+}
+
+void UConfirmCancelWidget::ApplyTitleIcon(EConfirmDialogIcon Type)
 {
     if (!TitleIcon && !PanelHeader)
     {
@@ -151,8 +177,13 @@ void UConfirmCancelWidget::SetTitleIconType(EConfirmDialogIcon Type)
 
 void UConfirmCancelWidget::RestoreDefaultTexts()
 {
-    SetTitleIconType(EConfirmDialogIcon::None);
-    SetTitle(DefaultTitle);
+    // 저작 기본값으로 돌아가므로 이후 재구성도 기본값을 다시 입혀도 된다
+    bHasRuntimeTitle = false;
+    bHasRuntimeTitleIcon = false;
+    bHasRuntimeConfirmText = false;
+    bHasRuntimeCancelText = false;
+    ApplyTitleIcon(EConfirmDialogIcon::None);
+    ApplyTitle(DefaultTitle);
     if (ConfirmButton)
     {
         ConfirmButton->SetButtonText(DefaultConfirmText);
@@ -186,6 +217,7 @@ void UConfirmCancelWidget::SetCancelOnly(bool bCancelOnly)
 
 void UConfirmCancelWidget::SetConfirmButtonText(const FText& Text)
 {
+    bHasRuntimeConfirmText = true;
     if (ConfirmButton)
     {
         ConfirmButton->SetButtonText(Text);
@@ -194,6 +226,7 @@ void UConfirmCancelWidget::SetConfirmButtonText(const FText& Text)
 
 void UConfirmCancelWidget::SetCancelButtonText(const FText& Text)
 {
+    bHasRuntimeCancelText = true;
     if (CancelButton)
     {
         CancelButton->SetButtonText(Text);

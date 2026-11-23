@@ -3,7 +3,44 @@
 #include "CoreMinimal.h"
 #include "Enum/OperationState.h"
 #include "Enum/QualityGrade.h"
+#include "Enum/CompanyType.h"
 #include "OperationData.generated.h"
+
+/**
+ * 건물이 지금까지 출시한 것 중 초당 평균 수익이 가장 높았던 운영의 기록.
+ * 재출시권을 쓰면 이 기록의 운영 1회분만큼 수익을 다시 낸다(개발은 다시 하지 않는다).
+ */
+USTRUCT(BlueprintType)
+struct FBestLaunchRecord
+{
+	GENERATED_BODY()
+
+	UPROPERTY(SaveGame, BlueprintReadOnly, Category = "Operation|Rerun")
+	FString ProjectName;
+
+	// 표지 그림 조회용(DT_Project_* 행 번호)
+	UPROPERTY(SaveGame, BlueprintReadOnly, Category = "Operation|Rerun")
+	int32 ProjectID = 0;
+
+	UPROPERTY(SaveGame, BlueprintReadOnly, Category = "Operation|Rerun")
+	int32 ProjectNumber = 0;
+
+	UPROPERTY(SaveGame, BlueprintReadOnly, Category = "Operation|Rerun")
+	EQualityGrade QualityGrade = EQualityGrade::C;
+
+	UPROPERTY(SaveGame, BlueprintReadOnly, Category = "Operation|Rerun")
+	ECompanyType Industry = ECompanyType::None;
+
+	// 운영 전 구간의 초당 평균 수익(감쇠 적분 반영, 건물 강화·직원 보너스 적용 전). 0 = 기록 없음.
+	UPROPERTY(SaveGame, BlueprintReadOnly, Category = "Operation|Rerun")
+	float AverageRevenuePerSecond = 0.0f;
+
+	// 그 운영의 총 시간(초). 재출시권 1장이 더해 주는 시간이다.
+	UPROPERTY(SaveGame, BlueprintReadOnly, Category = "Operation|Rerun")
+	float OperationSeconds = 0.0f;
+
+	bool IsValid() const { return AverageRevenuePerSecond > 0.0f && OperationSeconds > 0.0f; }
+};
 
 /**
  * 프로젝트 운영 데이터
@@ -17,6 +54,12 @@ struct FOperationData
 	GENERATED_BODY()
 
 	// ========== 기본 정보 ==========
+
+	UPROPERTY(SaveGame, VisibleAnywhere, BlueprintReadOnly, Category = "Operation|Identity")
+	FGuid OperationId;
+
+	UPROPERTY(SaveGame)
+	int32 AccelerationRevision = 0;
 
 	// 프로젝트 ID (DataTable 연동)
 	UPROPERTY(SaveGame, EditAnywhere, BlueprintReadWrite, Category = "Operation|Identity")

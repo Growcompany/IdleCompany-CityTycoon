@@ -140,8 +140,6 @@ private:
 
 	// === 스트리밍 코인 (운영 수익 드립) ===
 	static constexpr int32 MaxStreamCoins = 30;       // 동시 비행 상한 (초과 스폰 스킵)
-	// 미사용 — 실제 드로우 크기는 StreamCoinDrawSize 가 대체 (레거시 정리 대기)
-	static constexpr float StreamCoinSize = 44.0f;    // 드립 코인은 원샷(72)보다 작게
 	static constexpr float StreamFlightDuration = 0.9f;
 	static constexpr float StreamPopHeight = 70.0f;   // 시작점 위로 볼록한 베지어 제어점 높이
 	static constexpr float StreamSoundMinGap = 0.25f; // 착지음 최소 간격

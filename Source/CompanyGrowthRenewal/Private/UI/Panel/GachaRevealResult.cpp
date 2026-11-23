@@ -4,6 +4,7 @@
 #include "Manager/EmployeeEquipmentManagerSubsystem.h"
 #include "Manager/EmployeeManager.h"
 #include "Manager/TableManagerSubsystem.h"
+#include "Table/GachaOddsTable.h"
 #include "Manager/UIManagerSubsystem.h"
 #include "Enum/EmployeeEquipmentTypes.h"
 #include "Enum/WidgetType.h"
@@ -87,10 +88,7 @@ void UGachaRevealPresentationWidget::ConfigureResultDetails()
 	if (!WidgetTree || Entries.IsEmpty()) { return; }
 	if (SortGradeControl.IsValid()) { SortGradeControl->SetIsSelected(SortMode == EGachaRevealSort::Grade, false); }
 	if (SortOrderControl.IsValid()) { SortOrderControl->SetIsSelected(SortMode == EGachaRevealSort::PullOrder, false); }
-	const int32 BestIndex = BestResultIndex();
-	const FGachaRevealCardData& Best = CardData[BestIndex];
-	const FText BestGrade = GradeLabel(Entries[BestIndex].Grade);
-	PutText(WidgetTree, TEXT("SummaryBestGrade"), BestGrade);
+	PutText(WidgetTree, TEXT("SummaryBestGrade"), GradeLabel(Entries[BestResultIndex()].Grade));
 	int32 NewCount = 0;
 	int32 DuplicateCount = 0;
 	for (int32 Index = 0; Index < Entries.Num(); ++Index)
@@ -118,7 +116,7 @@ void UGachaRevealPresentationWidget::ConfigureResultDetails()
 			FText::AsNumber(DuplicateCount), FText::AsNumber(AwardContext.MileageGained));
 	}
 	PutText(WidgetTree, TEXT("SummaryMileage"), MileageLine);
-	Show(WidgetTree, TEXT("TallySummary"), Entries.Num() > 1);
+	Show(WidgetTree, TEXT("TallySummary"), Entries.Num() > 1 && !IsKoreanGrades() && StageWidth() >= 2500.f);
 	const TArray<int32> ShownGrades = GachaRevealModel::TallyGrades(AwardContext.GradeWeights, Entries);
 	bool bPrevious = false;
 	for (int32 Grade = GachaRevealModel::MaxGrade; Grade >= 0; --Grade)
@@ -130,9 +128,9 @@ void UGachaRevealPresentationWidget::ConfigureResultDetails()
 			TallyCellWidgets[Grade]->SetRenderOpacity(1.f);
 		}
 		const bool bHasCount = TallyCounts.IsValidIndex(Grade) && TallyCounts[Grade] > 0;
-		if (TallyLatinTexts.IsValidIndex(Grade) && TallyLatinTexts[Grade]) { TallyLatinTexts[Grade]->SetRenderOpacity(bHasCount ? 1.f : .4f); }
-		if (TallyKoreanTexts.IsValidIndex(Grade) && TallyKoreanTexts[Grade]) { TallyKoreanTexts[Grade]->SetRenderOpacity(bHasCount ? 1.f : .4f); }
-		if (TallyCountTexts.IsValidIndex(Grade) && TallyCountTexts[Grade]) { TallyCountTexts[Grade]->SetRenderOpacity(bHasCount ? 1.f : .28f); }
+		if (TallyLatinTexts.IsValidIndex(Grade) && TallyLatinTexts[Grade]) { TallyLatinTexts[Grade]->SetRenderOpacity(bHasCount ? 1.f : .72f); }
+		if (TallyKoreanTexts.IsValidIndex(Grade) && TallyKoreanTexts[Grade]) { TallyKoreanTexts[Grade]->SetRenderOpacity(bHasCount ? 1.f : .72f); }
+		if (TallyCountTexts.IsValidIndex(Grade) && TallyCountTexts[Grade]) { TallyCountTexts[Grade]->SetRenderOpacity(bHasCount ? 1.f : .55f); }
 		Show(WidgetTree, *FString::Printf(TEXT("TallySep%d"), Grade), bShowGrade && bPrevious);
 		if (TallyLatinTexts.IsValidIndex(Grade) && TallyLatinTexts[Grade])
 		{
@@ -144,19 +142,34 @@ void UGachaRevealPresentationWidget::ConfigureResultDetails()
 		}
 		bPrevious |= bShowGrade;
 	}
-	if (UGachaRevealCardWidget* BestCard = Cast<UGachaRevealCardWidget>(Child(WidgetTree, TEXT("BestCard"))))
+	ConfigureBestPanel();
+	UpdateResultGauge();
+}
+
+void UGachaRevealPresentationWidget::ConfigureBestPanel()
+{
+	using namespace GachaRevealResultDetail;
+	if (!WidgetTree || Entries.IsEmpty()) { return; }
+	const int32 BestIndex = BestResultIndex();
+	const FGachaRevealCardData& Best = CardData[BestIndex];
+	const FText BestGrade = GradeLabel(Entries[BestIndex].Grade);
+	UGachaRevealCardWidget* BestCard = Cast<UGachaRevealCardWidget>(Child(WidgetTree, TEXT("BestCard")));
+	if (BestCard && BestIndex != BestCardFilledIndex)
 	{
 		BestCard->Configure(Best, EGachaCardSize::Best);
 		BestCard->SetFaceUp(true);
+		BestCardFilledIndex = BestIndex;
 	}
+	const float PanelWidth = GachaRevealModel::BestPanelWidth(Entries.Num(), FMath::RoundToFloat(StageWidth()));
 	if (UCanvasPanelSlot* PanelSlot = Cast<UCanvasPanelSlot>(BestPanel->Slot))
 	{
-		PanelSlot->SetSize(Entries.Num() > 10 ? FVector2D(430.f, 988.f) : FVector2D(470.f, 988.f));
+		PanelSlot->SetSize(FVector2D(PanelWidth, 988.f));
 	}
 	if (USizeBox* CardBox = Cast<USizeBox>(Child(WidgetTree, TEXT("BestCardBox"))))
 	{
-		CardBox->SetWidthOverride(Entries.Num() > 10 ? 338.f : 378.f);
-		CardBox->SetHeightOverride(Entries.Num() > 10 ? 338.f : 378.f);
+		const float ImageSize = FMath::Min(PanelWidth - 92.f, 350.f);
+		CardBox->SetWidthOverride(ImageSize);
+		CardBox->SetHeightOverride(ImageSize);
 	}
 	PutText(WidgetTree, TEXT("BestName"), Best.Name);
 	const FString FullMeta = EntryMeta[BestIndex].ToString();
@@ -173,17 +186,13 @@ void UGachaRevealPresentationWidget::ConfigureResultDetails()
 	PutText(WidgetTree, TEXT("SingleGrade"), !IsKoreanGrades() ? BestGrade : FText::GetEmpty());
 	PutText(WidgetTree, TEXT("SingleGradeKor"), IsKoreanGrades() ? BestGrade : FText::GetEmpty());
 	const bool bCanEquip = Kind == EGachaRevealKind::Equipment && RevealEmployeeId != INDEX_NONE && !bRecommendedEquipped && !Recommended.IsEmpty();
+	// Result 전(날아드는 중)에는 보이기만 ― 연출을 넘기려고 연타한 탭이 장착을 누르지 않게
+	const ESlateVisibility EquipOn = ResultClockStartMs >= 0.f ? ESlateVisibility::Visible : ESlateVisibility::HitTestInvisible;
 	if (EquipControl.IsValid())
 	{
-		EquipControl->SetVisibility(Entries.Num() > 1 && bCanEquip ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
+		EquipControl->SetVisibility(Entries.Num() > 1 && bCanEquip ? EquipOn : ESlateVisibility::Collapsed);
 		EquipControl->SetButtonText(FText::Format(NSLOCTEXT("GachaReveal", "EquipRecommended", "추천 장비 {0}개 장착"), FText::AsNumber(GetRecommendedCount())));
 		EquipControl->SetIsEnabled(true);
-	}
-	if (SingleEquipControl.IsValid())
-	{
-		SingleEquipControl->SetVisibility(Entries.Num() == 1 && bCanEquip ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
-		SingleEquipControl->SetButtonText(NSLOCTEXT("GachaReveal", "EquipNow", "바로 장착"));
-		SingleEquipControl->SetIsEnabled(true);
 	}
 	for (const TCHAR* Prefix : {TEXT("Best"), TEXT("Single")})
 	{
@@ -195,9 +204,9 @@ void UGachaRevealPresentationWidget::ConfigureResultDetails()
 			Compare->SetActiveWidgetIndex(Entries[BestIndex].Grade > Entries[BestIndex].EquippedGrade ? 0 : 1);
 			Show(WidgetTree, *FString::Printf(TEXT("%sCompareGoodIconBox"), Prefix), true);
 			PutText(WidgetTree, *FString::Printf(TEXT("%sCompareGoodText"), Prefix),
-				FText::Format(NSLOCTEXT("GachaReveal", "CompareGood", "현재 장착 {0} → {1}"),
+				FText::Format(NSLOCTEXT("GachaReveal", "CompareGood", "현재 장비 {0} → {1}"),
 					Entries[BestIndex].EquippedGrade == INDEX_NONE ? NSLOCTEXT("GachaReveal", "EmptySlot", "없음") : GradeLabel(Entries[BestIndex].EquippedGrade), BestGrade));
-			PutText(WidgetTree, *FString::Printf(TEXT("%sComparePlainText"), Prefix), NSLOCTEXT("GachaReveal", "NotBetter", "지금 장착한 장비와 같거나 낮음"));
+			PutText(WidgetTree, *FString::Printf(TEXT("%sComparePlainText"), Prefix), NSLOCTEXT("GachaReveal", "NotBetter", "현재 장비와 같거나 낮음"));
 		}
 		else if (Kind == EGachaRevealKind::Skin && Entries[BestIndex].MileageGained > 0)
 		{
@@ -219,7 +228,6 @@ void UGachaRevealPresentationWidget::ConfigureResultDetails()
 		}
 		else { Compare->SetVisibility(ESlateVisibility::Collapsed); }
 	}
-	UpdateResultGauge();
 }
 
 void UGachaRevealPresentationWidget::UpdateResultGauge()
@@ -235,7 +243,7 @@ void UGachaRevealPresentationWidget::UpdateResultGauge()
 		Before = AwardContext.PityBefore;
 		After = AwardContext.PityAfter;
 		Limit = AwardContext.PityThreshold;
-		if (Before < 0 || After < 0 || Limit <= 0) { Show(WidgetTree, TEXT("PityPanel"), false); return; }
+		if (Before < 0 || After < 0 || Limit <= 0) { Show(WidgetTree, TEXT("PityPanel"), false); bResultGaugeSettled = true; return; }
 		PutText(WidgetTree, TEXT("PityLabel"), NSLOCTEXT("GachaReveal", "SSSPity", "SSS 보장"));
 		const int32 HitCount = PityHitCount();
 		const float HitPhase = P * (HitCount + 1);
@@ -251,8 +259,13 @@ void UGachaRevealPresentationWidget::UpdateResultGauge()
 	{
 		After = AwardContext.MileageBalance;
 		Before = After - AwardContext.MileageGained;
-		Limit = Kind == EGachaRevealKind::Trait ? FGachaTraitData::MileageLegendaryBox : FGachaSkinData::MileageLegendaryBox;
-		if (After < 0 || AwardContext.MileageGained < 0) { Show(WidgetTree, TEXT("PityPanel"), false); return; }
+		// 매니저 GetPityRule 과 같은 행 ― 시험은 TablesOverride 로 표만 넣는다
+		const UTableManagerSubsystem* PityTables = ResolveTables();
+		const FGachaPityRuleRow* PityRule = PityTables
+			? PityTables->FindGachaPityRule(Kind == EGachaRevealKind::Trait ? GachaOddsRows::PityTrait : GachaOddsRows::PitySkin)
+			: nullptr;
+		Limit = PityRule ? PityRule->MileageLegendaryCost : 0;
+		if (After < 0 || AwardContext.MileageGained < 0 || Limit <= 0) { Show(WidgetTree, TEXT("PityPanel"), false); bResultGaugeSettled = true; return; }
 		PutText(WidgetTree, TEXT("PityLabel"), NSLOCTEXT("GachaReveal", "Mileage", "마일리지"));
 		PutText(WidgetTree, TEXT("PityCount"), FText::Format(NSLOCTEXT("GachaReveal", "MileageGauge", "{0}/{1}"), FText::AsNumber(After), FText::AsNumber(Limit)));
 		PutText(WidgetTree, TEXT("PityUnit"), FText::GetEmpty());
@@ -267,6 +280,7 @@ void UGachaRevealPresentationWidget::UpdateResultGauge()
 			: FMath::Lerp(static_cast<float>(Before), static_cast<float>(After), P);
 		Fill->SetWidthOverride(420.f * FMath::Clamp(Value / FMath::Max(1, Limit), 0.f, 1.f));
 	}
+	bResultGaugeSettled = P >= 1.f;
 }
 
 int32 UGachaRevealPresentationWidget::PityHitCount() const
@@ -357,10 +371,7 @@ void UGachaRevealPresentationWidget::EquipRecommended()
 	bRecommendedEquipped = Remaining == 0;
 	const FText ButtonLabel = bRecommendedEquipped ? NSLOCTEXT("GachaReveal", "Equipped", "장착 완료")
 		: FText::Format(NSLOCTEXT("GachaReveal", "EquipRecommended", "추천 장비 {0}개 장착"), FText::AsNumber(Remaining));
-	const FText SingleLabel = bRecommendedEquipped ? NSLOCTEXT("GachaReveal", "Equipped", "장착 완료")
-		: NSLOCTEXT("GachaReveal", "EquipNow", "바로 장착");
 	if (EquipControl.IsValid()) { EquipControl->SetButtonText(ButtonLabel); EquipControl->SetIsEnabled(!bRecommendedEquipped); }
-	if (SingleEquipControl.IsValid()) { SingleEquipControl->SetButtonText(SingleLabel); SingleEquipControl->SetIsEnabled(!bRecommendedEquipped); }
 	if (EquippedCount == 0) { return; }
 	if (UUIManagerSubsystem* UI = GI->GetSubsystem<UUIManagerSubsystem>())
 	{

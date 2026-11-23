@@ -65,7 +65,7 @@ void URankingEntryCardWidget::SetEntryData(const FRankingEntry& InEntry)
 	// 프로필 이미지 로드
 	if (IconImage)
 	{
-		IconImage->SetVisibility(InEntry.PlayFabId.IsEmpty() ? ESlateVisibility::Hidden : ESlateVisibility::HitTestInvisible);
+		IconImage->SetVisibility(InEntry.Pid.IsEmpty() ? ESlateVisibility::Hidden : ESlateVisibility::HitTestInvisible);
 		UTableManagerSubsystem* TableMgr = GetGameInstance() ? GetGameInstance()->GetSubsystem<UTableManagerSubsystem>() : nullptr;
 		if (TableMgr)
 		{
@@ -85,7 +85,7 @@ void URankingEntryCardWidget::SetEntryData(const FRankingEntry& InEntry)
 
 void URankingEntryCardWidget::OnMoveBtnClicked()
 {
-	if (bVisitEnabled) OnEntryCardClicked.Broadcast(CachedEntry);
+	if (bVisitEnabled && !bVisitBusy) OnEntryCardClicked.Broadcast(CachedEntry);
 }
 
 void URankingEntryCardWidget::PlayIntro(int32 OrderIndex)
@@ -106,9 +106,16 @@ void URankingEntryCardWidget::SetVisitEnabled(bool bEnabled)
 	if (RowButton) RowButton->SetIsEnabled(bEnabled);
 	if (MoveBtn)
 	{
-		MoveBtn->SetIsEnabled(bEnabled);
+		MoveBtn->SetIsEnabled(bEnabled && !bVisitBusy);
 		MoveBtn->SetVisibility(bEnabled ? ESlateVisibility::Visible : ESlateVisibility::Hidden);
 	}
+}
+
+void URankingEntryCardWidget::SetVisitBusy(bool bBusy)
+{
+	bVisitBusy = bBusy;
+	// 줄 버튼은 켜 둔다 ― 꺼진 모양이 줄 전체를 덮어 목록이 죽은 것처럼 보인다. 누름은 OnMoveBtnClicked 가 거른다
+	if (MoveBtn) MoveBtn->SetIsEnabled(bVisitEnabled && !bVisitBusy);
 }
 
 void URankingEntryCardWidget::SetScoreAvailable(bool bAvailable)

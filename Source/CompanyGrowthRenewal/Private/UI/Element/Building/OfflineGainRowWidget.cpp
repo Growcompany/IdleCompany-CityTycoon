@@ -89,23 +89,7 @@ void UOfflineGainRowWidget::SetRowData(const FOfflineGainEntry& Entry)
 		}
 	}
 
-	if (GainText)
-	{
-		GainText->SetText(FText::FromString(FString::Printf(TEXT("+%s"),
-			*UGlobalUtilFunctions::AbbreviateNumber(static_cast<int64>(Entry.ActualGain),
-				ENumberAbbrevStyle::Auto, ENumberRoundMode::Floor).ToString())));
-
-		// 재화 델타 색은 DT_Resource 가 SOT — 코드에 hex 를 굽지 않는다
-		if (TableMgr)
-		{
-			bool bResOk = false;
-			const FResourceInfo ResInfo = TableMgr->GetResourceInfo(EResourceType::Money, bResOk);
-			if (bResOk)
-			{
-				GainText->SetColorAndOpacity(FSlateColor(ResInfo.UIColor));
-			}
-		}
-	}
+	ApplyGain(Entry.ActualGain);
 
 	const bool bHasLoss = Entry.LossByVault > 0.0f;
 	if (LossRow)
@@ -123,5 +107,42 @@ void UOfflineGainRowWidget::SetRowData(const FOfflineGainEntry& Entry)
 	if (LifespanTag)
 	{
 		LifespanTag->SetVisibility(Entry.bLifespanBound ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+	}
+}
+
+void UOfflineGainRowWidget::SetSummaryRow(const FText& Title, const FText& Subtitle, double Gain)
+{
+	if (BuildingNameText) { BuildingNameText->SetText(Title); }
+	// 건물 줄과 글자 시작선을 맞추려고 아이콘 칸은 자리만 남긴다
+	if (BuildingIcon) { BuildingIcon->SetVisibility(ESlateVisibility::Hidden); }
+	if (IndustryGlyph) { IndustryGlyph->SetVisibility(ESlateVisibility::Collapsed); }
+	if (IndustryText)
+	{
+		IndustryText->SetText(Subtitle);
+		IndustryText->SetVisibility(Subtitle.IsEmpty() ? ESlateVisibility::Collapsed : ESlateVisibility::SelfHitTestInvisible);
+	}
+	ApplyGain(Gain);
+	if (LossRow) { LossRow->SetVisibility(ESlateVisibility::Collapsed); }
+	if (LifespanTag) { LifespanTag->SetVisibility(ESlateVisibility::Collapsed); }
+}
+
+void UOfflineGainRowWidget::ApplyGain(double Gain)
+{
+	if (!GainText) return;
+	GainText->SetText(FText::FromString(FString::Printf(TEXT("+%s"),
+		*UGlobalUtilFunctions::AbbreviateNumber(static_cast<int64>(Gain),
+			ENumberAbbrevStyle::Auto, ENumberRoundMode::Floor).ToString())));
+
+	// 재화 델타 색은 DT_Resource 가 SOT — 코드에 hex 를 굽지 않는다
+	UGameInstance* GI = GetGameInstance();
+	const UTableManagerSubsystem* TableMgr = GI ? GI->GetSubsystem<UTableManagerSubsystem>() : nullptr;
+	if (TableMgr)
+	{
+		bool bResOk = false;
+		const FResourceInfo ResInfo = TableMgr->GetResourceInfo(EResourceType::Money, bResOk);
+		if (bResOk)
+		{
+			GainText->SetColorAndOpacity(FSlateColor(ResInfo.UIColor));
+		}
 	}
 }

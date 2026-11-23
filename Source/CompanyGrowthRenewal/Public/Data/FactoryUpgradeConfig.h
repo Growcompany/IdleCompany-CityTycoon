@@ -23,10 +23,16 @@ struct FFactoryCostCurve
 	float Exponent = 3.0f;      // Power 전용
 	float EarlyCostMultiplier = 1.0f;
 	int32 FullCostFromLevel = 1;
+	// [L-1] = 레벨 L 에서 다음 레벨로 가는 비용. 비어 있지 않은 칸은 곡선보다 우선한다
+	TArray<int64> LevelCosts;
 
 	int64 CostAtLevel(int32 Level) const
 	{
 		const int32 NormalizedLevel = FMath::Max(Level, 0);
+		if (LevelCosts.IsValidIndex(NormalizedLevel - 1))
+		{
+			return FMath::Max<int64>(LevelCosts[NormalizedLevel - 1], 0);
+		}
 		double Raw = 0.0;
 		if (CurveType == ECostCurveType::Power)
 		{
@@ -135,13 +141,13 @@ public:
 			return static_cast<float>(Level);
 
 		case EFactoryUpgradeType::LaborerCount:
-			// 인부 수: 레벨 0 = 1명, 레벨당 1명씩. 공장 단계의 정원은 사용처에서 제한한다.
-			return 1.0f + static_cast<float>(FMath::Max(0, Level));
+			// 인부 수는 고용한 인원이며, 공장 단계의 정원은 사용처에서 제한한다.
+			return static_cast<float>(FMath::Max(0, Level));
 
 
 		case EFactoryUpgradeType::AutoCollectionCapacity:
-			// 자동 수집 용량: 레벨 = 용량 (1레벨=1개, 10000레벨=10000개)
-			return static_cast<float>(Level);
+			// 오프라인 누적 시간(분): 1레벨 = 10분치, 레벨당 +1분. 벽돌 개수 상한은 이 시간 × 방치 생산율로 공장이 계산한다.
+			return static_cast<float>(9 + FMath::Max(1, Level));
 		case EFactoryUpgradeType::FactoryExpansion:
 			// 공장 전체 생산 배율은 ABrickFactory가 DT_FactoryAppearance에서 조회한다.
 			return 0.f;
@@ -159,7 +165,7 @@ public:
 		Curve.Exponent = 3.0f;
 
 		// LevelScale 은 "유효 만렙(효과 곡선이 수렴하는 레벨) 도달 누적"을 앵커로 역산한 값이다.
-		// 생산속도 Lv351=10억 · 생산량 Lv10000=10조 · 자동생산 Lv1000=1조 · 용량 Lv10000=5조.
+		// 생산속도 Lv351=10억 · 생산량 Lv10000≈376조(2026-10-28 척도 34→10, 초반 벽돌 과잉 조정) · 자동생산 Lv1000=1조 · 용량 Lv10000=5조.
 		switch (Type)
 		{
 		case EFactoryUpgradeType::HoldProductionSpeed:
@@ -168,7 +174,7 @@ public:
 			break;
 		case EFactoryUpgradeType::HoldProductionAmount:
 			Curve.BaseCost = 150;
-			Curve.LevelScale = 34.0f;
+			Curve.LevelScale = 10.0f;
 			break;
 		case EFactoryUpgradeType::LaborerCount:
 			Curve.BaseCost = 500;
@@ -190,11 +196,11 @@ public:
 	}
 
 	/**
-	 * 초기 레벨 값 반환 (레벨 1의 값)
+	 * 초기 레벨 값 반환 (고용 전 인부는 레벨 0)
 	 */
 	static float GetInitialValue(EFactoryUpgradeType Type)
 	{
-		return CalculateUpgradeValue(Type, 1);
+		return CalculateUpgradeValue(Type, Type == EFactoryUpgradeType::LaborerCount ? 0 : 1);
 	}
 
 	// DT(FFactoryUpgradeDefinition) 미로드 시 폴백. 정상 경로는 DT.MaxLevel.
@@ -209,7 +215,7 @@ public:
 		case EFactoryUpgradeType::LaborerCount:
 			return 0;  // 공장 단계의 DT 정원이 구매 상한을 결정한다.
 		case EFactoryUpgradeType::AutoCollectionCapacity:
-			return 10000;  // 10000개까지
+			return 471;  // 480분(8시간)까지
 		}
 		return 1;
 	}

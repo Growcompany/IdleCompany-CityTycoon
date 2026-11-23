@@ -215,4 +215,30 @@ bool FWorldMapRouteCurveTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWorldMapCountryCalloutTest,
+	"CGR.WorldMap.CountryCallout",
+	EAutomationTestFlags::ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FWorldMapCountryCalloutTest::RunTest(const FString& Parameters)
+{
+	FCountryMapCallout Callout;
+	Callout.MapAnchor = FVector2D(0.8, 0.5);
+	Callout.MarkerAnchor = FVector2D(0.8, 0.15);
+	Callout.MarkerBounds = FSlateRect(-90.0f, -60.0f, 90.0f, 100.0f);
+	for (const FVector2D BoardSize : { FVector2D(2400.0, 976.0), FVector2D(1800.0, 732.0) })
+	{
+		const TArray<FVector2D> Line = UTradeRouteWidget::BuildCountryCalloutLine(Callout, BoardSize);
+		if (!TestEqual(TEXT("lifted marker has a connector"), Line.Num(), 2)) { continue; }
+		const FVector2D MapPoint = Callout.MapAnchor * BoardSize;
+		const double LabelBottom = Callout.MarkerAnchor.Y * BoardSize.Y + Callout.MarkerBounds.Bottom;
+		TestTrue(TEXT("line points to the geographical location"), FMath::IsNearlyEqual(Line[0].X, MapPoint.X));
+		TestTrue(TEXT("line leaves space around the location dot"), (Line[0] - MapPoint).Size() > 5.5);
+		TestTrue(TEXT("line stops before the country name and industry label"), Line[1].Y > LabelBottom);
+	}
+	Callout.MarkerAnchor = Callout.MapAnchor;
+	TestTrue(TEXT("unmoved marker needs no connector"),
+		UTradeRouteWidget::BuildCountryCalloutLine(Callout, FVector2D(2400.0, 976.0)).IsEmpty());
+	return true;
+}
+
 #endif // WITH_DEV_AUTOMATION_TESTS

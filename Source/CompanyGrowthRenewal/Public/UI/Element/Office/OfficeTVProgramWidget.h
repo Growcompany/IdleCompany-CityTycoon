@@ -31,10 +31,6 @@ struct FOfficeTVArt
 {
 	GENERATED_BODY()
 
-	/** Discipline icons in slot order (plan, dev, art, sound, server, QA). */
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Office TV")
-	TArray<TObjectPtr<UTexture2D>> DisciplineIcons;
-
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Office TV")
 	TObjectPtr<UMaterialInterface> MosaicMaterial;
 };
@@ -78,12 +74,10 @@ protected:
 
 	UPROPERTY(Transient)
 	TObjectPtr<UTexture2D> CachedPortrait;
-
-	int32 CachedPortraitId = INDEX_NONE;
 };
 
 /** One item of a programme list: a crew card, a feed row, a critic card, a codex slot and so on. */
-UCLASS(Abstract)
+UCLASS(Abstract, meta=(DisableNativeTick))
 class COMPANYGROWTHRENEWAL_API UOfficeTVEntryWidget : public UOfficeTVSlotWidget
 {
 	GENERATED_BODY()

@@ -32,11 +32,18 @@ struct COMPANYGROWTHRENEWAL_API FMapIndustryTagSpec
 	// 시설이 여럿인 나라는 자원 이름을 늘어놓지 않고 「광산」 한 단어로 줄인다.
 	bool bMineWordOnly = false;
 	bool bRefinery = false;
+	// 고른 나라의 광산 칸만 ― 「+3/분」 / 「일부 멈춤」 / 「가득 참」. 비면 접는다.
+	FText Status;
+	// 공장 칸의 DT_CountryInfo.SpecialtyName. 빈 값도 그대로 표시한다.
+	FText FactorySpecialtyName;
+	bool bStatusStopped = false;
 
 	bool operator==(const FMapIndustryTagSpec& Other) const
 	{
 		return Kind == Other.Kind && Industry == Other.Industry && Resources == Other.Resources
-			&& bMineWordOnly == Other.bMineWordOnly && bRefinery == Other.bRefinery;
+			&& bMineWordOnly == Other.bMineWordOnly && bRefinery == Other.bRefinery
+			&& Status.EqualTo(Other.Status) && FactorySpecialtyName.EqualTo(Other.FactorySpecialtyName)
+			&& bStatusStopped == Other.bStatusStopped;
 	}
 	bool operator!=(const FMapIndustryTagSpec& Other) const { return !(*this == Other); }
 };
@@ -56,13 +63,15 @@ namespace MapIndustryTags
 	COMPANYGROWTHRENEWAL_API FText OilWord(bool bRefinery);
 	COMPANYGROWTHRENEWAL_API FText TradeHubWord();
 	COMPANYGROWTHRENEWAL_API FText JoinNames(const TArray<FText>& Names);
+	// 고르지 않은 나라·들어오는 것이 없는 나라는 빈 글자(기본 지도엔 설명을 띄우지 않는다).
+	COMPANYGROWTHRENEWAL_API FText MineStatusLabel(bool bSelected, float RatePerMinute, bool bAnyFull, bool bAllFull);
 }
 
 /**
  * 지도 이름표의 담당 산업 한 칸(아이콘 + 외곽선 글자). 판 없이 지도 위에 직접 얹힌다.
  * 글꼴·외곽선·크기는 WBP(UIE_MapIndustryTag)가, 산업 색·아이콘·이름은 DT 가 정한다.
  */
-UCLASS()
+UCLASS(meta=(DisableNativeTick))
 class COMPANYGROWTHRENEWAL_API UMapIndustryTagWidget : public UCommonUserWidget
 {
 	GENERATED_BODY()
@@ -85,6 +94,16 @@ protected:
 
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
 	TObjectPtr<UCommonTextBlock> LabelText;
+
+	// 광산 입고 상태 ― 판 없이 외곽선 글자(WBP 소유). 비면 접는다.
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
+	TObjectPtr<UCommonTextBlock> StatusText;
+
+	UPROPERTY(EditAnywhere, Category = "MapTag")
+	FLinearColor StatusInk = FLinearColor::FromSRGBColor(FColor(0xB5, 0xE9, 0x4F));
+
+	UPROPERTY(EditAnywhere, Category = "MapTag")
+	FLinearColor StatusStoppedInk = FLinearColor::FromSRGBColor(FColor(0xF0, 0xA2, 0x3A));
 
 	UPROPERTY(EditAnywhere, Category = "MapTag")
 	float IconSize = 36.0f;

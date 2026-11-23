@@ -420,9 +420,21 @@ void AVacantPlotDressingManager::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
 
-	bool bChangedAnyInstance = false;
+	// 전환 중인 패치가 참조하는 HISM 만 프록시를 다시 만들고 트리를 다시 짓는다 — 인스턴스가 그대로인 메시 그룹까지 매 프레임 재생성할 이유가 없다
+	using FChangedHISMList = TArray<UHierarchicalInstancedStaticMeshComponent*, TInlineAllocator<8>>;
+	FChangedHISMList ChangedComponents;
+	FChangedHISMList FullScaleComponents;
+	const auto CollectPatchComponents = [](const FVacantDressingPatch& SourcePatch, FChangedHISMList& OutComponents)
+	{
+		for (const FVacantDressingInstanceRef& InstanceRef : SourcePatch.Instances)
+		{
+			if (UHierarchicalInstancedStaticMeshComponent* PatchComponent = InstanceRef.Component.Get())
+			{
+				OutComponents.AddUnique(PatchComponent);
+			}
+		}
+	};
 	bool bAnyTransitionActive = false;
-	bool bAnyPatchReachedFullScale = false;
 	const float InterpSpeed = 1.f / TransitionDuration;
 	for (int32 PatchIndex = 0; PatchIndex < Patches.Num(); ++PatchIndex)
 	{
@@ -433,22 +445,26 @@ void AVacantPlotDressingManager::Tick(float DeltaSeconds)
 			const float PreviousAlpha = Patch.VisibilityAlpha;
 			Patch.VisibilityAlpha = FMath::FInterpConstantTo(
 				Patch.VisibilityAlpha, TargetAlpha, DeltaSeconds, InterpSpeed);
-			bAnyPatchReachedFullScale |= TargetAlpha > 0.f
+			const bool bReachedFullScale = TargetAlpha > 0.f
 				&& PreviousAlpha < 1.f
 				&& FMath::IsNearlyEqual(Patch.VisibilityAlpha, 1.f, KINDA_SMALL_NUMBER);
 			ApplyPatchTransform(PatchIndex);
-			bChangedAnyInstance = true;
+			CollectPatchComponents(Patch, ChangedComponents);
+			if (bReachedFullScale)
+			{
+				CollectPatchComponents(Patch, FullScaleComponents);
+			}
 		}
 		else
 		{
 			Patch.VisibilityAlpha = TargetAlpha;
 		}
 
+		// 재배치 확정은 스스로 전체 HISM 을 갱신 대상으로 표시한다
 		if (Patch.bHasPendingRelocation
 			&& FMath::IsNearlyZero(Patch.VisibilityAlpha, KINDA_SMALL_NUMBER))
 		{
 			CommitPatchRelocation(PatchIndex);
-			bChangedAnyInstance = true;
 		}
 
 		const float UpdatedTargetAlpha = Patch.bTargetVisible ? 1.f : 0.f;
@@ -461,17 +477,25 @@ void AVacantPlotDressingManager::Tick(float DeltaSeconds)
 		}
 	}
 
-	if (bChangedAnyInstance)
+	for (UHierarchicalInstancedStaticMeshComponent* Component : ChangedComponents)
 	{
-		MarkAllHISMRenderStatesDirty();
+		Component->MarkRenderStateDirty();
 	}
-	if (bAnyPatchReachedFullScale)
+	// 스케일만 바꾼 갱신은 트리 노드 바운드를 다시 계산하지 않으므로, 다 자란 패치가 쓰는 메시 그룹만 트리를 다시 짓는다
+	for (UHierarchicalInstancedStaticMeshComponent* Component : FullScaleComponents)
 	{
-		for (UHierarchicalInstancedStaticMeshComponent* Component : HISMComponents)
+		Component->BuildTreeIfOutdated(/*Async=*/false, /*ForceUpdate=*/true);
+	}
+	if (!bAnyTransitionActive)
+	{
+		// 재배치 확정이 같은 부지 패치의 가시성 목표를 다시 매기므로, 루프가 이미 지나간 앞 순번 패치도 다시 본다
+		for (const FVacantDressingPatch& CheckedPatch : Patches)
 		{
-			if (Component)
+			if (!FMath::IsNearlyEqual(CheckedPatch.VisibilityAlpha,
+				CheckedPatch.bTargetVisible ? 1.f : 0.f, KINDA_SMALL_NUMBER))
 			{
-				Component->BuildTreeIfOutdated(/*Async=*/false, /*ForceUpdate=*/true);
+				bAnyTransitionActive = true;
+				break;
 			}
 		}
 	}
@@ -1063,6 +1087,7 @@ void AVacantPlotDressingManager::RebuildPatchesForActorReplacement()
 	PatchIndicesByPlot.Reset();
 	FixedBlockersByPlot.Reset();
 	CachedPlotActors.Reset();
+	EmptyPatchPlotActors.Reset();
 	if (ACityPlotWalkwayManager* WalkwayManager = SpawnManager.IsValid()
 		? SpawnManager->GetPlotWalkwayManager() : nullptr)
 	{
@@ -1103,14 +1128,17 @@ void AVacantPlotDressingManager::UpdateBuildingPreview(
 		return;
 	}
 
-	const FName PreviousPlotId = bHasPreview ? PreviewPlotId : NAME_None;
+	const TSet<FName> PreviousPlotIds = PreviewTouchedPlotIds;
 	PreviewPlotId = PlotId;
 	PreviewFootprint = FVacantPlotFootprint(Center, HalfExtent);
 	bHasPreview = true;
-	RefreshPreviewVisibilityInternal(PreviousPlotId, /*bInstant=*/false);
-	if (PreviewPlotId != PreviousPlotId)
+	PreviewTouchedPlotIds.Reset();
+	GatherPreviewTouchedPlots(PlotId, PreviewFootprint, PreviewTouchedPlotIds);
+	TSet<FName> ChangedPlots = PreviousPlotIds;
+	for (FName TouchedPlotId : PreviewTouchedPlotIds) { ChangedPlots.Add(TouchedPlotId); }
+	for (FName ChangedPlotId : ChangedPlots)
 	{
-		RefreshPreviewVisibilityInternal(PreviewPlotId, /*bInstant=*/false);
+		RefreshPreviewVisibilityInternal(ChangedPlotId, /*bInstant=*/false);
 	}
 }
 
@@ -1120,11 +1148,34 @@ void AVacantPlotDressingManager::ClearBuildingPreview()
 	{
 		return;
 	}
-	const FName PreviousPlotId = PreviewPlotId;
+	const TSet<FName> PreviousPlotIds = PreviewTouchedPlotIds;
 	bHasPreview = false;
 	PreviewPlotId = NAME_None;
+	PreviewTouchedPlotIds.Reset();
 	PreviewFootprint = FVacantPlotFootprint();
-	RefreshPreviewVisibilityInternal(PreviousPlotId, /*bInstant=*/false);
+	for (FName PreviousPlotId : PreviousPlotIds)
+	{
+		RefreshPreviewVisibilityInternal(PreviousPlotId, /*bInstant=*/false);
+	}
+}
+
+void AVacantPlotDressingManager::GatherPreviewTouchedPlots(FName PrimaryPlotId,
+	const FVacantPlotFootprint& Footprint, TSet<FName>& OutPlotIds) const
+{
+	if (!PrimaryPlotId.IsNone()) { OutPlotIds.Add(PrimaryPlotId); }
+	if (!SpawnManager.IsValid()) { return; }
+	for (FName PlotId : PlotIds)
+	{
+		const ACityPlotActor* Plot = SpawnManager->GetSpawnedPlotById(PlotId);
+		if (!IsValid(Plot)) { continue; }
+		const FVector Center = Plot->GetCenter();
+		if (FVacantPlotDressingRules::Overlaps(Footprint,
+			FVacantPlotFootprint(FVector2D(Center.X, Center.Y), Plot->GetExtent()),
+			OverlapSafetyPadding))
+		{
+			OutPlotIds.Add(PlotId);
+		}
+	}
 }
 
 void AVacantPlotDressingManager::RefreshPreviewVisibilityPlots(
@@ -1151,21 +1202,15 @@ void AVacantPlotDressingManager::RefreshPlot(FName PlotId)
 	RefreshPlotInternal(PlotId, /*bInstant=*/false);
 }
 
-void AVacantPlotDressingManager::RefreshPlots(FName FirstPlotId, FName SecondPlotId)
+void AVacantPlotDressingManager::RefreshPlots(FName /*FirstPlotId*/, FName /*SecondPlotId*/)
 {
-	if (!FirstPlotId.IsNone())
-	{
-		RefreshPlot(FirstPlotId);
-	}
-	if (!SecondPlotId.IsNone() && SecondPlotId != FirstPlotId)
-	{
-		RefreshPlot(SecondPlotId);
-	}
+	// A committed building may occupy more plots than its anchor and former anchor.
+	RefreshAllPlots();
 }
 
-void AVacantPlotDressingManager::RefreshAllPlots()
+void AVacantPlotDressingManager::RefreshAllPlots(bool bRefreshWalkways)
 {
-	if (ACityPlotWalkwayManager* WalkwayManager = SpawnManager.IsValid()
+	if (ACityPlotWalkwayManager* WalkwayManager = bRefreshWalkways && SpawnManager.IsValid()
 		? SpawnManager->GetPlotWalkwayManager() : nullptr)
 	{
 		WalkwayManager->RefreshAllPlots();
@@ -1309,10 +1354,19 @@ void AVacantPlotDressingManager::RefreshPlotInternal(FName PlotId, bool bInstant
 	if (!PatchIndicesByPlot.Contains(PlotId)
 		|| CachedPlotActors.FindRef(PlotId).Get() != PlotActor)
 	{
+		// 이 액터로 이미 0개 판정이 났으면 다시 빌드해도 0개다 — 건물·차단물은 패치 위치만 바꾸고 개수는 바꾸지 않는다.
+		if (EmptyPatchPlotActors.FindRef(PlotId).Get() == PlotActor)
+		{
+			return;
+		}
 		BuildPatches(PlotId);
 		PatchIndices.Reset();
 		PatchIndicesByPlot.MultiFind(PlotId, PatchIndices);
 		PatchIndices.Sort();
+		if (PatchIndices.IsEmpty())
+		{
+			EmptyPatchPlotActors.Add(PlotId, PlotActor);
+		}
 	}
 	if (PatchIndices.IsEmpty())
 	{
@@ -1368,7 +1422,7 @@ void AVacantPlotDressingManager::RefreshPlotInternal(FName PlotId, bool bInstant
 			Patch.PendingFootprint = FVacantPlotFootprint();
 			Patch.bVisibleAfterRelocation = false;
 			const bool bPreviewAllowsVisibility = !bHasPreview
-				|| PreviewPlotId != PlotId
+				|| !PreviewTouchedPlotIds.Contains(PlotId)
 				|| !FVacantPlotDressingRules::Overlaps(
 					Patch.Footprint, PreviewFootprint, OverlapSafetyPadding);
 			const FVacantDressingPlacementDecision Decision =
@@ -1399,7 +1453,7 @@ void AVacantPlotDressingManager::RefreshPlotInternal(FName PlotId, bool bInstant
 				EVacantPlotDressingRefreshMode::Committed,
 				RankedCandidates);
 		const bool bPreviewAllowsVisibility = !bHasPreview
-			|| PreviewPlotId != PlotId
+			|| !PreviewTouchedPlotIds.Contains(PlotId)
 			|| !FVacantPlotDressingRules::Overlaps(
 				Decision.ResolvedFootprint,
 				PreviewFootprint,
@@ -1586,11 +1640,19 @@ void AVacantPlotDressingManager::GatherOccupancies(
 	const FVector2D PlotCenter(PlotCenter3D.X, PlotCenter3D.Y);
 	const FVector2D PlotHalfExtent = PlotActor->GetExtent();
 
-	for (const ABuildingBaseActor* Building : EntityManager->GetBuildingsOnPlot(PlotId))
+	const FVacantPlotFootprint PlotFootprint(PlotCenter, PlotHalfExtent);
+	for (const ABuildingBaseActor* Building : EntityManager->GetBuildings())
 	{
 		if (IsValid(Building) && !Building->IsHidden() && !Building->IsActorBeingDestroyed())
 		{
-			AddPlayerBuildingFootprint(Building, PlotCenter, PlotHalfExtent, OutOccupancies);
+			const FVector BuildingCenter = Building->GetPlacementFootprintCenter();
+			const FVacantPlotFootprint BuildingFootprint(
+				FVector2D(BuildingCenter.X, BuildingCenter.Y), Building->GetPlacementFootprintHalfExtent());
+			if (FVacantPlotDressingRules::Overlaps(PlotFootprint, BuildingFootprint,
+				OverlapSafetyPadding))
+			{
+				AddPlayerBuildingFootprint(Building, PlotCenter, PlotHalfExtent, OutOccupancies);
+			}
 		}
 	}
 	for (TActorIterator<ABrickFactory> FactoryIt(GetWorld()); FactoryIt; ++FactoryIt)
@@ -1611,7 +1673,6 @@ void AVacantPlotDressingManager::GatherOccupancies(
 		// 저작 건물의 실제 위치가 DT 부지 표기와 다르거나 이웃 부지에 걸쳐 있어도 겹침을 피한다.
 		if (const UCityCompanyDirector* CityDirector = GetWorld()->GetSubsystem<UCityCompanyDirector>())
 		{
-			const FVacantPlotFootprint PlotFootprint(PlotCenter, PlotHalfExtent);
 			for (const FCitySkylineEntry& SkylineEntry : CityDirector->GetSkylineEntries())
 			{
 				const AActor* CompanyActor = SkylineEntry.Building.Get();
@@ -1644,7 +1705,7 @@ void AVacantPlotDressingManager::GatherOccupancies(
 		}
 	}
 
-	if (bIncludePreview && bHasPreview && PreviewPlotId == PlotId)
+	if (bIncludePreview && bHasPreview && PreviewTouchedPlotIds.Contains(PlotId))
 	{
 		OutOccupancies.Add(PreviewFootprint);
 	}

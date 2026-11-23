@@ -8,13 +8,13 @@ class UModalFrameWidget;
 class UImage;
 class UCommonTextBlock;
 class UProgressBar;
-class UButtonWidget;
 class UCostActionButtonWidget;
 class UTexture2D;
+class UButtonWidget;
 
 /**
  * UI_InstantFinishConfirm
- * 국가 서랍 공장·광산 라인의 다이아 즉시 완료 확인 창. 서랍이 AddToViewport 로 띄우고 결과 이벤트를 받아 닫는다.
+ * 국가 서랍 공장·광산 라인의 가속 창. 서랍이 AddToViewport 로 띄우고 결과 이벤트를 받아 닫는다.
  * 다이아 부족 판정·안내는 구매 경로(클라우드 경제) 한 곳이 한다 ― 확인 버튼의 비용 게이트는 꺼 둔다.
  */
 UCLASS()
@@ -23,12 +23,19 @@ class COMPANYGROWTHRENEWAL_API UInstantFinishConfirmWidget : public UAnimatedAct
 	GENERATED_BODY()
 
 public:
-	void Configure(UTexture2D* Icon, const FText& Name, int64 Current, int64 Target, double Unit01,
+	void Configure(UTexture2D* Icon, const FText& Name, const FText& FacilityContext, int64 Current, int64 Target, double Unit01,
 		const FTimespan& Remaining, int32 Diamonds, bool bMine);
+	void RefreshPresentation(int64 Current, int64 Target, double Unit01,
+		const FTimespan& Remaining, int32 Diamonds, bool bMine);
+
+	// 음수는 아직 연결되지 않아 잔여 횟수/보유 수량을 모르는 상태다.
+	void SetMethodAvailability(int32 VideoViewsRemaining, int32 TicketCount);
 
 	DECLARE_EVENT(UInstantFinishConfirmWidget, FInstantFinishConfirmEvent);
 	FInstantFinishConfirmEvent& OnConfirmed() { return ConfirmedEvent; }
 	FInstantFinishConfirmEvent& OnCancelled() { return CancelledEvent; }
+	FInstantFinishConfirmEvent& OnVideoRequested() { return VideoRequestedEvent; }
+	FInstantFinishConfirmEvent& OnTicketRequested() { return TicketRequestedEvent; }
 
 	// 결과 이벤트 없이 닫는다(서랍 닫힘·국가 변경·자연 완료)
 	void Dismiss();
@@ -47,6 +54,9 @@ protected:
 	TObjectPtr<UCommonTextBlock> ProductName;
 
 	UPROPERTY(meta = (BindWidget))
+	TObjectPtr<UCommonTextBlock> FacilityContextText;
+
+	UPROPERTY(meta = (BindWidget))
 	TObjectPtr<UCommonTextBlock> StatusText;
 
 	UPROPERTY(meta = (BindWidget))
@@ -58,22 +68,42 @@ protected:
 	UPROPERTY(meta = (BindWidget))
 	TObjectPtr<UCommonTextBlock> MessageText;
 
-	// 이름이 CancelButton 이라 뒤로가기(CGBackNav)가 이 버튼을 누른 것으로 처리한다
 	UPROPERTY(meta = (BindWidget))
-	TObjectPtr<UButtonWidget> CancelButton;
+	TObjectPtr<UCommonTextBlock> WalletText;
 
 	UPROPERTY(meta = (BindWidget))
 	TObjectPtr<UCostActionButtonWidget> ConfirmButton;
 
+	UPROPERTY(meta = (BindWidget))
+	TObjectPtr<UButtonWidget> VideoButton;
+
+	UPROPERTY(meta = (BindWidget))
+	TObjectPtr<UButtonWidget> TicketButton;
+
+	UPROPERTY(meta = (BindWidget))
+	TObjectPtr<UCommonTextBlock> VideoMethodDescription;
+
+	UPROPERTY(meta = (BindWidget))
+	TObjectPtr<UCommonTextBlock> TicketMethodDescription;
+
 private:
 	FInstantFinishConfirmEvent ConfirmedEvent;
 	FInstantFinishConfirmEvent CancelledEvent;
+	FInstantFinishConfirmEvent VideoRequestedEvent;
+	FInstantFinishConfirmEvent TicketRequestedEvent;
+	int32 RemainingVideoViews = INDEX_NONE;
+	int32 AvailableTickets = INDEX_NONE;
+	bool bMethodRequestPending = false;
 
 	// 한 번 고르면 끝 ― 닫히기 전 연타·뒤로가기가 두 번째 결과를 내지 않게
 	bool bResolved = false;
 
 	void HandleConfirmClicked();
 	void HandleCancelClicked();
+	void HandleVideoClicked();
+	void HandleTicketClicked();
+	void UpdateMethodButtons();
+	void RequestOptionalMethod(FInstantFinishConfirmEvent& Request, UCommonTextBlock* Description, const FText& UnavailableMessage);
 
 	UFUNCTION()
 	void HandleFrameCloseClicked();

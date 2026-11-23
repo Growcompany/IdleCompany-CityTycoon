@@ -28,6 +28,27 @@ namespace EmployeeEquipmentRules
         return Pool;
     }
 
+    // 같은 opId 재실행(멱등)에 쓰는 영수증 보존 수. 요청은 화면이 만든 직후 같은 프레임 흐름에서 실행되고 서버 재전송·저장된
+    // 재시도 큐가 없어, 재실행은 방금 커밋한 요청의 중복 탭뿐이다. 영수증이 버려진 옛 요청은 ExpectedRevision 이 지금 리비전보다
+    // 작아(커밋마다 리비전이 오른다) RevisionMismatch 로 거절되므로 다시 지급·차감되지 않는다
+    inline constexpr int32 MaxOperationReceipts = 200;
+
+    // 리비전이 오래된 영수증부터 버려 최근 MaxReceipts 건만 남긴다
+    inline void PruneOperationReceipts(FEmployeeEquipmentState& State, int32 MaxReceipts = MaxOperationReceipts)
+    {
+        if (State.CompletedOperations.Num() > MaxReceipts)
+        {
+            TArray<TPair<int64, FGuid>> ByRevision;
+            ByRevision.Reserve(State.CompletedOperations.Num());
+            for (const TPair<FGuid, FEmployeeEquipmentOperationReceipt>& Pair : State.CompletedOperations)
+                ByRevision.Emplace(Pair.Value.Result.Revision, Pair.Key);
+            ByRevision.Sort([](const TPair<int64, FGuid>& Left, const TPair<int64, FGuid>& Right) { return Left.Key < Right.Key; });
+            const int32 Excess = ByRevision.Num() - FMath::Max(0, MaxReceipts);
+            for (int32 Index = 0; Index < Excess; ++Index) State.CompletedOperations.Remove(ByRevision[Index].Value);
+            State.CompletedOperations.Compact();
+        }
+    }
+
     inline FString FingerprintRequest(const FEmployeeEquipmentRequest& Request)
     {
         // 명시적 필드 순서로 정규화하여 재시도가 같은 명령과 대상을 가리키는지 검증한다.

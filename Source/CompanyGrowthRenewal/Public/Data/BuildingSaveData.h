@@ -6,7 +6,6 @@
 #include "Enum/CompanyType.h"
 #include "Office/WorkstationTypes.h"
 #include "Office/DecorationTypes.h"
-#include "Data/RecruitmentData.h"
 #include "Data/StageProgressData.h"
 #include "Data/OperationData.h"
 #include "Data/EmployeeTypes.h"
@@ -14,7 +13,6 @@
 #include "Data/ProjectBoardData.h"
 #include "Data/BuildingEnhancementData.h"
 #include "Data/BuildingTraitSaveData.h"
-#include "Data/BacklogProductData.h"
 #include "Data/ManufacturingWorkData.h"
 #include "BuildingSaveData.generated.h"
 
@@ -100,6 +98,10 @@ struct FOfficeSaveData
 	UPROPERTY(SaveGame, BlueprintReadOnly, Category = "Office|Manufacturing")
 	TArray<int32> PendingManufacturingResearchResults;
 
+	// 시간 안에 목표 점수를 못 채운 개발 — 사무실에서 결과를 확인하거나 다시 개발할 때까지 남는다.
+	UPROPERTY(SaveGame, BlueprintReadOnly, Category = "Office|Manufacturing")
+	FManufacturingResearchState PendingManufacturingResearchFailure;
+
 	// 저장된 수익 (오프라인/다른 맵에서 누적된 금액)
 	UPROPERTY(SaveGame, BlueprintReadWrite, Category = "Office|Revenue")
 	float StoredRevenue = 0.0f;
@@ -159,6 +161,22 @@ struct FOfficeSaveData
 	UPROPERTY(SaveGame, BlueprintReadWrite, Category = "Office|Operation")
 	bool bHasActiveOperation = false;
 
+	// 재출시의 기준이 되는 최고 출시 기록
+	UPROPERTY(SaveGame, BlueprintReadOnly, Category = "Office|Operation")
+	FBestLaunchRecord BestLaunch;
+
+	// 재출시권으로 충전한 남은 재출시 시간(초). 0 이면 재출시 중이 아니다.
+	UPROPERTY(SaveGame, BlueprintReadOnly, Category = "Office|Operation")
+	float RerunRemainingSeconds = 0.0f;
+
+	// 자동 재출시 대상인가 ― 전체 스위치(FGameSaveData::bRerunAutoEnabled)와 함께 켜져 있어야 쓴다
+	UPROPERTY(SaveGame, BlueprintReadOnly, Category = "Office|Operation")
+	bool bRerunAuto = true;
+
+	// 이번 재출시(자동으로 이어진 것 포함)에 번 돈. 끝날 때 알림에 쓰고 비운다.
+	UPROPERTY(SaveGame)
+	double RerunEarnedThisRun = 0.0;
+
 	// ========== 직원 시스템 (건물별 관리) ==========
 
 	// 이 건물에 배정된 직원 목록
@@ -199,13 +217,6 @@ struct FOfficeSaveData
 
 	UPROPERTY(SaveGame, BlueprintReadWrite, Category = "Office|StarterPreset")
 	int32 StarterTileCountY = 2;
-
-	// ========== 백로그 (클리어->자동화). 운영 생애주기는 후속 태스크에서 제거 ==========
-	UPROPERTY(SaveGame, BlueprintReadWrite, Category = "Office|Backlog")
-	TArray<FBacklogProductEntry> BacklogProducts;
-
-	UPROPERTY(SaveGame, BlueprintReadWrite, Category = "Office|Backlog")
-	FOfflineVault OfflineVault;
 };
 
 /**
@@ -252,10 +263,4 @@ struct FBuildingSaveData
 	// BuildingFloor는 여기 포함하지 않음 (Body_Module_Copies가 층수 정본).
 	UPROPERTY(SaveGame, BlueprintReadWrite, Category = "Enhancement")
 	TMap<EBuildingEnhancementType, int32> EnhancementLevels;
-
-	// ========== 채용 시스템 ==========
-
-	// [DEPRECATED] 구 카드 시스템용 — 세이브 역호환 목적 유지, 런타임 무시
-	UPROPERTY(SaveGame, BlueprintReadWrite, Category = "Recruitment")
-	FBuildingRecruitmentData RecruitmentData;
 };

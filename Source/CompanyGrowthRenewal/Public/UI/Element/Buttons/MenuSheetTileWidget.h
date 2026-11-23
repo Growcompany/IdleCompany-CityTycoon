@@ -4,6 +4,7 @@
 #include "UI/Element/Buttons/MenuTileWidget.h"
 #include "MenuSheetTileWidget.generated.h"
 
+class UCommonTextBlock;
 class UImage;
 class UMaterialInterface;
 
@@ -14,6 +15,8 @@ class COMPANYGROWTHRENEWAL_API UMenuSheetTileWidget : public UMenuTileWidget
 	GENERATED_BODY()
 
 public:
+	virtual void SetLocked(bool bInLocked, const FText& Reason) override;
+
 	UMaterialInterface* GetMedallionMaterial() const { return MedallionMaterial; }
 
 protected:
@@ -29,4 +32,8 @@ protected:
 	// 잠금 레이어(불투명 잠금 면)가 아이콘을 덮으므로 그 위에 같은 글리프를 다시 그린다 ― 회색 틴트·크기는 WBP 가 정한다
 	UPROPERTY(meta = (BindWidget))
 	TObjectPtr<UImage> LockedIconImage = nullptr;
+
+	// 잠금 면이 이름까지 덮으므로 잠금 레이어 안에 이름을 다시 쓴다 ― 자리·글꼴은 WBP 가 정한다(조건 줄 바로 아래)
+	UPROPERTY(meta = (BindWidget))
+	TObjectPtr<UCommonTextBlock> LockNameText = nullptr;
 };

@@ -3,7 +3,7 @@
 #include "UI/Element/Chat/ChatMessageWidget.h"
 #include "Components/TextBlock.h"
 #include "Components/Image.h"
-#include "Manager/PlayFabManagerSubsystem.h"
+#include "Manager/FirebaseAuthSubsystem.h"
 #include "Manager/TableManagerSubsystem.h"
 #include "Table/ProfileImageData.h"
 
@@ -29,6 +29,8 @@ namespace
 
 void UChatMessageWidget::SetMessageData(const FChatMessage& Message)
 {
+	LocalEchoId = Message.LocalEchoId;
+
 	if (SenderNameText)
 	{
 		SenderNameText->SetText(FText::FromString(Message.SenderName));
@@ -84,7 +86,8 @@ bool UChatMessageWidget::IsFromLocalPlayer(const FString& SenderId) const
 	}
 
 	UGameInstance* GI = GetGameInstance();
-	UPlayFabManagerSubsystem* PFMgr = GI ? GI->GetSubsystem<UPlayFabManagerSubsystem>() : nullptr;
+	const UFirebaseAuthSubsystem* AuthMgr = GI ? GI->GetSubsystem<UFirebaseAuthSubsystem>() : nullptr;
 
-	return PFMgr && PFMgr->IsLoggedIn() && PFMgr->GetUserInfo().PlayFabId == SenderId;
+	// 채팅 senderId 는 서버가 토큰 pid 로 고정한다 ― 같은 pid 면 내 메시지
+	return AuthMgr && !AuthMgr->GetPid().IsEmpty() && AuthMgr->GetPid() == SenderId;
 }

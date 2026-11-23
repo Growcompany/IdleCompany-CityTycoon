@@ -7,7 +7,8 @@
 #include "UI/Element/WorldMap/TradeRouteWidget.h"
 #include "UI/Element/WorldMap/MapIndustryTagWidget.h"
 #include "UI/Element/WorldMap/MapActionBubbleWidget.h"
-#include "UI/Element/Buttons/ButtonWidget.h"
+#include "UI/Element/Chat/BubbleElementWidget.h"
+#include "UI/Element/Buttons/CostActionButtonWidget.h"
 #include "UI/Element/Buttons/CloseButtonWidget.h"
 #include "Manager/OverseasActions.h"
 #include "Manager/WorldMapManager.h"
@@ -23,12 +24,14 @@
 #include "Manager/TradeOrderManager.h"
 #include "Manager/CountryMarketManager.h"
 #include "Manager/OverseasDioramaSubsystem.h"
+#include "Manager/SoundManagerSubsystem.h"
 #include "Core/CGGameInstance.h"
 #include "Global/GlobalUtilFunctions.h"
 #include "Player/MainMapPlayerController.h"
 #include "Table/CountryInfoTable.h"
 #include "Table/CompanyInfoTable.h"
 #include "Table/CountryDemandTable.h"
+#include "UI/Element/WorldMap/MineStockTrayWidget.h"
 #include "Data/WorldMapProjection.h"
 #include "Blueprint/WidgetTree.h"
 #include "Engine/Texture2D.h"
@@ -38,8 +41,13 @@
 #include "Components/CanvasPanel.h"
 #include "Components/CanvasPanelSlot.h"
 #include "Components/Image.h"
+#include "CommonTextBlock.h"
 #include "Widgets/CommonActivatableWidgetContainer.h"
 #include "Utils/FWidgetAnimationUtils.h"
+#include "Utils/OverseasHoldBoostRules.h"
+#include "Misc/CoreDelegates.h"
+#include "Input/Events.h"
+#include "Framework/Application/SlateApplication.h"
 
 UWorldMapPanelWidget::UWorldMapPanelWidget(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
@@ -56,9 +64,10 @@ TOptional<FUIInputConfig> UWorldMapPanelWidget::GetDesiredInputConfig() const
 
 bool UWorldMapPanelWidget::NativeOnHandleBackAction()
 {
-	if (!CGBackNav::IsTopWindow(*this))
+	if (!CGBackNav::IsTopWindow(*this)) return CGBackNav::ForwardToTopWindow(*this);
+	if (CGBackNav::IsCloseBlockedByGuide(*this))
 	{
-		return false;
+		return true;
 	}
 	// 헤더 X 와 같은 규칙으로 닫는다 ― 드로어를 띄운 채 패널이 먼저 닫히면 드로어만 허공에 남는다.
 	HandleCloseClicked();
@@ -169,6 +178,8 @@ TArray<FCountryInfoTable> UWorldMapPanelWidget::FilterPlaceableRows(const TArray
 void UWorldMapPanelWidget::NativeConstruct()
 {
 	Super::NativeConstruct();
+	AppDeactivateHandle = FCoreDelegates::ApplicationWillDeactivateDelegate.AddUObject(this, &UWorldMapPanelWidget::HandleAppInterrupted);
+	AppBackgroundHandle = FCoreDelegates::ApplicationWillEnterBackgroundDelegate.AddUObject(this, &UWorldMapPanelWidget::HandleAppInterrupted);
 
 	// 닫기·드로어 배선은 GameInstance 가드보다 **앞**이다 ― 초기화에 실패해도 창은 닫을 수 있어야 한다.
 	if (DrawerStack)
@@ -195,6 +206,10 @@ void UWorldMapPanelWidget::NativeConstruct()
 		ClaimAllButton->OnClicked().RemoveAll(this);
 		ClaimAllButton->OnClicked().AddUObject(this, &UWorldMapPanelWidget::HandleClaimAllClicked);
 		ClaimAllButton->SetVisibility(ESlateVisibility::Collapsed);
+	}
+	if (ClaimAllHost)
+	{
+		ClaimAllHost->SetVisibility(ESlateVisibility::Collapsed);
 	}
 	if (!SeaImage || !BubbleCanvas || !ClaimAllButton || !CloseButton)
 	{
@@ -227,7 +242,7 @@ void UWorldMapPanelWidget::NativeConstruct()
 		ResourceWidgets.Add(Type, Widget);
 		if (RMgr)
 		{
-			Widget->SetValue(RMgr->GetResourceAmount(Type));
+			Widget->SetOwnedValue(RMgr->GetResourceAmount(Type));
 		}
 	};
 
@@ -240,6 +255,16 @@ void UWorldMapPanelWidget::NativeConstruct()
 
 void UWorldMapPanelWidget::NativeDestruct()
 {
+	CancelHoldCandidate();
+	if (HoldInputProcessor.IsValid() && FSlateApplication::IsInitialized())
+	{
+		FSlateApplication::Get().UnregisterInputPreProcessor(HoldInputProcessor);
+	}
+	HoldInputProcessor.Reset();
+	FCoreDelegates::ApplicationWillDeactivateDelegate.Remove(AppDeactivateHandle);
+	FCoreDelegates::ApplicationWillEnterBackgroundDelegate.Remove(AppBackgroundHandle);
+	AppDeactivateHandle.Reset();
+	AppBackgroundHandle.Reset();
 	ResetFocus(false);
 	// 비활성화 없이 트리에서 빠지는 경로(레벨 전환)에서도 라이브 촬영이 남지 않게 한다.
 	ExitDiorama(true);
@@ -263,6 +288,7 @@ void UWorldMapPanelWidget::NativeDestruct()
 
 	ResourceWidgets.Empty();
 	Medallions.Empty();
+	ProductionCache.Empty();
 	RegionShades.Empty();
 	BubbleRows.Empty();
 	ClaimBubbles.Empty();
@@ -273,6 +299,21 @@ void UWorldMapPanelWidget::NativeDestruct()
 
 void UWorldMapPanelWidget::HandleDrawerChanged(UCommonActivatableWidget* NewWidget)
 {
+	CancelHoldCandidate();
+	if (PanelHeader)
+	{
+		if (NewWidget && !bHeaderHiddenForDrawer)
+		{
+			HeaderVisibilityBeforeDrawer = PanelHeader->GetVisibility();
+			bHeaderHiddenForDrawer = true;
+			PanelHeader->SetVisibility(ESlateVisibility::Hidden);
+		}
+		else if (!NewWidget && bHeaderHiddenForDrawer)
+		{
+			PanelHeader->SetVisibility(HeaderVisibilityBeforeDrawer);
+			bHeaderHiddenForDrawer = false;
+		}
+	}
 	if (DrawerHost)
 	{
 		DrawerHost->SetVisibility(NewWidget ? ESlateVisibility::SelfHitTestInvisible : ESlateVisibility::Collapsed);
@@ -283,8 +324,11 @@ void UWorldMapPanelWidget::HandleDrawerChanged(UCommonActivatableWidget* NewWidg
 	{
 		// 드로어가 비었을 때가 곧 "돌아왔다" 다 ― 패널이 deactivate 되지 않으므로 NativeOnActivated 는 안 돈다.
 		const ECountryType PendingCountry = PendingCountryAfterDrawerClose;
+		const ECountryType ViewedCountry = SelectedCountry;
 		ResetFocus(true);
 		PendingCountryAfterDrawerClose = PendingCountry;
+		// 보던 나라는 고른 채로 남아 그 나라 말풍선·속도 글자를 보여 준다(지도는 원위치, 빈 바다 탭에서 해제).
+		SetSelectedCountry(ViewedCountry);
 		ExitDiorama(false);
 		UnbindDioramaDetail();
 	}
@@ -293,6 +337,7 @@ void UWorldMapPanelWidget::HandleDrawerChanged(UCommonActivatableWidget* NewWidg
 
 void UWorldMapPanelWidget::HandleCloseClicked()
 {
+	CancelHoldCandidate();
 	PendingCountryAfterDrawerClose = ECountryType::None;
 	// 드로어를 띄운 채 패널을 닫으면 드로어만 허공에 남는다 ― 안쪽부터 닫는다.
 	if (IsDrawerOpen())
@@ -309,6 +354,7 @@ void UWorldMapPanelWidget::HandleCloseClicked()
 
 UCommonActivatableWidget* UWorldMapPanelWidget::PushDrawer(TSubclassOf<UCommonActivatableWidget> WidgetClass)
 {
+	CancelHoldCandidate();
 	PendingCountryAfterDrawerClose = ECountryType::None;
 	if (!DrawerStack)
 	{
@@ -334,9 +380,15 @@ UCommonActivatableWidget* UWorldMapPanelWidget::GetActiveDrawerWidget() const
 	return DrawerStack ? DrawerStack->GetActiveWidget() : nullptr;
 }
 
+UWidget* UWorldMapPanelWidget::GetCloseButtonWidget() const
+{
+	return CloseButton.Get();
+}
+
 void UWorldMapPanelWidget::NativeOnActivated()
 {
 	Super::NativeOnActivated();
+	RegisterHoldInputProcessor();
 
 	// 국가 상세를 push 하면 컨테이너가 이 패널을 deactivate 해 Normal 로 내려간다. 재활성 때 아무도 되돌리지
 	// 않으면 풀스크린 판 뒤로 MainMap 터치가 통과한다(빈 바다를 탭하면 뒤 건물이 선택된다).
@@ -362,15 +414,23 @@ void UWorldMapPanelWidget::NativeOnActivated()
 		if (UMineManager* MineMgr = GI->GetSubsystem<UMineManager>())
 		{
 			MineMgr->OnLineCreated.AddDynamic(this, &UWorldMapPanelWidget::HandleMineLineCreated);
+			MineMgr->OnLineStorageChanged.AddDynamic(this, &UWorldMapPanelWidget::HandleMineLineStorageChanged);
 			MineMgr->OnLineRemoved.AddDynamic(this, &UWorldMapPanelWidget::HandleMineLineRemoved);
-			MineMgr->OnLineSaturated.AddDynamic(this, &UWorldMapPanelWidget::HandleMineLineSaturated);
-			MineMgr->OnResourceClaimed.AddDynamic(this, &UWorldMapPanelWidget::HandleMineResourceClaimed);
+			MineMgr->OnIntakeFullChanged.AddDynamic(this, &UWorldMapPanelWidget::HandleMineIntakeFullChanged);
 			MineMgr->OnUpgradeChanged.AddDynamic(this, &UWorldMapPanelWidget::HandleMineUpgradeChanged);
+			// 지도를 열 때 미정산분을 원자재 창고로 옮겨 원자재 줄·서랍·생산 설정 창이 같은 수를 보게 한다.
+			MineMgr->SettleAllIntake();
+		}
+		if (MineStockTray)
+		{
+			MineStockTray->OnCountryRequested.BindUObject(this, &UWorldMapPanelWidget::OpenCountryDrawer);
+			MineStockTray->Refresh();
 		}
 
 		if (UWorldFactoryManager* FactoryMgr = GI->GetSubsystem<UWorldFactoryManager>())
 		{
 			FactoryMgr->OnLineStarted.AddDynamic(this, &UWorldMapPanelWidget::HandleFactoryLineStarted);
+			FactoryMgr->OnLineProgressed.AddDynamic(this, &UWorldMapPanelWidget::HandleFactoryLineProgressed);
 			FactoryMgr->OnLineCompleted.AddDynamic(this, &UWorldMapPanelWidget::HandleFactoryLineCompleted);
 			FactoryMgr->OnLineClaimed.AddDynamic(this, &UWorldMapPanelWidget::HandleFactoryLineClaimed);
 			FactoryMgr->OnLineRemoved.AddDynamic(this, &UWorldMapPanelWidget::HandleFactoryLineRemoved);
@@ -406,6 +466,12 @@ void UWorldMapPanelWidget::NativeOnActivated()
 
 void UWorldMapPanelWidget::NativeOnDeactivated()
 {
+	CancelHoldCandidate();
+	if (HoldInputProcessor.IsValid() && FSlateApplication::IsInitialized())
+	{
+		FSlateApplication::Get().UnregisterInputPreProcessor(HoldInputProcessor);
+	}
+	HoldInputProcessor.Reset();
 	ResetFocus(false);
 	if (UWorld* World = GetWorld())
 	{
@@ -430,15 +496,20 @@ void UWorldMapPanelWidget::NativeOnDeactivated()
 		if (UMineManager* MineMgr = GI->GetSubsystem<UMineManager>())
 		{
 			MineMgr->OnLineCreated.RemoveDynamic(this, &UWorldMapPanelWidget::HandleMineLineCreated);
+			MineMgr->OnLineStorageChanged.RemoveDynamic(this, &UWorldMapPanelWidget::HandleMineLineStorageChanged);
 			MineMgr->OnLineRemoved.RemoveDynamic(this, &UWorldMapPanelWidget::HandleMineLineRemoved);
-			MineMgr->OnLineSaturated.RemoveDynamic(this, &UWorldMapPanelWidget::HandleMineLineSaturated);
-			MineMgr->OnResourceClaimed.RemoveDynamic(this, &UWorldMapPanelWidget::HandleMineResourceClaimed);
+			MineMgr->OnIntakeFullChanged.RemoveDynamic(this, &UWorldMapPanelWidget::HandleMineIntakeFullChanged);
 			MineMgr->OnUpgradeChanged.RemoveDynamic(this, &UWorldMapPanelWidget::HandleMineUpgradeChanged);
+		}
+		if (MineStockTray)
+		{
+			MineStockTray->OnCountryRequested.Unbind();
 		}
 
 		if (UWorldFactoryManager* FactoryMgr = GI->GetSubsystem<UWorldFactoryManager>())
 		{
 			FactoryMgr->OnLineStarted.RemoveDynamic(this, &UWorldMapPanelWidget::HandleFactoryLineStarted);
+			FactoryMgr->OnLineProgressed.RemoveDynamic(this, &UWorldMapPanelWidget::HandleFactoryLineProgressed);
 			FactoryMgr->OnLineCompleted.RemoveDynamic(this, &UWorldMapPanelWidget::HandleFactoryLineCompleted);
 			FactoryMgr->OnLineClaimed.RemoveDynamic(this, &UWorldMapPanelWidget::HandleFactoryLineClaimed);
 			FactoryMgr->OnLineRemoved.RemoveDynamic(this, &UWorldMapPanelWidget::HandleFactoryLineRemoved);
@@ -475,10 +546,38 @@ void UWorldMapPanelWidget::NativeOnDeactivated()
 void UWorldMapPanelWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTime)
 {
 	Super::NativeTick(MyGeometry, InDeltaTime);
+	if (HoldCandidateCountry != ECountryType::None &&
+		(!IsActivated() || (!bHoldFromDiorama && (!HoldPin.IsValid() || !HoldPin->IsHoldPointerDown())) ||
+		 (bHoldFromDiorama && (!bHoldPointerDown || !IsInDioramaImage(HoldStartPosition)))))
+	{
+		CancelHoldCandidate();
+	}
+	if (HoldActiveCountry != ECountryType::None)
+	{
+		UGameInstance* GI = GetGameInstance();
+		const UMineManager* Mines = GI ? GI->GetSubsystem<UMineManager>() : nullptr;
+		const UWorldFactoryManager* Factories = GI ? GI->GetSubsystem<UWorldFactoryManager>() : nullptr;
+		if (!Mines || !Factories || !HasRunningProduction(HoldActiveCountry) ||
+			Mines->GetHoldBoostMultiplier(HoldActiveCountry) != OverseasHoldBoost::Multiplier ||
+			Factories->GetHoldBoostMultiplier(HoldActiveCountry) != OverseasHoldBoost::Multiplier)
+		{
+			CancelHoldCandidate();
+		}
+	}
+	if (IsActivated())
+	{
+		ProductionRefreshElapsed += InDeltaTime;
+		if (ProductionRefreshElapsed >= 0.1f)
+		{
+			ProductionRefreshElapsed = 0.0f;
+			RefreshProductionProgress();
+		}
+	}
 	if (PendingCountryAfterDrawerClose != ECountryType::None && !IsDrawerOpen())
 	{
 		const ECountryType PendingCountry = PendingCountryAfterDrawerClose;
 		PendingCountryAfterDrawerClose = ECountryType::None;
+		SetSelectedCountry(PendingCountry);
 		HandleCountryFlagClicked(PendingCountry);
 	}
 
@@ -505,6 +604,19 @@ void UWorldMapPanelWidget::NativeTick(const FGeometry& MyGeometry, float InDelta
 	}
 
 	TickDiorama(InDeltaTime);
+	if (!UpdateMedallionPlacement()) { UpdateBubblePlacement(); }
+	for (const auto& Pair : BubbleRows)
+	{
+		if (!Pair.Value || !Pair.Value->IsVisible()) { continue; }
+		// 매 프레임 도는 경로라 자식 배열 사본(GetAllChildren)을 만들지 않고 인덱스로 훑는다
+		for (int32 ChildIndex = 0; ChildIndex < Pair.Value->GetChildrenCount(); ++ChildIndex)
+		{
+			if (UMapActionBubbleWidget* Bubble = Cast<UMapActionBubbleWidget>(Pair.Value->GetChildAt(ChildIndex)); Bubble && Bubble->IsVisible())
+			{
+				Bubble->UpdateFloatMotion(InDeltaTime);
+			}
+		}
+	}
 
 	// 포커스 애니 0.25초 동안만 일한다. 메달리온 배치는 생성 때 한 번이라 매 프레임 계산이 없다.
 	if (FocusDuration <= 0.0f)
@@ -522,6 +634,7 @@ void UWorldMapPanelWidget::NativeTick(const FGeometry& MyGeometry, float InDelta
 	if (FocusElapsed >= FocusDuration)
 	{
 		FocusDuration = 0.0f;
+		bBubblePlacementPending = true;
 	}
 }
 
@@ -549,6 +662,7 @@ void UWorldMapPanelWidget::BuildMedallions()
 	SetSelectedCountry(ECountryType::None);
 	MedallionCanvas->ClearChildren();
 	Medallions.Empty();
+	ProductionCache.Empty();
 	if (BubbleCanvas)
 	{
 		BubbleCanvas->ClearChildren();
@@ -583,24 +697,36 @@ void UWorldMapPanelWidget::BuildMedallions()
 
 		Pin->SetCountryType(Row.CountryType);
 		Pin->SetAnchorSide(Row.LabelSide);
+		Pin->SetLabelOffset(Row.LabelOffset);
 		Pin->SetCountryName(Row.DisplayName);
-		// 국기는 원반에 싣지 않는다 ― 사각 텍스처가 원형 림을 뚫고 나오고, DT 에는 11행 중 1행만
-		// 채워져 있어 한 나라만 그림이 붙는다. 식별은 원반 안 2글자 코드(CodeText)가 맡는다.
+		UTexture2D* FlagTexture = Row.FlagIcon.LoadSynchronous();
+		if (!Row.FlagIcon.IsNull() && !FlagTexture)
+		{
+			UE_LOG(LogTemp, Warning, TEXT("[WorldMapPanel] FlagIcon load failed: %s"), *Row.FlagIcon.ToSoftObjectPath().ToString());
+		}
+		Pin->SetCountryFlag(FlagTexture);
 
 		// 재사용·동적 위젯은 매 생성마다 재바인딩한다 (feedback_dynamic_widget_rebind)
 		Pin->OnFlagClicked.BindUObject(this, &UWorldMapPanelWidget::HandleCountryFlagClicked);
 		Pin->OnFlagRejected.BindUObject(this, &UWorldMapPanelWidget::HandleCountryFlagRejected);
+		Pin->OnFlagPressed.BindUObject(this, &UWorldMapPanelWidget::HandleCountryFlagPressed);
+		Pin->OnFlagReleased.BindUObject(this, &UWorldMapPanelWidget::HandleCountryFlagReleased);
+		Pin->OnFlagCanceled.BindUObject(this, &UWorldMapPanelWidget::HandleCountryFlagCanceled);
 
 		// 정규화 앵커를 슬롯 앵커로 그대로 넘긴다 ― 픽셀로 환산하면 가로 가상폭 2304~3120 에서 어긋나고,
 		// NativeConstruct 시점의 캔버스 지오메트리는 아직 0 이라 전원이 좌상단에 쌓인다.
 		if (UCanvasPanelSlot* PinSlot = MedallionCanvas->AddChildToCanvas(Pin))
 		{
-			PinSlot->SetAnchors(FAnchors(static_cast<float>(Row.MapAnchor.X), static_cast<float>(Row.MapAnchor.Y)));
+			const FVector2D MarkerAnchor = Row.MapAnchor + Row.MapMarkerOffset;
+			PinSlot->SetAnchors(FAnchors(static_cast<float>(MarkerAnchor.X), static_cast<float>(MarkerAnchor.Y)));
 			PinSlot->SetAlignment(Pin->GetAnchorAlignment());
 			PinSlot->SetPosition(FVector2D::ZeroVector);
 			PinSlot->SetAutoSize(true);
 		}
 		Medallions.Add(Row.CountryType, Pin);
+		FCountryProductionCache& Production = ProductionCache.Add(Row.CountryType);
+		Production.bHasProductionSite = !Row.bIsTradeHub && (Row.bSupportsFactory || Row.bSupportsMine);
+		Production.ProgressHost = Pin->GetWidgetFromName(TEXT("ProductionProgressHost"));
 
 		if (!RegionShadeCanvas || !WidgetTree)
 		{
@@ -830,7 +956,7 @@ void UWorldMapPanelWidget::ApplyCountryState(const FCountryInfoTable& Row)
 			// 사유 숫자는 상태 줄이 이미 말한다 ― LockText 에 같은 값을 또 넣으면 메달리온에 숫자가 두 번 뜬다.
 			// 여기서는 자물쇠 아이콘과 어두운 틴트만 켠다.
 			Pin->SetLockState(MapState == ECountryMapState::Locked, FText::GetEmpty());
-			Pin->SetAlertVisible(MapState == ECountryMapState::Owned && HasPendingAttention(Row.CountryType));
+			Pin->SetAlertVisible(false);
 			// 잠긴 나라는 해금 조건(상태 줄)을 말하고 담당 산업은 미리 흘리지 않는다 ― 링 색과 같은 규칙.
 			const bool bShowTags = MapState != ECountryMapState::Locked;
 			bool bRefinery = false;
@@ -840,8 +966,26 @@ void UWorldMapPanelWidget::ApplyCountryState(const FCountryInfoTable& Row)
 				FDioramaSpecInputs Inputs;
 				bRefinery = OverseasDiorama::GatherInputs(GetGameInstance(), Row.CountryType, Inputs) && Inputs.MineTiers[1] >= 3;
 			}
-			Pin->SetIndustryTags(bShowTags ? MapIndustryTags::BuildSpecs(Row, bRefinery) : TArray<FMapIndustryTagSpec>());
+			TArray<FMapIndustryTagSpec> TagSpecs = bShowTags ? MapIndustryTags::BuildSpecs(Row, bRefinery) : TArray<FMapIndustryTagSpec>();
+			ApplyMineTagStatus(Row.CountryType, TagSpecs);
+			Pin->SetIndustryTags(TagSpecs);
 			ApplyMiniature(*Pin, Row.CountryType, MapState != ECountryMapState::Locked);
+			if (RouteLayer && !Row.MapMarkerOffset.IsNearlyZero())
+			{
+				Pin->ForceLayoutPrepass();
+				FSlateRect VisualBounds;
+				if (Pin->GetFocusVisualBounds(VisualBounds))
+				{
+					const FVector2D PinOrigin = -Pin->GetDesiredSize() * Pin->GetAnchorAlignment();
+					FCountryMapCallout Callout;
+					Callout.MapAnchor = Row.MapAnchor;
+					Callout.MarkerAnchor = Row.MapAnchor + Row.MapMarkerOffset;
+					Callout.MarkerBounds = FSlateRect(
+						PinOrigin + FVector2D(VisualBounds.Left, VisualBounds.Top),
+						PinOrigin + FVector2D(VisualBounds.Right, VisualBounds.Bottom));
+					RouteLayer->SetCountryCallout(Row.CountryType, Callout);
+				}
+			}
 			PlaceBubbleRow(Row.CountryType);
 			if (SelectedCountry == Row.CountryType) { bFocusLayoutPending = true; }
 		}
@@ -1053,6 +1197,9 @@ void UWorldMapPanelWidget::ComputeFocusTransform(const FVector2D& Anchor, const 
 
 void UWorldMapPanelWidget::SetSelectedCountry(ECountryType Country)
 {
+	if (SelectedCountry == Country) { return; }
+	CancelHoldCandidate();
+	const ECountryType Previous = SelectedCountry;
 	if (UCountryNameWidget* PreviousPin = Medallions.FindRef(SelectedCountry))
 	{
 		PreviousPin->SetFocusHighlight(false);
@@ -1062,6 +1209,173 @@ void UWorldMapPanelWidget::SetSelectedCountry(ECountryType Country)
 	{
 		SelectedPin->SetFocusHighlight(true);
 	}
+	// 광산 입고 상태 글자는 고른 나라에만 붙으므로 두 나라 이름표를 다시 싣는다.
+	if (Previous != ECountryType::None) { RefreshCountry(Previous); }
+	if (Country != ECountryType::None) { RefreshCountry(Country); }
+	RequestBubbleRefresh();
+}
+
+void UWorldMapPanelWidget::ApplyMineTagStatus(ECountryType Country, TArray<FMapIndustryTagSpec>& Specs) const
+{
+	const UGameInstance* GI = GetGameInstance();
+	const UMineManager* Mines = GI ? GI->GetSubsystem<UMineManager>() : nullptr;
+	if (!Mines)
+	{
+		return;
+	}
+	TArray<EResourceType> MinedResources;
+	for (const FMineLineState& Line : Mines->GetMineLines(Country))
+	{
+		MinedResources.AddUnique(Line.Resource);
+	}
+	const bool bSelected = Country == SelectedCountry;
+	float Rate = 0.0f;
+	if (bSelected)
+	{
+		for (const EResourceType Resource : MinedResources)
+		{
+			FMineIntakeState Intake;
+			if (Mines->GetIntakeState(Country, Resource, Intake) && !Intake.bFull)
+			{
+				Rate += Intake.RatePerMinute;
+			}
+		}
+	}
+	const bool bAnyFull = bSelected && Mines->IsCountryAnyFull(Country);
+	const bool bAllFull = bSelected && Mines->IsCountryAllFull(Country);
+	for (FMapIndustryTagSpec& Spec : Specs)
+	{
+		if (Spec.Kind == EMapIndustryTagKind::Mine || Spec.Kind == EMapIndustryTagKind::Oil)
+		{
+			// 캐는 라인이 있으면 그 자원만 적는다 ― 속도 글자가 가리키는 대상과 이름이 어긋나지 않게
+			TArray<EResourceType> Mined = Spec.Resources.FilterByPredicate(
+				[&MinedResources](EResourceType Resource) { return MinedResources.Contains(Resource); });
+			if (Mined.Num() > 0)
+			{
+				Spec.Resources = MoveTemp(Mined);
+			}
+			Spec.Status = MapIndustryTags::MineStatusLabel(bSelected, Rate, bAnyFull, bAllFull);
+			Spec.bStatusStopped = bAnyFull;
+		}
+	}
+}
+
+FReply UWorldMapPanelWidget::ClearMapSelectionAt(const FVector2D& ScreenPosition)
+{
+	if (IsDrawerOpen() || !MapViewport || SelectedCountry == ECountryType::None) { return FReply::Unhandled(); }
+	const FGeometry& ViewGeometry = MapViewport->GetCachedGeometry();
+	const FVector2D Point = ViewGeometry.AbsoluteToLocal(ScreenPosition);
+	const FVector2D ViewSize = ViewGeometry.GetLocalSize();
+	if (Point.X < 0.0 || Point.X > ViewSize.X || Point.Y < MapTopBarHeight || Point.Y > ViewSize.Y)
+	{
+		return FReply::Unhandled();
+	}
+	SetSelectedCountry(ECountryType::None);
+	return FReply::Handled();
+}
+
+FReply UWorldMapPanelWidget::NativeOnMouseButtonDown(const FGeometry& InGeometry, const FPointerEvent& InMouseEvent)
+{
+	const FReply Reply = Super::NativeOnMouseButtonDown(InGeometry, InMouseEvent);
+	if (!Reply.IsEventHandled() && bHoldPointerArmed && InMouseEvent.GetEffectingButton() == EKeys::LeftMouseButton &&
+		HasRunningProduction(DioramaCountry) &&
+		IsInDioramaImage(InMouseEvent.GetScreenSpacePosition()))
+	{
+		if (HoldCandidateCountry != ECountryType::None) { CancelHoldCandidate(); return FReply::Handled(); }
+		HoldStartPosition = InMouseEvent.GetScreenSpacePosition();
+		HoldPointerIndex = InMouseEvent.GetPointerIndex();
+		HoldUserIndex = InMouseEvent.GetUserIndex();
+		bHoldIsTouch = false;
+		bHoldPointerDown = true;
+		BeginHoldCandidate(DioramaCountry, true);
+		return FReply::Handled().CaptureMouse(TakeWidget());
+	}
+	return Reply.IsEventHandled() ? Reply : ClearMapSelectionAt(InMouseEvent.GetScreenSpacePosition());
+}
+
+FReply UWorldMapPanelWidget::NativeOnTouchStarted(const FGeometry& InGeometry, const FPointerEvent& InTouchEvent)
+{
+	const FReply Reply = Super::NativeOnTouchStarted(InGeometry, InTouchEvent);
+	if (HoldCandidateCountry != ECountryType::None)
+	{
+		CancelHoldCandidate();
+		return FReply::Handled();
+	}
+	if (!Reply.IsEventHandled() && bHoldPointerArmed && HasRunningProduction(DioramaCountry) &&
+		IsInDioramaImage(InTouchEvent.GetScreenSpacePosition()))
+	{
+		HoldStartPosition = InTouchEvent.GetScreenSpacePosition();
+		HoldPointerIndex = InTouchEvent.GetPointerIndex();
+		HoldUserIndex = InTouchEvent.GetUserIndex();
+		bHoldIsTouch = true;
+		bHoldPointerDown = true;
+		BeginHoldCandidate(DioramaCountry, true);
+		return FReply::Handled().CaptureMouse(TakeWidget());
+	}
+	return Reply.IsEventHandled() ? Reply : ClearMapSelectionAt(InTouchEvent.GetScreenSpacePosition());
+}
+
+bool UWorldMapPanelWidget::UpdateMedallionPlacement()
+{
+	if (IsDrawerOpen() || bHasFocusAnchor || FocusDuration > 0.0f || !MapViewport || !MedallionCanvas) { return false; }
+	const FGeometry& ViewGeometry = MapViewport->GetCachedGeometry();
+	const FGeometry& CanvasGeometry = MedallionCanvas->GetCachedGeometry();
+	const FVector2D ViewSize = ViewGeometry.GetLocalSize();
+	if (ViewSize.IsNearlyZero() || CanvasGeometry.GetLocalSize().IsNearlyZero()) { return false; }
+	if (!bBubblePlacementPending && ViewSize.Equals(LastBubbleViewportSize, 0.5)) { return false; }
+	const FVector2D ViewMin = CanvasGeometry.AbsoluteToLocal(ViewGeometry.LocalToAbsolute(FVector2D(16.0, MapTopBarHeight + 16.0)));
+	const FVector2D ViewMax = CanvasGeometry.AbsoluteToLocal(ViewGeometry.LocalToAbsolute(ViewSize - FVector2D(16.0, 36.0)));
+	bool bMoved = false;
+	for (const auto& Pair : Medallions)
+	{
+		UCountryNameWidget* Pin = Pair.Value;
+		UCanvasPanelSlot* PinSlot = Pin ? Cast<UCanvasPanelSlot>(Pin->Slot) : nullptr;
+		if (!PinSlot) { continue; }
+		Pin->ForceLayoutPrepass();
+		FSlateRect Bounds;
+		if (!Pin->GetFocusVisualBounds(Bounds)) { continue; }
+		const FVector2D Origin = CanvasGeometry.GetLocalSize() * FVector2D(PinSlot->GetAnchors().Minimum)
+			- Pin->GetDesiredSize() * PinSlot->GetAlignment();
+		const FVector2D Low = ViewMin - Origin - FVector2D(Bounds.Left, Bounds.Top);
+		const FVector2D High = ViewMax - Origin - FVector2D(Bounds.Right, Bounds.Bottom);
+		FVector2D Offset(FMath::Clamp(0.0, Low.X, FMath::Max(Low.X, High.X)),
+			FMath::Clamp(0.0, Low.Y, FMath::Max(Low.Y, High.Y)));
+		if (Pair.Key == SelectedCountry)
+		{
+			TArray<FSlateRect> Obstacles;
+			for (const auto& Other : Medallions)
+			{
+				if (Other.Key == Pair.Key || !Other.Value) { continue; }
+				for (const TCHAR* PartName : { TEXT("MiniatureImage"), TEXT("StatusPlate"), TEXT("ClaimReadyHost"), TEXT("ProductionProgressHost") })
+				{
+					const UWidget* Part = Other.Value->GetWidgetFromName(PartName);
+					if (!Part || !Part->IsVisible()) { continue; }
+					const FGeometry& PartGeometry = Part->GetCachedGeometry();
+					if (PartGeometry.GetLocalSize().IsNearlyZero()) { continue; }
+					FSlateRect PartBounds(FVector2D::ZeroVector, PartGeometry.GetLocalSize());
+					const FGeometry* BoundsGeometry = &PartGeometry;
+					if (FCString::Strcmp(PartName, TEXT("MiniatureImage")) == 0
+						&& Other.Value->GetMiniatureContentBounds(PartBounds))
+					{
+						BoundsGeometry = &Other.Value->GetCachedGeometry();
+					}
+					Obstacles.Emplace(CanvasGeometry.AbsoluteToLocal(BoundsGeometry->LocalToAbsolute(FVector2D(PartBounds.Left, PartBounds.Top))),
+						CanvasGeometry.AbsoluteToLocal(BoundsGeometry->LocalToAbsolute(FVector2D(PartBounds.Right, PartBounds.Bottom))));
+				}
+			}
+			const FSlateRect SelectedBounds(Origin + Offset + FVector2D(Bounds.Left, Bounds.Top),
+				Origin + Offset + FVector2D(Bounds.Right, Bounds.Bottom));
+			Offset.X += MapBubbles::FindBodyOffsetX(SelectedBounds, Obstacles, FSlateRect(ViewMin, ViewMax), 6.0f);
+		}
+		if (!PinSlot->GetPosition().Equals(Offset, 0.5))
+		{
+			PinSlot->SetPosition(Offset);
+			PlaceBubbleRow(Pair.Key);
+			bBubblePlacementPending = true;
+			bMoved = true;
+		}
+	}
+	return bMoved;
 }
 
 bool UWorldMapPanelWidget::MeasureFocusLayout(FSlateRect& OutVisibleRect, FSlateRect& OutSelectionBounds) const
@@ -1228,7 +1542,7 @@ void UWorldMapPanelWidget::HandleResourceChanged(EResourceType Type, int64 NewVa
 	{
 		if (UResourceWidget* Widget = FoundWidget->Get())
 		{
-			Widget->SetValue(NewValue);
+			Widget->SetOwnedValue(NewValue);
 		}
 	}
 
@@ -1249,13 +1563,24 @@ void UWorldMapPanelWidget::HandleMineLineCreated(ECountryType Country, FMineLine
 	RequestBubbleRefresh();
 }
 
+void UWorldMapPanelWidget::HandleMineLineStorageChanged(ECountryType Country, EResourceType Resource, int64 NewQty)
+{
+	RefreshCountryProduction(Country);
+	RequestBubbleRefresh();
+}
+
+void UWorldMapPanelWidget::HandleFactoryLineProgressed(ECountryType Country, int32 LineId, int64 CurrentQty)
+{
+	RefreshCountryProduction(Country);
+}
+
 void UWorldMapPanelWidget::HandleMineLineRemoved(ECountryType Country, EResourceType Resource)
 {
 	RefreshCountry(Country);
 	RequestBubbleRefresh();
 }
 
-void UWorldMapPanelWidget::HandleMineLineSaturated(ECountryType Country, EResourceType Resource, bool bIsSaturated)
+void UWorldMapPanelWidget::HandleMineIntakeFullChanged(ECountryType Country, EResourceType Resource, bool bFull)
 {
 	RefreshCountry(Country);
 	RequestBubbleRefresh();
@@ -1282,7 +1607,7 @@ void UWorldMapPanelWidget::HandleFactoryLineClaimed(ECountryType Country, int32 
 	{
 		bool bCountryOk = false;
 		const FCountryInfoTable CountryRow = TableMgr->GetCountryInfo(Country, bCountryOk);
-		ClaimSummaryLines.Add(FText::Format(NSLOCTEXT("WorldMap", "ClaimBatchComplete", "[{0}] 완제품 {1}개 수집완료"),
+		ClaimSummaryLines.Add(FText::Format(NSLOCTEXT("WorldMap", "ClaimBatchComplete", "[{0}] 완제품 {1}개 수집 완료"),
 			CountryRow.DisplayName, FText::AsNumber(FinalQty)).ToString());
 	}
 	RefreshCountry(Country);
@@ -1300,21 +1625,6 @@ void UWorldMapPanelWidget::HandleFactoryLineRemoved(ECountryType Country, int32 
 void UWorldMapPanelWidget::HandleFactoryUpgradeChanged(ECountryType Country, EWorldFactoryUpgradeType UpgradeType, int32 NewLevel)
 {
 	// 속도·저장 강화는 다음 성숙 시각을 바꾼다.
-	RequestBubbleRefresh();
-}
-
-void UWorldMapPanelWidget::HandleMineResourceClaimed(ECountryType Country, EResourceType Resource, int64 ClaimedQty)
-{
-	if (bBatchAction && ClaimedQty > 0 && TableMgr)
-	{
-		bool bCountryOk = false;
-		const FCountryInfoTable CountryRow = TableMgr->GetCountryInfo(Country, bCountryOk);
-		bool bResourceOk = false;
-		const FResourceInfo ResourceRow = TableMgr->GetResourceInfo(Resource, bResourceOk);
-		ClaimSummaryLines.Add(FText::Format(NSLOCTEXT("WorldMap", "ClaimSummaryLine", "[{0}] {1} {2}개 수집완료"),
-			CountryRow.DisplayName, ResourceRow.DisplayName, FText::AsNumber(ClaimedQty)).ToString());
-	}
-	RefreshCountry(Country);
 	RequestBubbleRefresh();
 }
 
@@ -1392,9 +1702,15 @@ void UWorldMapPanelWidget::HandleCountryFlagRejected(ECountryType CountryType)
 
 void UWorldMapPanelWidget::HandleCountryFlagClicked(ECountryType CountryType)
 {
+	CancelHoldCandidate(false);
 	if (CountryType == ECountryType::None || !TableMgr)
 	{
 		return;
+	}
+	// 국기 한 번에 서랍을 연다.
+	if (SelectedCountry != CountryType)
+	{
+		SetSelectedCountry(CountryType);
 	}
 
 	UUIManagerSubsystem* UIMgr = GetGameInstance() ? GetGameInstance()->GetSubsystem<UUIManagerSubsystem>() : nullptr;
@@ -1443,6 +1759,7 @@ void UWorldMapPanelWidget::HandleCountryFlagClicked(ECountryType CountryType)
 			BindDioramaDetail(*Detail);
 			EnterDiorama(CountryType);
 		}
+		RequestBubbleRefresh();
 	}
 }
 
@@ -1555,6 +1872,7 @@ UMaterialInterface* UWorldMapPanelWidget::GetDioramaRTMaterial()
 
 void UWorldMapPanelWidget::EnterDiorama(ECountryType Country)
 {
+	if (DioramaCountry != Country) { CancelHoldCandidate(); }
 	if (Country == ECountryType::None || !DioramaLayer || !DioramaView || !GetDioramaSubsystem())
 	{
 		return;
@@ -1571,6 +1889,7 @@ void UWorldMapPanelWidget::EnterDiorama(ECountryType Country)
 
 void UWorldMapPanelWidget::ExitDiorama(bool bImmediate)
 {
+	CancelHoldCandidate();
 	bDioramaStartPending = false;
 	DioramaTransition.Exit(bImmediate);
 	if (bImmediate)
@@ -1846,6 +2165,31 @@ void UWorldMapPanelWidget::RequestBubbleRefresh()
 	RefreshActionBubbles();
 }
 
+void UWorldMapPanelWidget::RefreshCountryProduction(ECountryType Country)
+{
+	UCountryNameWidget* Pin = Medallions.FindRef(Country);
+	const FCountryProductionCache* Cache = ProductionCache.Find(Country);
+	if (!Pin || !Cache) { return; }
+	float Progress = 0.0f;
+	const bool bHasProduction = Cache->bHasProductionSite
+		&& OverseasActions::GetProductionProgress(GetGameInstance(), Country, Progress);
+	const UWidget* ProgressHost = Cache->ProgressHost.Get();
+	const bool bWasProgressVisible = ProgressHost && ProgressHost->IsVisible();
+	Pin->SetProductionProgress(bHasProduction, Progress, OverseasActions::CountPending(GetGameInstance(), Country) > 0);
+	if (ProgressHost && bWasProgressVisible != ProgressHost->IsVisible())
+	{
+		bBubblePlacementPending = true;
+	}
+}
+
+void UWorldMapPanelWidget::RefreshProductionProgress()
+{
+	for (const auto& Pair : Medallions)
+	{
+		RefreshCountryProduction(Pair.Key);
+	}
+}
+
 void UWorldMapPanelWidget::RefreshActionBubbles()
 {
 	bBubbleRefreshPending = false;
@@ -1855,11 +2199,24 @@ void UWorldMapPanelWidget::RefreshActionBubbles()
 		return;
 	}
 
-	const int32 AllPending = OverseasActions::CountAllPending(GI);
+	TArray<ECountryType> PlacedCountries;
+	Medallions.GetKeys(PlacedCountries);
+	const int32 PendingCountries = OverseasActions::CountPendingCountries(GI, PlacedCountries);
+	const bool bShowClaimAll = MapBubbles::ShouldShowClaimAll(PendingCountries, IsDrawerOpen());
+	if (ClaimAllHost)
+	{
+		ClaimAllHost->SetVisibility(bShowClaimAll ? ESlateVisibility::SelfHitTestInvisible : ESlateVisibility::Collapsed);
+	}
+	if (ClaimAllCountText)
+	{
+		ClaimAllCountText->SetText(MapBubbles::ClaimAllCountLabel(PendingCountries));
+	}
 	if (ClaimAllButton)
 	{
-		ClaimAllButton->SetButtonText(MapBubbles::ClaimAllLabel(AllPending));
-		ClaimAllButton->SetVisibility(MapBubbles::ShouldShowClaimAll(AllPending, IsDrawerOpen())
+		ClaimAllButton->SetButtonText(MapBubbles::ClaimAllButtonLabel());
+		ClaimAllButton->SetCostVisible(false);
+		ClaimAllButton->SetEnabled(true);
+		ClaimAllButton->SetVisibility(bShowClaimAll
 			? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
 	}
 
@@ -1869,25 +2226,36 @@ void UWorldMapPanelWidget::RefreshActionBubbles()
 		int64 BestMoney = 0;
 		const bool bSell = OverseasActions::FindBestSalePort(GI, BestPort, BestMoney);
 
-		TArray<ECountryType> PlacedCountries;
-		Medallions.GetKeys(PlacedCountries);
 		for (const ECountryType Country : PlacedCountries)
 		{
 			// 라인이 있어야 받을 것이 생기므로 잠긴 나라는 여기서 자연히 0 이다.
 			const int32 Pending = OverseasActions::CountPending(GI, Country);
-			const bool bSellHere = bSell && Country == BestPort;
+			const bool bSelected = Country == SelectedCountry && !IsDrawerOpen();
+			const bool bClaimHere = Pending > 0 && bSelected;
+			const bool bSellHere = bSell && Country == BestPort && bSelected;
+			// 「가득」은 고르지 않아도 기본 지도에 뜬다(받기 말풍선 자리).
+			const UMineManager* Mines = GI->GetSubsystem<UMineManager>();
+			const bool bMineFullHere = !bClaimHere && Mines
+				&& MapBubbles::ShowsMineFull(bClaimHere ? Pending : 0, Mines->IsCountryAnyFull(Country), IsDrawerOpen());
+			const bool bClaimSlot = bClaimHere || bMineFullHere;
 
-			UMapActionBubbleWidget* ClaimBubble = Pending > 0
+			UMapActionBubbleWidget* ClaimBubble = bClaimSlot
 				? EnsureBubble(Country, EMapActionBubbleKind::Claim) : ClaimBubbles.FindRef(Country).Get();
 			UMapActionBubbleWidget* SellBubble = bSellHere
 				? EnsureBubble(Country, EMapActionBubbleKind::Sell) : SellBubbles.FindRef(Country).Get();
 			if (ClaimBubble)
 			{
-				if (Pending > 0)
+				if (bClaimHere)
 				{
-					ClaimBubble->SetBubble(EMapActionBubbleKind::Claim, Country, MapBubbles::ClaimLabel(Pending));
+					ClaimBubble->SetBubble(EMapActionBubbleKind::Claim, Country, MapBubbles::ClaimLabel(Pending),
+						OverseasActions::GetPendingIcon(GI, Country));
 				}
-				ClaimBubble->SetVisibility(Pending > 0 ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
+				else if (bMineFullHere)
+				{
+					ClaimBubble->SetBubble(EMapActionBubbleKind::MineFull, Country, MapBubbles::MineFullLabel(),
+						FirstFullMineIcon(Country));
+				}
+				ClaimBubble->SetVisibility(bClaimSlot ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
 			}
 			if (SellBubble)
 			{
@@ -1899,13 +2267,20 @@ void UWorldMapPanelWidget::RefreshActionBubbles()
 			}
 			if (UHorizontalBox* BubbleRow = BubbleRows.FindRef(Country))
 			{
-				BubbleRow->SetVisibility((Pending > 0 || bSellHere)
+				BubbleRow->SetVisibility((bClaimSlot || bSellHere)
 					? ESlateVisibility::SelfHitTestInvisible : ESlateVisibility::Collapsed);
 			}
 			PlaceBubbleRow(Country);
+			if (UCountryNameWidget* Pin = Medallions.FindRef(Country))
+			{
+				Pin->SetAlertVisible(false);
+				Pin->SetClaimReady(Pending > 0);
+			}
 		}
 	}
+	bBubblePlacementPending = true;
 
+	RefreshProductionProgress();
 	ScheduleBubbleEtaRefresh();
 }
 
@@ -1985,18 +2360,148 @@ UMapActionBubbleWidget* UWorldMapPanelWidget::EnsureBubble(ECountryType Country,
 void UWorldMapPanelWidget::PlaceBubbleRow(ECountryType Country)
 {
 	UHorizontalBox* BubbleRow = BubbleRows.FindRef(Country);
-	const UCountryNameWidget* Pin = Medallions.FindRef(Country);
+	UCountryNameWidget* Pin = Medallions.FindRef(Country);
 	UCanvasPanelSlot* RowSlot = BubbleRow ? Cast<UCanvasPanelSlot>(BubbleRow->Slot) : nullptr;
 	if (!RowSlot || !Pin)
 	{
 		return;
 	}
-	// 미니어처가 뒤늦게 도착하면 그림 윗변이 올라가므로 상태 갱신 때마다 다시 잰다(같으면 손대지 않는다).
-	const FVector2D Offset = MapBubbles::RowOffset(Pin->GetHeightAboveAnchor());
+	Pin->ForceLayoutPrepass();
+	BubbleRow->ForceLayoutPrepass();
+	// 미니어처가 뒤늦게 도착하면 그림·이름표 윗변이 올라가므로 상태 갱신 때마다 다시 잰다.
+	const float HeightAboveAnchor = Pin->GetHeightAboveAnchor();
+	FVector2D Offset = MapBubbles::RowOffset(HeightAboveAnchor);
+	float TailOverhang = 0.0f;
+	for (UWidget* Child : BubbleRow->GetAllChildren())
+	{
+		if (const UMapActionBubbleWidget* Bubble = Cast<UMapActionBubbleWidget>(Child))
+		{
+			TailOverhang = FMath::Max(TailOverhang,
+				FMath::Max(Bubble->GetTailBottomOverhang(), Bubble->GetDecorationOverflow().Bottom));
+		}
+	}
+	Offset.Y = -static_cast<double>(HeightAboveAnchor) - 6.0 - TailOverhang;
+	if (const UCanvasPanelSlot* PinSlot = Cast<UCanvasPanelSlot>(Pin->Slot)) { Offset += PinSlot->GetPosition(); }
 	if (!RowSlot->GetPosition().Equals(Offset, 0.5))
 	{
 		RowSlot->SetPosition(Offset);
+		bBubblePlacementPending = true;
 	}
+}
+
+void UWorldMapPanelWidget::UpdateBubblePlacement()
+{
+	if (!BubbleCanvas || !MapViewport) { return; }
+	const FGeometry& CanvasGeometry = BubbleCanvas->GetCachedGeometry();
+	const FVector2D ViewSize = MapViewport->GetCachedGeometry().GetLocalSize();
+	if (CanvasGeometry.GetLocalSize().IsNearlyZero() || ViewSize.IsNearlyZero()) { return; }
+	if (!bBubblePlacementPending && ViewSize.Equals(LastBubbleViewportSize, 0.5)) { return; }
+	const auto BoundsInCanvas = [&CanvasGeometry](const UWidget* Widget)
+	{
+		const FGeometry& Geometry = Widget->GetCachedGeometry();
+		return FSlateRect(CanvasGeometry.AbsoluteToLocal(Geometry.LocalToAbsolute(FVector2D::ZeroVector)),
+			CanvasGeometry.AbsoluteToLocal(Geometry.LocalToAbsolute(Geometry.GetLocalSize())));
+	};
+	const FSlateRect ViewBounds = BoundsInCanvas(MapViewport);
+	TArray<FSlateRect> Obstacles;
+	bool bGeometryReady = true;
+	TFunction<void(const UWidget*)> IncludeLabel = [&](const UWidget* Widget)
+	{
+		if (!Widget || !Widget->IsVisible()) { return; }
+		if (!Widget->GetCachedGeometry().GetLocalSize().IsNearlyZero()) { Obstacles.Add(BoundsInCanvas(Widget)); }
+		if (const UUserWidget* UserWidget = Cast<UUserWidget>(Widget)) { IncludeLabel(UserWidget->GetRootWidget()); }
+		else if (const UPanelWidget* PanelWidget = Cast<UPanelWidget>(Widget))
+		{
+			for (UWidget* Child : PanelWidget->GetAllChildren()) { IncludeLabel(Child); }
+		}
+	};
+	for (const auto& Pair : Medallions)
+	{
+		const UWidget* Label = Pair.Value ? Pair.Value->GetWidgetFromName(TEXT("StatusPlate")) : nullptr;
+		IncludeLabel(Label);
+		const UWidget* ProgressHost = Pair.Value ? Pair.Value->GetWidgetFromName(TEXT("ProductionProgressHost")) : nullptr;
+		if (ProgressHost && ProgressHost->IsVisible() && ProgressHost->GetCachedGeometry().GetLocalSize().IsNearlyZero())
+		{
+			bGeometryReady = false;
+		}
+		IncludeLabel(ProgressHost);
+		FSlateRect ContentBounds;
+		if (Pair.Value && Pair.Value->GetMiniatureContentBounds(ContentBounds))
+		{
+			const FGeometry& PinGeometry = Pair.Value->GetCachedGeometry();
+			Obstacles.Emplace(CanvasGeometry.AbsoluteToLocal(PinGeometry.LocalToAbsolute(FVector2D(ContentBounds.Left, ContentBounds.Top))),
+				CanvasGeometry.AbsoluteToLocal(PinGeometry.LocalToAbsolute(FVector2D(ContentBounds.Right, ContentBounds.Bottom))));
+		}
+		IncludeLabel(Pair.Value ? Pair.Value->GetWidgetFromName(TEXT("ClaimReadyHost")) : nullptr);
+	}
+	TArray<ECountryType> Countries;
+	BubbleRows.GetKeys(Countries);
+	Countries.Sort();
+	for (const ECountryType Country : Countries)
+	{
+		UHorizontalBox* Row = BubbleRows.FindRef(Country);
+		if (!Row || !Row->IsVisible()) { continue; }
+		for (UWidget* Child : Row->GetAllChildren())
+		{
+			UMapActionBubbleWidget* Bubble = Cast<UMapActionBubbleWidget>(Child);
+			if (!Bubble || !Bubble->IsVisible()) { continue; }
+			if (Bubble->GetCachedGeometry().GetLocalSize().IsNearlyZero()) { bGeometryReady = false; continue; }
+			Bubble->ForceLayoutPrepass();
+			if (!Bubble->GetCachedGeometry().GetLocalSize().Equals(Bubble->GetDesiredSize(), 0.5))
+			{
+				bGeometryReady = false;
+				continue;
+			}
+			const FVector2D Translation = Bubble->GetRenderTransform().Translation;
+			const float TranslationX = static_cast<float>(Translation.X), TranslationY = static_cast<float>(Translation.Y);
+			FSlateRect Body = BoundsInCanvas(Bubble);
+			Body.Left -= TranslationX; Body.Right -= TranslationX;
+			Body.Top -= TranslationY; Body.Bottom -= TranslationY;
+			const FMargin Overflow = Bubble->GetDecorationOverflow();
+			Body.Left -= Overflow.Left; Body.Right += Overflow.Right;
+			Body.Top -= Overflow.Top; Body.Bottom += Overflow.Bottom;
+			// 돌출 아이콘과 부유 경로도 이름표를 가리지 않아야 한다.
+			if (const UWidget* Icon = Bubble->GetBubbleVisual() ? Bubble->GetBubbleVisual()->GetWidgetFromName(TEXT("IconImage")) : nullptr; Icon && Icon->IsVisible())
+			{
+				const FSlateRect IconBounds = BoundsInCanvas(Icon);
+				Body.Top = FMath::Min(Body.Top, IconBounds.Top - static_cast<float>(Translation.Y));
+			}
+			Body.Top -= Bubble->GetFloatDistance();
+			const float OffsetX = MapBubbles::FindBodyOffsetX(Body, Obstacles, ViewBounds, 6.0f, Bubble->GetMaxAttachedBodyOffset());
+			Bubble->SetBodyOffsetX(OffsetX);
+			Body.Left += OffsetX; Body.Right += OffsetX;
+			Obstacles.Add(Body);
+		}
+	}
+	bBubblePlacementPending = !bGeometryReady;
+	LastBubbleViewportSize = ViewSize;
+}
+
+void UWorldMapPanelWidget::OpenCountryDrawer(ECountryType Country)
+{
+	HandleCountryFlagClicked(Country);
+}
+
+UTexture2D* UWorldMapPanelWidget::FirstFullMineIcon(ECountryType Country) const
+{
+	const UGameInstance* GI = GetGameInstance();
+	const UMineManager* Mines = GI ? GI->GetSubsystem<UMineManager>() : nullptr;
+	if (!Mines || !TableMgr)
+	{
+		return nullptr;
+	}
+	for (const FMineLineState& Line : Mines->GetMineLines(Country))
+	{
+		FMineIntakeState Intake;
+		if (!Mines->GetIntakeState(Country, Line.Resource, Intake) || !Intake.bFull)
+		{
+			continue;
+		}
+		bool bFound = false;
+		const FResourceInfo Info = TableMgr->GetResourceInfo(Line.Resource, bFound);
+		return bFound && !Info.Icon.IsNull() ? Info.Icon.LoadSynchronous() : nullptr;
+	}
+	return nullptr;
 }
 
 void UWorldMapPanelWidget::HandleBubbleClicked(EMapActionBubbleKind Kind, ECountryType Country)
@@ -2012,16 +2517,28 @@ void UWorldMapPanelWidget::HandleBubbleClicked(EMapActionBubbleKind Kind, ECount
 		RunClaimWithSummary([GI, Country]() { return OverseasActions::ClaimCountry(GI, Country); });
 		return;
 	}
+	if (Kind == EMapActionBubbleKind::MineFull)
+	{
+		OpenCountryDrawer(Country);
+		return;
+	}
 
 	bBatchAction = true;
 	const int64 Money = OverseasActions::SellAllAt(GI, Country);
 	bBatchAction = false;
+	if (Money > 0)
+	{
+		if (USoundManagerSubsystem* SoundMgr = GI->GetSubsystem<USoundManagerSubsystem>())
+		{
+			SoundMgr->PlaySound(TEXT("Trade_Sale"));
+		}
+	}
 	if (UUIManagerSubsystem* UIMgr = GI->GetSubsystem<UUIManagerSubsystem>())
 	{
 		if (Money > 0)
 		{
 			UIMgr->ShowNotification(FText::Format(NSLOCTEXT("WorldMap", "MapSellDone", "판매 수익 {0}"),
-				UGlobalUtilFunctions::AbbreviateNumber(Money)), 3.0f, ENotificationType::Success);
+				UGlobalUtilFunctions::AbbreviateNumber(Money)), 3.0f, ENotificationType::Success, false);
 		}
 		else
 		{
@@ -2049,15 +2566,22 @@ void UWorldMapPanelWidget::RunClaimWithSummary(TFunctionRef<int64()> Claim)
 	bBatchAction = false;
 
 	UGameInstance* GI = GetGameInstance();
+	if (Claimed > 0 && GI)
+	{
+		if (USoundManagerSubsystem* SoundMgr = GI->GetSubsystem<USoundManagerSubsystem>())
+		{
+			SoundMgr->PlaySound(TEXT("Production_Claim"));
+		}
+	}
 	if (UUIManagerSubsystem* UIMgr = GI ? GI->GetSubsystem<UUIManagerSubsystem>() : nullptr)
 	{
 		if (Claimed <= 0 || ClaimSummaryLines.Num() == 0)
 		{
-			UIMgr->ShowNotification(NSLOCTEXT("WorldMap", "ClaimNothing", "수집할 게 없습니다"), 3.0f, ENotificationType::Normal);
+			UIMgr->ShowNotification(NSLOCTEXT("WorldMap", "ClaimNothing", "수집할 물품이 없습니다"), 3.0f, ENotificationType::Normal);
 		}
 		else
 		{
-			UIMgr->ShowNotification(FText::FromString(FString::Join(ClaimSummaryLines, TEXT("\n"))), 3.0f, ENotificationType::Success);
+			UIMgr->ShowNotification(FText::FromString(FString::Join(ClaimSummaryLines, TEXT("\n"))), 3.0f, ENotificationType::Success, false);
 		}
 	}
 	ClaimSummaryLines.Reset();
@@ -2080,31 +2604,8 @@ void UWorldMapPanelWidget::ScheduleBubbleEtaRefresh()
 	}
 
 	// 판정식은 OverseasActions 의 대기 조건과 같아야 한다 ― 깨어나도 아무것도 안 바뀌면 헛돈다.
+	// 광산 가득 표시는 OnIntakeFullChanged 가 깨운다.
 	double NextEtaSec = TNumericLimits<double>::Max();
-	if (const UMineManager* MineMgr = GI->GetSubsystem<UMineManager>())
-	{
-		for (const ECountryType Country : MineMgr->GetActiveCountries())
-		{
-			if (MineMgr->IsAutoClaimEnabled(Country))
-			{
-				continue;
-			}
-			const double RateMul = static_cast<double>(MineMgr->GetRateMultiplier(Country));
-			for (const FMineLineState& Line : MineMgr->GetMineLines(Country))
-			{
-				FMineLineState Live;
-				if (!MineMgr->GetLineState(Country, Line.Resource, Live) || Live.CurrentQty > 0)
-				{
-					continue;
-				}
-				const double RatePerSec = static_cast<double>(Live.BaseRatePerSecond) * RateMul;
-				if (RatePerSec > 0.0 && MineMgr->GetEffectiveMaxStorage(Country, Line.Resource) > 0)
-				{
-					NextEtaSec = FMath::Min(NextEtaSec, (1.0 - static_cast<double>(Live.PendingFraction)) / RatePerSec);
-				}
-			}
-		}
-	}
 	if (const UWorldFactoryManager* FactoryMgr = GI->GetSubsystem<UWorldFactoryManager>())
 	{
 		for (const ECountryType Country : FactoryMgr->GetActiveCountries())

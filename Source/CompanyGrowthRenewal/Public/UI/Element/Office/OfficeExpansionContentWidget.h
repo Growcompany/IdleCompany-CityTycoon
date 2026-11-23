@@ -7,7 +7,7 @@
 class UCommonTextBlock;
 class UResourceWidget;
 
-UCLASS()
+UCLASS(meta=(DisableNativeTick))
 class COMPANYGROWTHRENEWAL_API UOfficeExpansionContentWidget : public UCommonUserWidget
 {
     GENERATED_BODY()

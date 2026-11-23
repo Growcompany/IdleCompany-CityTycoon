@@ -8,6 +8,7 @@
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "Blueprint/UserWidget.h"
 #include "Blueprint/WidgetTree.h"
+#include "CommonButtonBase.h"
 #include "CommonTextBlock.h"
 #include "Components/Border.h"
 #include "Components/HorizontalBox.h"
@@ -18,6 +19,7 @@
 #include "Components/PanelWidget.h"
 #include "Components/ProgressBar.h"
 #include "Components/ScaleBox.h"
+#include "Components/ScaleBoxSlot.h"
 #include "Components/ScrollBox.h"
 #include "Components/SizeBox.h"
 #include "Components/SizeBoxSlot.h"
@@ -29,6 +31,8 @@
 #include "Components/WidgetSwitcher.h"
 #include "Components/WrapBox.h"
 #include "Editor.h"
+#include "Engine/Blueprint.h"
+#include "Engine/BlueprintGeneratedClass.h"
 #include "Engine/DataTable.h"
 #include "Engine/Font.h"
 #include "Engine/Texture2D.h"
@@ -55,6 +59,7 @@
 #include "Enum/WidgetType.h"
 #include "UI/Element/Building/BuildingSlotHorizonWidget.h"
 #include "UI/Element/Buttons/ButtonWidget.h"
+#include "UI/Element/Buttons/CostActionButtonWidget.h"
 #include "UI/Element/Buttons/IconWithButtonWidget.h"
 #include "UI/Element/HQ/HQConditionCardWidget.h"
 #include "UI/Element/HQ/HQIndustryCardWidget.h"
@@ -85,6 +90,36 @@ namespace CGRHQAuthoring
 	static FLinearColor Hex(uint32 RGB, float Alpha = 1.f)
 	{
 		return FLinearColor(FColor((RGB >> 16) & 0xFF, (RGB >> 8) & 0xFF, RGB & 0xFF, 255)).CopyWithNewOpacity(Alpha);
+	}
+
+	// ---------- 본사 패널 색 — 남색 보드 + 흰 카드 + 하늘색 강조 (시안 docs/05_UI/mockups/hq_color_20261109/src5_accent.html) ----------
+	// 공용 Frame/Header 는 그대로 두고 본문만 칠한다
+	namespace HQPal
+	{
+		constexpr uint32 Board = 0x0E1524;        // 본문 보드 아래
+		constexpr uint32 BoardTop = 0x151E30;     // 본문 보드 위 = 선택 레일 탭 면
+		constexpr uint32 Rail = 0x0B111C;
+		constexpr uint32 Card = 0xFFFFFF;
+		constexpr uint32 CardAlt = 0xEEF2F6;      // 카드 안 보조 면(수치 행·라벨 띠)
+		constexpr uint32 CardRim = 0xE3E8EF;
+		constexpr uint32 CardLip = 0x9FAABA;
+		constexpr uint32 Track = 0xE1E6ED;
+		constexpr uint32 Ink = 0x1B2538;
+		constexpr uint32 Ink2 = 0x3C4658;
+		constexpr uint32 Mute = 0x5D6676;
+		constexpr uint32 OnBoard = 0xE6EDF6;      // 보드 위 섹션 제목
+		constexpr uint32 OnBoardMute = 0x8C97AA;  // 보드 위 열 이름·안내
+		constexpr uint32 Navy = 0x0E1626;         // 레벨 띠 면
+		constexpr uint32 NavyLip = 0x0A0F19;
+		constexpr uint32 NavyCard = 0x1F2B43;     // 보상 카드 면
+		constexpr uint32 NavyCardTop = 0x26344F;
+		constexpr uint32 Sky = 0x7CC8FF;          // 하늘색 강조(테·빛)
+		constexpr uint32 SkyText = 0xDCEBFA;
+		constexpr uint32 Ivory = 0xF1F5FA;        // 남색 위 본문 글자
+		constexpr uint32 Sub = 0xAEB8C8;          // 남색 위 보조 글자
+		constexpr uint32 OnNavyCard = 0xC7D0DD;   // 보상 카드 위 칸 이름
+		constexpr uint32 Medal = 0x22385A;        // 아이콘 메달 면
+		constexpr uint32 MedalRim = 0xA9C8EC;
 	}
 
 	static bool CanAuthor()
@@ -214,8 +249,10 @@ namespace CGRHQAuthoring
 		UTexture2D* RandomReward = nullptr;
 		UTexture2D* WorldMapReward = nullptr;
 		UTexture2D* SheenV = nullptr;
-		UTexture2D* Halftone = nullptr;
 		UTexture2D* GlowOval = nullptr;
+		UTexture2D* PanelRailSelected = nullptr;
+		UTexture2D* RailGradV = nullptr;
+		UClass* TitleDivider = nullptr;
 		UTexture2D* Gradient0 = nullptr;
 		UTexture2D* Money = nullptr;
 		UTexture2D* Building = nullptr;
@@ -223,7 +260,6 @@ namespace CGRHQAuthoring
 		UTexture2D* Employees = nullptr;
 		UTexture2D* Check = nullptr;
 		UTexture2D* Lock = nullptr;
-		UObject* NoisePlate = nullptr;
 		UMaterialInterface* Desaturate = nullptr;
 		FSlateBrush WellBrush;
 
@@ -237,8 +273,13 @@ namespace CGRHQAuthoring
 			RandomReward = LoadAsset<UTexture2D>(TEXT("/Game/CompanyGrowth/UI/CasualPack/Icons/Colored/Treasure_Box.Treasure_Box"));
 			WorldMapReward = LoadAsset<UTexture2D>(TEXT("/Game/CompanyGrowth/UI/CasualPack/Icons/Colored/Map.Map"));
 			SheenV = LoadAsset<UTexture2D>(TEXT("/Game/CompanyGrowth/UI/Textures/HQ/T_HQ_SheenV.T_HQ_SheenV"));
-			Halftone = LoadAsset<UTexture2D>(TEXT("/Game/CompanyGrowth/UI/Textures/HQ/T_HQ_HeroHalftone.T_HQ_HeroHalftone"));
 			GlowOval = LoadAsset<UTexture2D>(TEXT("/Game/CompanyGrowth/UI/Textures/Gradation/Glow_Oval.Glow_Oval"));
+			// 레일 탭 선택 면(공용 레일과 같은 면)·레일 바탕 그라데이션 (원본 PNG = Tools/HQPanel/make_rail_textures.py)
+			PanelRailSelected = LoadAsset<UTexture2D>(TEXT("/Game/CompanyGrowth/UI/Textures/Gradation/T_UI_PanelRailSelected.T_UI_PanelRailSelected"));
+			RailGradV = LoadAsset<UTexture2D>(TEXT("/Game/CompanyGrowth/UI/Textures/HQ/T_HQ_RailGradV.T_HQ_RailGradV"));
+			// 섹션 제목 옆 선 = 공용 제목줄과 같은 보석 마름모 디바이더 부품
+			TitleDivider = LoadObject<UClass>(nullptr, TEXT("/Game/CompanyGrowth/UI/Elements/Common/UIE_TitleDivider.UIE_TitleDivider_C"));
+			if (!TitleDivider) UE_LOG(LogTemp, Error, TEXT("[HQAuthor] Missing UIE_TitleDivider"));
 			Gradient0 = LoadAsset<UTexture2D>(TEXT("/Engine/EngineResources/GradientTexture0.GradientTexture0"));
 			Money = LoadAsset<UTexture2D>(TEXT("/Game/CompanyGrowth/UI/Textures/UIIcon/MoneyIcon.MoneyIcon"));
 			Building = LoadAsset<UTexture2D>(TEXT("/Game/CompanyGrowth/UI/Textures/UIIcon/Resource_BuildingIcon2.Resource_BuildingIcon2"));
@@ -247,7 +288,6 @@ namespace CGRHQAuthoring
 			// 34 원판 위 17px 체크 — 가는 메뉴 체크는 검정 테가 회색으로 번져 흐려진다, 굵은 CasualPack 체크(기획 보드 단계 탭과 같은 것)
 			Check = LoadAsset<UTexture2D>(TEXT("/Game/CompanyGrowth/UI/CasualPack/Icons/B_W/Actions/Checkmark.Checkmark"));
 			Lock = LoadAsset<UTexture2D>(TEXT("/Game/CompanyGrowth/UI/Textures/lock.lock"));
-			NoisePlate = LoadAsset<UObject>(TEXT("/Game/CompanyGrowth/UI/Materials/MI_UI_NoiseTile_Plate.MI_UI_NoiseTile_Plate"));
 			Desaturate = LoadAsset<UMaterialInterface>(TEXT("/Game/CompanyGrowth/UI/Materials/M_UI_IconDesaturate.M_UI_IconDesaturate"));
 
 			// HUD 자원 칩의 어두운 아이콘 칸을 그대로 쓴다 (사용자 지시: 기존 것과 맞춘다)
@@ -262,14 +302,14 @@ namespace CGRHQAuthoring
 			}
 			if (!bWell) UE_LOG(LogTemp, Warning, TEXT("[HQAuthor] UIE_Resource_Hud.IconWell brush not found"));
 
-			return NexonBold && NexonRegular && Pretendard && Plaque && RandomReward && WorldMapReward && SheenV && Halftone && GlowOval && Gradient0
-				&& Money && Building && MarketCap && Employees && Check && Lock && NoisePlate && Desaturate;
+			return NexonBold && NexonRegular && Pretendard && Plaque && RandomReward && WorldMapReward && SheenV && GlowOval && PanelRailSelected && RailGradV && Gradient0
+				&& TitleDivider && Money && Building && MarketCap && Employees && Check && Lock && Desaturate;
 		}
 
-		// HUD 칩의 아이콘 칸은 어두운 칩 위 흰 7.5% 라 흰 카드에선 사라진다 — 화면에 보이는 합성색 그대로 불투명하게
+		// 흰 카드 위 아이콘 받침 = 남청 원 메달 + 하늘빛 테 (새까만 사각 받침은 흰 카드에 구멍처럼 보였다)
 		FSlateBrush Well(float Size) const
 		{
-			FSlateBrush Brush = Rounded(Hex(0x1A1E24), Size * 0.23f, Hex(0x0E1116), 3.f);
+			FSlateBrush Brush = Rounded(Hex(HQPal::Medal), Size * 0.5f, Hex(HQPal::MedalRim), 3.f);
 			Brush.ImageSize = FVector2D(Size, Size);
 			return Brush;
 		}
@@ -468,11 +508,30 @@ namespace CGRHQAuthoring
 		return Box;
 	}
 
-	// 섹션 제목 — 목업 .sec-t (36 Bold, 높이 48)
+	// 공용 제목줄 디바이더(보석 마름모 + 바깥으로 사라지는 선). bMirror = 제목 오른쪽에 둘 때 좌우 반전
+	static UWidget* MakeDivider(FBuilder& B, FName Name, bool bMirror)
+	{
+		UUserWidget* Divider = B.MakeUser(B.A->TitleDivider, Name);
+		if (!Divider) return nullptr;
+		Divider->SetVisibility(ESlateVisibility::HitTestInvisible);
+		if (bMirror)
+		{
+			FWidgetTransform Flip;
+			Flip.Scale = FVector2D(-1.f, 1.f);
+			Divider->SetRenderTransform(Flip);
+			Divider->SetRenderTransformPivot(FVector2D(0.5f, 0.5f));
+		}
+		return Divider;
+	}
+
+	// 섹션 제목 — 남색 보드 위 밝은 글자 + 오른쪽 디바이더 (36 Bold, 높이 48)
 	static UWidget* SectionTitle(FBuilder& B, FName Name, const FText& Content)
 	{
 		USizeBox* Box = B.Size(*FString::Printf(TEXT("%sSize"), *Name.ToString()), 0.f, 48.f);
-		SetSizeChild(Box, B.Text(Name, B.Bold(36), Hex(0x16202C), Content), HAlign_Left, VAlign_Center);
+		UHorizontalBox* Row = B.HBox(*FString::Printf(TEXT("%sRow"), *Name.ToString()));
+		SetSizeChild(Box, Row, HAlign_Fill, VAlign_Center);
+		AddH(Row, B.Text(Name, B.Bold(36), Hex(HQPal::OnBoard), Content), FMargin(0.f), false, HAlign_Left, VAlign_Center);
+		AddH(Row, MakeDivider(B, *FString::Printf(TEXT("%sDivider"), *Name.ToString()), true), FMargin(18.f, 0.f, 0.f, 0.f), false, HAlign_Left, VAlign_Center);
 		return Box;
 	}
 
@@ -528,15 +587,15 @@ namespace CGRHQAuthoring
 		UVerticalBox* Root = B.VBox(TEXT("KpiRoot"));
 		B.Tree->RootWidget = Root;
 
-		UBorder* Band = B.Border(TEXT("LabelBand"), Rounded(Hex(0xD3DEEA), FVector4(18.f, 18.f, 0.f, 0.f), Hex(0xBCCADA), 3.f),
+		UBorder* Band = B.Border(TEXT("LabelBand"), Rounded(Hex(HQPal::CardAlt), FVector4(18.f, 18.f, 0.f, 0.f), Hex(HQPal::CardRim), 3.f),
 			FMargin(12.f, 0.f), HAlign_Center, VAlign_Center);
 		USizeBox* BandSize = B.Size(TEXT("LabelBandSize"), 0.f, 56.f);
 		SetSizeChild(BandSize, Band);
-		Band->SetContent(B.Text(TEXT("LabelText"), B.Bold(30), Hex(0x33475E), FText::GetEmpty(), ETextJustify::Center));
+		Band->SetContent(B.Text(TEXT("LabelText"), B.Bold(30), Hex(HQPal::Ink2), FText::GetEmpty(), ETextJustify::Center));
 		AddV(Root, BandSize);
 
 		UBorder* Face = nullptr;
-		UBorder* Lip = B.Card(TEXT("ValueLip"), TEXT("ValueFace"), FVector4(0.f, 0.f, 20.f, 20.f), Hex(0xFFFFFF), Hex(0xC5D0DD), Hex(0xB1BDCC), Face);
+		UBorder* Lip = B.Card(TEXT("ValueLip"), TEXT("ValueFace"), FVector4(0.f, 0.f, 20.f, 20.f), Hex(HQPal::Card), Hex(HQPal::CardRim), Hex(HQPal::CardLip), Face);
 		USizeBox* ValueSize = B.Size(TEXT("ValueSize"), 0.f, 126.f);
 		SetSizeChild(ValueSize, Lip);
 		AddV(Root, ValueSize, FMargin(0.f, -3.f, 0.f, 0.f));
@@ -553,9 +612,9 @@ namespace CGRHQAuthoring
 
 		UHorizontalBox* ValueRow = B.HBox(TEXT("ValueRow"));
 		AddO(ValueLayer, ValueRow, FMargin(130.f, 0.f, 25.f, 0.f), HAlign_Right, VAlign_Center);
-		AddH(ValueRow, B.Text(TEXT("ValueText"), B.Num(64), Hex(0x16202C), FText::FromString(TEXT("720만")), ETextJustify::Right),
+		AddH(ValueRow, B.Text(TEXT("ValueText"), B.Num(64), Hex(HQPal::Ink), FText::FromString(TEXT("720만")), ETextJustify::Right),
 			FMargin(0.f), false, HAlign_Right, VAlign_Bottom);
-		AddH(ValueRow, B.Text(TEXT("UnitText"), B.NumMedium(34), Hex(0x5A6B7D), FText::FromString(TEXT("개"))),
+		AddH(ValueRow, B.Text(TEXT("UnitText"), B.NumMedium(34), Hex(HQPal::Mute), FText::FromString(TEXT("개"))),
 			FMargin(8.f, 0.f, 0.f, 6.f), false, HAlign_Left, VAlign_Bottom);
 
 		return Compile(Blueprint) && SaveAsset(Blueprint);
@@ -571,7 +630,7 @@ namespace CGRHQAuthoring
 		FBuilder B{Blueprint->WidgetTree, &Assets};
 
 		UBorder* Face = nullptr;
-		UBorder* Lip = B.Card(TEXT("CardLip"), TEXT("CardFace"), FVector4(22.f, 22.f, 22.f, 22.f), Hex(0xFFFFFF), Hex(0xC5D0DD), Hex(0xB1BDCC), Face,
+		UBorder* Lip = B.Card(TEXT("CardLip"), TEXT("CardFace"), FVector4(22.f, 22.f, 22.f, 22.f), Hex(HQPal::Card), Hex(HQPal::CardRim), Hex(HQPal::CardLip), Face,
 			FMargin(4.f), 4.f);
 		B.Tree->RootWidget = Lip;
 
@@ -594,17 +653,17 @@ namespace CGRHQAuthoring
 
 		USizeBox* UnlockSize = B.Size(TEXT("UnlockSize"));
 		UnlockSize->SetMinDesiredHeight(156.f);
-		SetSizeChild(UnlockSize, B.Text(TEXT("UnlockText"), B.Bold(36), Hex(0x16202C), FText::FromString(TEXT("세계지도 개방 (채광 · 무역)")),
+		SetSizeChild(UnlockSize, B.Text(TEXT("UnlockText"), B.Bold(36), Hex(HQPal::Ink), FText::FromString(TEXT("월드맵 개방 (채광 · 무역)")),
 			ETextJustify::Center, true), HAlign_Fill, VAlign_Top);
 		AddV(Mid, UnlockSize, FMargin(0.f, 34.f, 0.f, 0.f), false, HAlign_Fill);
 
-		UBorder* Strip = B.Border(TEXT("StepStrip"), Rounded(Hex(0xDDF2D2), FVector4(0.f, 0.f, 18.f, 18.f)), FMargin(0.f), HAlign_Center, VAlign_Center);
+		UBorder* Strip = B.Border(TEXT("StepStrip"), Rounded(Hex(0xE2F1E6), FVector4(0.f, 0.f, 18.f, 18.f)), FMargin(0.f), HAlign_Center, VAlign_Center);
 		USizeBox* StripSize = B.Size(TEXT("StepStripSize"), 0.f, 66.f);
 		SetSizeChild(StripSize, Strip);
 		UHorizontalBox* StripRow = B.HBox(TEXT("StepStripRow"));
 		Strip->SetContent(StripRow);
 		AddH(StripRow, MakeCheck(B, TEXT("StepCheck")), FMargin(0.f, 0.f, 14.f, 0.f), false, HAlign_Left, VAlign_Center);
-		AddH(StripRow, B.Text(TEXT("StepStripText"), B.Bold(31), Hex(0x2B7419), NSLOCTEXT("HQ", "StepDone", "달성")), FMargin(0.f), false, HAlign_Left, VAlign_Center);
+		AddH(StripRow, B.Text(TEXT("StepStripText"), B.Bold(31), Hex(0x2D7A49), NSLOCTEXT("HQ", "StepDone", "달성")), FMargin(0.f), false, HAlign_Left, VAlign_Center);
 		AddV(Column, StripSize);
 
 		return Compile(Blueprint) && SaveAsset(Blueprint);
@@ -626,12 +685,13 @@ namespace CGRHQAuthoring
 		USizeBox* TileSize = B.Size(TEXT("TileSize"), 112.f, 117.f);
 		UOverlay* TileLayer = B.Overlay(TEXT("TileLayer"));
 		SetSizeChild(TileSize, TileLayer);
-		// 금테 칸(공장·세계지도) 바깥 후광 — 목업 0 0 0 8px rgba(255,214,107,.35)
-		UImage* Glow = B.Image(TEXT("TileGlow"), Rounded(Hex(0xFFD66B, 0.35f), 32.f));
+		// 기능 해금 칸(공장·세계지도) 바깥 하늘빛 후광
+		UImage* Glow = B.Image(TEXT("TileGlow"), Rounded(Hex(HQPal::Sky, 0.30f), 32.f));
 		AddO(TileLayer, Glow, FMargin(-8.f, -8.f, -8.f, -3.f));
 		Glow->SetVisibility(ESlateVisibility::Collapsed);
 		UBorder* Face = nullptr;
-		UBorder* Lip = B.Card(TEXT("TileLip"), TEXT("TileFace"), FVector4(24.f, 24.f, 24.f, 24.f), Hex(0xFBF4E6), Hex(0xE0C68C), Hex(0xCDAE6B), Face,
+		// 색은 런타임 SetReward 가 보상 종류로 다시 칠한다 — 저작값은 기본 칸과 같게
+		UBorder* Lip = B.Card(TEXT("TileLip"), TEXT("TileFace"), FVector4(24.f, 24.f, 24.f, 24.f), Hex(HQPal::CardAlt), Hex(0xD8DFE8), Hex(0xA9B4C3), Face,
 			FMargin(3.f), 3.f, 5.f);
 		AddO(TileLayer, Lip);
 		UOverlay* FaceLayer = B.Overlay(TEXT("TileFaceLayer"));
@@ -644,17 +704,15 @@ namespace CGRHQAuthoring
 
 		USizeBox* BadgeSize = B.Size(TEXT("CountBadge"), 0.f, 46.f);
 		BadgeSize->SetMinDesiredWidth(58.f);
-		UBorder* Pill = B.Border(TEXT("CountBadgePill"), Rounded(Hex(0x2C3E55), 23.f, Hex(0xFFF8EA), 3.f), FMargin(13.f, 0.f), HAlign_Center, VAlign_Center);
+		// 수량 배지 = 하늘색 알약 + 남색 카드색 테
+		UBorder* Pill = B.Border(TEXT("CountBadgePill"), Rounded(Hex(0x6FB6F2), 23.f, Hex(HQPal::NavyCard), 3.f), FMargin(13.f, 0.f), HAlign_Center, VAlign_Center);
 		SetSizeChild(BadgeSize, Pill);
-		Pill->SetContent(B.Text(TEXT("CountText"), B.Num(28), FLinearColor::White, FText::FromString(TEXT("x1")), ETextJustify::Center));
+		Pill->SetContent(B.Text(TEXT("CountText"), B.Num(30), Hex(0x0B2440), FText::FromString(TEXT("x1")), ETextJustify::Center));
 		// 목업 .cnt = 칸 오른쪽 아래 -12 (립 5 는 칸 바깥이라 레이어 기준 -7)
 		AddO(TileLayer, BadgeSize, FMargin(0.f, 0.f, -12.f, -7.f), HAlign_Right, VAlign_Bottom);
 		BadgeSize->SetVisibility(ESlateVisibility::Collapsed);
+		// 칸 둘레 여백 = 누르는 범위(작은 칸은 런타임이 141 까지 넓힌다). 이름은 칸 아래에 두지 않고 누르면 툴팁으로 보인다
 		AddV(Root, TileSize, FMargin(0.f), false, HAlign_Center);
-
-		// 이름은 칸보다 양옆 28 씩 넓게(칸 사이 간격으로 넘친다) — 음수 여백은 원하는 폭에서 빠져 칸 배치를 밀지 않는다
-		AddV(Root, B.Text(TEXT("CaptionText"), B.Bold(28), Hex(0x3A2A0F), FText::FromString(TEXT("업적")), ETextJustify::Center),
-			FMargin(-28.f, 12.f, -28.f, 0.f), false, HAlign_Fill);
 
 		return Compile(Blueprint) && SaveAsset(Blueprint);
 	}
@@ -672,26 +730,25 @@ namespace CGRHQAuthoring
 		B.Tree->RootWidget = Root;
 
 		UBorder* Face = nullptr;
-		UBorder* Lip = B.Card(TEXT("CardLip"), TEXT("CardFace"), FVector4(22.f, 22.f, 22.f, 22.f), Hex(0xFFFFFF), Hex(0xC5D0DD), Hex(0xB1BDCC), Face);
+		UBorder* Lip = B.Card(TEXT("CardLip"), TEXT("CardFace"), FVector4(22.f, 22.f, 22.f, 22.f), Hex(HQPal::Card), Hex(HQPal::CardRim), Hex(HQPal::CardLip), Face);
 		AddO(Root, Lip);
 		UVerticalBox* Column = B.VBox(TEXT("CardColumn"));
 		Face->SetContent(Column);
 
-		// 리본 = 아래색 면 + 위색 세로 시트(목업 linear-gradient(c1, c2))
+		// 리본 = 업종 공통 남색(아래색 면 + 위색 세로 시트) + 아래 업종색 띠 6. 색은 런타임 SetIndustry 가 싣는다
 		UBorder* Ribbon = B.Border(TEXT("RibbonBorder"), Rounded(FLinearColor::White, FVector4(19.f, 19.f, 0.f, 0.f)));
-		Ribbon->SetBrushColor(Hex(0x8041BC));
+		Ribbon->SetBrushColor(Hex(0x18233B));
 		USizeBox* RibbonSize = B.Size(TEXT("RibbonSize"), 0.f, 92.f);
 		SetSizeChild(RibbonSize, Ribbon);
 		UOverlay* RibbonLayer = B.Overlay(TEXT("RibbonLayer"));
 		Ribbon->SetContent(RibbonLayer);
-		AddO(RibbonLayer, B.Image(TEXT("RibbonSheen"), RoundedTexture(Assets.SheenV, FVector2D(8.f, 92.f), FVector4(19.f, 19.f, 0.f, 0.f)), Hex(0x9B4EE3)));
-		AddO(RibbonLayer, B.Image(TEXT("RibbonShade"), SolidBrush(FLinearColor(0.f, 0.f, 0.f, 0.18f))), FMargin(0.f), HAlign_Fill, VAlign_Bottom)
-			->SetPadding(FMargin(0.f, 88.f, 0.f, 0.f));
-		AddO(RibbonLayer, B.Text(TEXT("NameText"), B.Bold(40), FLinearColor::White, FText::FromString(TEXT("게임")), ETextJustify::Center),
+		AddO(RibbonLayer, B.Image(TEXT("RibbonSheen"), RoundedTexture(Assets.SheenV, FVector2D(8.f, 92.f), FVector4(19.f, 19.f, 0.f, 0.f)), Hex(0x22314F)));
+		AddO(RibbonLayer, B.Image(TEXT("RibbonAccent"), SolidBrush(FLinearColor::White), Hex(0x9B4EE3)), FMargin(0.f, 86.f, 0.f, 0.f), HAlign_Fill, VAlign_Fill);
+		AddO(RibbonLayer, B.Text(TEXT("NameText"), B.Bold(40), Hex(HQPal::Ivory), FText::FromString(TEXT("게임")), ETextJustify::Center),
 			FMargin(0.f, 17.f, 0.f, 0.f), HAlign_Center, VAlign_Top);
 		AddV(Column, RibbonSize);
 
-		AddV(Column, B.Text(TEXT("CategoryText"), B.Bold(28), Hex(0x5A6B7D), FText::FromString(TEXT("프로젝트형")), ETextJustify::Center),
+		AddV(Column, B.Text(TEXT("CategoryText"), B.Bold(28), Hex(HQPal::Mute), FText::FromString(TEXT("프로젝트형")), ETextJustify::Center),
 			FMargin(0.f, 121.f, 0.f, 0.f), false, HAlign_Center);
 
 		// 운영 중 — 수치 4줄
@@ -707,16 +764,16 @@ namespace CGRHQAuthoring
 		for (int32 Index = 0; Index < UE_ARRAY_COUNT(Rows); ++Index)
 		{
 			const FRow& Row = Rows[Index];
-			UBorder* RowBorder = B.Border(*FString::Printf(TEXT("Metric%sRow"), Row.Key), Rounded(Hex(0xF0F4F8), 14.f), FMargin(22.f, 0.f), HAlign_Fill, VAlign_Center);
+			UBorder* RowBorder = B.Border(*FString::Printf(TEXT("Metric%sRow"), Row.Key), Rounded(Hex(HQPal::CardAlt), 14.f), FMargin(22.f, 0.f), HAlign_Fill, VAlign_Center);
 			USizeBox* RowSize = B.Size(*FString::Printf(TEXT("Metric%sSize"), Row.Key), 0.f, 66.f);
 			SetSizeChild(RowSize, RowBorder);
 			UHorizontalBox* Line = B.HBox(*FString::Printf(TEXT("Metric%sLine"), Row.Key));
 			RowBorder->SetContent(Line);
-			AddH(Line, B.Text(*FString::Printf(TEXT("Metric%sLabel"), Row.Key), B.Bold(30), Hex(0x5A6B7D), FText::FromString(Row.Label)),
+			AddH(Line, B.Text(*FString::Printf(TEXT("Metric%sLabel"), Row.Key), B.Bold(30), Hex(HQPal::Ink2), FText::FromString(Row.Label)),
 				FMargin(0.f), true, HAlign_Left, VAlign_Center);
-			AddH(Line, B.Text(*FString::Printf(TEXT("%sValue"), Row.Key), B.Num(42), Hex(0x16202C), FText::FromString(Row.Value), ETextJustify::Right),
+			AddH(Line, B.Text(*FString::Printf(TEXT("%sValue"), Row.Key), B.Num(42), Hex(HQPal::Ink), FText::FromString(Row.Value), ETextJustify::Right),
 				FMargin(0.f), false, HAlign_Right, VAlign_Center);
-			AddH(Line, B.Text(*FString::Printf(TEXT("Metric%sUnit"), Row.Key), B.NumMedium(28), Hex(0x5A6B7D), FText::FromString(Row.Unit)),
+			AddH(Line, B.Text(*FString::Printf(TEXT("Metric%sUnit"), Row.Key), B.NumMedium(28), Hex(HQPal::Mute), FText::FromString(Row.Unit)),
 				FMargin(4.f, 0.f, 0.f, 0.f), false, HAlign_Left, VAlign_Center);
 			AddV(Metrics, RowSize, FMargin(0.f, Index == 0 ? 0.f : 10.f, 0.f, 0.f));
 		}
@@ -724,18 +781,18 @@ namespace CGRHQAuthoring
 		// 잠김·미진출 — 특징 문구
 		UVerticalBox* Feature = B.VBox(TEXT("FeatureBox"));
 		AddV(Column, Feature, FMargin(27.f, 22.f, 27.f, 0.f), true);
-		AddV(Feature, B.Text(TEXT("FeatureTitleText"), B.Bold(44), Hex(0x16202C), FText::FromString(TEXT("Lv.5에 해금")), ETextJustify::Center));
-		AddV(Feature, B.Text(TEXT("FeatureDescText"), B.Bold(32), Hex(0x33475E), FText::FromString(TEXT("대량 생산 고수익")), ETextJustify::Center, true),
+		AddV(Feature, B.Text(TEXT("FeatureTitleText"), B.Bold(44), Hex(HQPal::Ink), FText::FromString(TEXT("Lv.5에 해금")), ETextJustify::Center));
+		AddV(Feature, B.Text(TEXT("FeatureDescText"), B.Bold(32), Hex(HQPal::Ink2), FText::FromString(TEXT("대량 생산 고수익")), ETextJustify::Center, true),
 			FMargin(0.f, 18.f, 0.f, 0.f));
-		AddV(Feature, B.Text(TEXT("FeatureSubText"), B.Regular(28), Hex(0x5A6B7D), FText::FromString(TEXT("부서: 디자인 / 엔지니어 / 테스트 / 마케팅")), ETextJustify::Center, true),
+		AddV(Feature, B.Text(TEXT("FeatureSubText"), B.Regular(28), Hex(HQPal::Mute), FText::FromString(TEXT("부서: 디자인 / 엔지니어 / 테스트 / 마케팅")), ETextJustify::Center, true),
 			FMargin(0.f, 18.f, 0.f, 0.f));
 		Feature->SetVisibility(ESlateVisibility::Collapsed);
 
 		UBorder* Strip = B.Border(TEXT("StatusStrip"), Rounded(FLinearColor::White, FVector4(0.f, 0.f, 19.f, 19.f)), FMargin(0.f), HAlign_Center, VAlign_Center);
-		Strip->SetBrushColor(Hex(0xF2E6FE));
+		Strip->SetBrushColor(Hex(0xE2F1E6));
 		USizeBox* StripSize = B.Size(TEXT("StatusStripSize"), 0.f, 66.f);
 		SetSizeChild(StripSize, Strip);
-		Strip->SetContent(B.Text(TEXT("StatusText"), B.Bold(31), Hex(0x572C80), FText::FromString(TEXT("운영 중")), ETextJustify::Center));
+		Strip->SetContent(B.Text(TEXT("StatusText"), B.Bold(31), Hex(0x2D7A49), FText::FromString(TEXT("운영 중")), ETextJustify::Center));
 		AddV(Column, StripSize, FMargin(0.f, 14.f, 0.f, 0.f));
 
 		// 아이콘 노치 — 리본에 걸친 흰 원 (목업 top 64, 지름 144, 테두리 7)
@@ -749,7 +806,7 @@ namespace CGRHQAuthoring
 		USizeBox* LockSize = B.Size(TEXT("LockBadge"), 56.f, 56.f);
 		UOverlay* LockLayer = B.Overlay(TEXT("LockLayer"));
 		SetSizeChild(LockSize, LockLayer);
-		AddO(LockLayer, B.Image(TEXT("LockDisc"), Rounded(FLinearColor::White, 28.f, Hex(0x56616E), 3.f)));
+		AddO(LockLayer, B.Image(TEXT("LockDisc"), Rounded(FLinearColor::White, 28.f, Hex(HQPal::Mute), 3.f)));
 		AddO(LockLayer, B.Image(TEXT("LockGlyph"), TextureBrush(Assets.Lock, FVector2D(36.f, 36.f))), FMargin(0.f), HAlign_Center, VAlign_Center);
 		AddO(Notch, LockSize, FMargin(0.f, 0.f, -4.f, 1.f), HAlign_Right, VAlign_Bottom);
 		LockSize->SetVisibility(ESlateVisibility::Collapsed);
@@ -783,20 +840,21 @@ namespace CGRHQAuthoring
 		FBuilder B{Blueprint->WidgetTree, &Assets};
 
 		UBorder* Face = nullptr;
-		UBorder* Lip = B.Card(TEXT("CardLip"), TEXT("CardFace"), FVector4(22.f, 22.f, 22.f, 22.f), Hex(0xFFFFFF), Hex(0xC5D0DD), Hex(0xB1BDCC), Face);
+		UBorder* Lip = B.Card(TEXT("CardLip"), TEXT("CardFace"), FVector4(22.f, 22.f, 22.f, 22.f), Hex(HQPal::Card), Hex(HQPal::CardRim), Hex(HQPal::CardLip), Face);
 		B.Tree->RootWidget = Lip;
 		UVerticalBox* Column = B.VBox(TEXT("CardColumn"));
 		Face->SetContent(Column);
 
+		// 세로 합(약 306)이 본사 창 조건 두 줄 칸 높이 안에 들어야 글이 눌리지 않는다 — 원 84 · 값 위 6 · 막대 위 12 · 띠 60
 		UVerticalBox* Top = B.VBox(TEXT("CardTop"));
-		AddV(Column, Top, FMargin(25.f, 19.f, 25.f, 0.f), true);
+		AddV(Column, Top, FMargin(28.f, 22.f, 28.f, 0.f), true);
 
 		UHorizontalBox* LabelRow = B.HBox(TEXT("LabelRow"));
-		USizeBox* WellSize = B.Size(TEXT("IconWellSize"), 96.f, 96.f);
+		USizeBox* WellSize = B.Size(TEXT("IconWellSize"), 84.f, 84.f);
 		UOverlay* Well = B.Overlay(TEXT("IconWellLayer"));
 		SetSizeChild(WellSize, Well);
-		AddO(Well, B.Image(TEXT("IconWell"), Assets.Well(96.f)));
-		AddO(Well, B.Image(TEXT("IconImage"), TextureBrush(Assets.Money, FVector2D(66.f, 66.f))), FMargin(0.f), HAlign_Center, VAlign_Center);
+		AddO(Well, B.Image(TEXT("IconWell"), Assets.Well(84.f)));
+		AddO(Well, B.Image(TEXT("IconImage"), TextureBrush(Assets.Money, FVector2D(58.f, 58.f))), FMargin(0.f), HAlign_Center, VAlign_Center);
 		USizeBox* TierSize = B.Size(TEXT("TierBadge"), 44.f, 44.f);
 		UBorder* TierDisc = B.Border(TEXT("TierDisc"), Rounded(Hex(0x3D9BE0), 22.f, FLinearColor::White, 4.f), FMargin(0.f), HAlign_Center, VAlign_Center);
 		SetSizeChild(TierSize, TierDisc);
@@ -804,23 +862,23 @@ namespace CGRHQAuthoring
 		AddO(Well, TierSize, FMargin(0.f, 0.f, -8.f, -8.f), HAlign_Right, VAlign_Bottom);
 		TierSize->SetVisibility(ESlateVisibility::Collapsed);
 		AddH(LabelRow, WellSize, FMargin(0.f), false, HAlign_Left, VAlign_Center);
-		AddH(LabelRow, B.Text(TEXT("LabelText"), B.Bold(34), Hex(0x16202C), FText::FromString(TEXT("보유 자금"))),
-			FMargin(20.f, 0.f, 0.f, 0.f), true, HAlign_Left, VAlign_Center);
+		AddH(LabelRow, B.Text(TEXT("LabelText"), B.Bold(34), Hex(HQPal::Ink2), FText::FromString(TEXT("보유 자금"))),
+			FMargin(18.f, 0.f, 0.f, 0.f), true, HAlign_Left, VAlign_Center);
 		AddV(Top, LabelRow);
 
 		UHorizontalBox* ValueRow = B.HBox(TEXT("ValueRow"));
-		AddH(ValueRow, B.Text(TEXT("CurrentText"), B.Num(64), Hex(0x16202C), FText::FromString(TEXT("720만"))), FMargin(0.f), false, HAlign_Left, VAlign_Bottom);
-		AddH(ValueRow, B.Text(TEXT("TargetText"), B.NumMedium(38), Hex(0x5A6B7D), FText::FromString(TEXT("/ 1200만"))),
+		AddH(ValueRow, B.Text(TEXT("CurrentText"), B.Num(64), Hex(HQPal::Ink), FText::FromString(TEXT("720만"))), FMargin(0.f), false, HAlign_Left, VAlign_Bottom);
+		AddH(ValueRow, B.Text(TEXT("TargetText"), B.NumMedium(38), Hex(HQPal::Mute), FText::FromString(TEXT("/ 1200만"))),
 			FMargin(10.f, 0.f, 0.f, 5.f), false, HAlign_Left, VAlign_Bottom);
-		AddV(Top, ValueRow, FMargin(0.f, 12.f, 0.f, 0.f));
+		AddV(Top, ValueRow, FMargin(0.f, 6.f, 0.f, 0.f));
 
 		USizeBox* BarSize = B.Size(TEXT("BarSize"), 0.f, 24.f);
-		SetSizeChild(BarSize, MakeBar(B, TEXT("ProgressBar"), Hex(0xD2DBE6), Hex(0xB3C0CF), 2.f, 12.f, 3.f));
-		AddV(Top, BarSize, FMargin(0.f, 14.f, 0.f, 0.f));
+		SetSizeChild(BarSize, MakeBar(B, TEXT("ProgressBar"), Hex(HQPal::Track), Hex(0xD3DAE3), 2.f, 12.f, 3.f));
+		AddV(Top, BarSize, FMargin(0.f, 12.f, 0.f, 0.f));
 
-		UBorder* Strip = B.Border(TEXT("StatusStrip"), Rounded(FLinearColor::White, FVector4(0.f, 0.f, 19.f, 19.f)), FMargin(25.f, 0.f), HAlign_Left, VAlign_Center);
-		Strip->SetBrushColor(Hex(0xE3EAF3));
-		USizeBox* StripSize = B.Size(TEXT("StatusStripSize"), 0.f, 66.f);
+		UBorder* Strip = B.Border(TEXT("StatusStrip"), Rounded(FLinearColor::White, FVector4(0.f, 0.f, 19.f, 19.f)), FMargin(28.f, 0.f), HAlign_Left, VAlign_Center);
+		Strip->SetBrushColor(Hex(0xF1F4F8));
+		USizeBox* StripSize = B.Size(TEXT("StatusStripSize"), 0.f, 60.f);
 		SetSizeChild(StripSize, Strip);
 		UHorizontalBox* StripRow = B.HBox(TEXT("StatusRow"));
 		Strip->SetContent(StripRow);
@@ -828,9 +886,9 @@ namespace CGRHQAuthoring
 		// BindWidget 이름은 체크 묶음 전체 — C++ 이 달성일 때만 보인다
 		Check->Rename(TEXT("StatusCheck"), B.Tree, REN_DontCreateRedirectors | REN_NonTransactional);
 		AddH(StripRow, Check, FMargin(0.f, 0.f, 14.f, 0.f), false, HAlign_Left, VAlign_Center);
-		AddH(StripRow, B.Text(TEXT("StatusText"), B.Bold(31), Hex(0x2C4865), FText::FromString(TEXT("480만 더 필요"))), FMargin(0.f), false, HAlign_Left, VAlign_Center);
+		AddH(StripRow, B.Text(TEXT("StatusText"), B.Bold(31), Hex(0x2B4266), FText::FromString(TEXT("480만 더 필요"))), FMargin(0.f), false, HAlign_Left, VAlign_Center);
 		Check->SetVisibility(ESlateVisibility::Collapsed);
-		AddV(Column, StripSize, FMargin(0.f, 20.f, 0.f, 0.f));
+		AddV(Column, StripSize, FMargin(0.f, 16.f, 0.f, 0.f));
 
 		return Compile(Blueprint) && SaveAsset(Blueprint);
 	}
@@ -855,7 +913,7 @@ namespace CGRHQAuthoring
 		FBuilder B{Tree, &Assets};
 
 		UBorder* Face = nullptr;
-		UBorder* Lip = B.Card(TEXT("RowLip"), TEXT("RowFace"), FVector4(20.f, 20.f, 20.f, 20.f), Hex(0xFFFFFF), Hex(0xC5D0DD), Hex(0xB1BDCC), Face,
+		UBorder* Lip = B.Card(TEXT("RowLip"), TEXT("RowFace"), FVector4(20.f, 20.f, 20.f, 20.f), Hex(HQPal::Card), Hex(HQPal::CardRim), Hex(HQPal::CardLip), Face,
 			FMargin(21.f, 3.f));
 		USizeBox* RootSize = B.Size(TEXT("RowSize"), 0.f, 156.f);
 		SetSizeChild(RootSize, Lip);
@@ -868,7 +926,7 @@ namespace CGRHQAuthoring
 		USizeBox* ThumbSize = B.Size(TEXT("ThumbSize"), 120.f, 120.f);
 		UOverlay* Thumb = B.Overlay(TEXT("ThumbLayer"));
 		SetSizeChild(ThumbSize, Thumb);
-		AddO(Thumb, B.Image(TEXT("IconPlate"), Rounded(Hex(0xDDE4EC), 18.f, Hex(0x9B4EE3), 5.f)));
+		AddO(Thumb, B.Image(TEXT("IconPlate"), Rounded(Hex(HQPal::CardAlt), 18.f, Hex(0x9B4EE3), 5.f)));
 		AddO(Thumb, B.Image(TEXT("IconImage"), TextureBrush(Assets.Building, FVector2D(102.f, 102.f))), FMargin(9.f));
 		USizeBox* BadgeSize = B.Size(TEXT("IndustryBadgeSize"), 58.f, 58.f);
 		UOverlay* Badge = B.Overlay(TEXT("IndustryBadgeLayer"));
@@ -881,17 +939,17 @@ namespace CGRHQAuthoring
 		UVerticalBox* TextCol = B.VBox(TEXT("NameTextColumn"));
 		AddH(NameCol, TextCol, FMargin(30.f, 0.f, 12.f, 0.f), true, HAlign_Fill, VAlign_Center);
 		NameButton->SetTextSize(30.f);
-		NameButton->SetTextColor(FSlateColor(Hex(0x16202C)));
+		NameButton->SetTextColor(FSlateColor(Hex(HQPal::Ink)));
 		AddV(TextCol, NameButton, FMargin(0.f), false, HAlign_Left);
-		AddV(TextCol, B.Text(TEXT("LevelText"), B.Bold(30), Hex(0x5A6B7D), FText::FromString(TEXT("게임 · 3단계"))), FMargin(14.f, 4.f, 0.f, 0.f));
+		AddV(TextCol, B.Text(TEXT("LevelText"), B.Bold(30), Hex(HQPal::Mute), FText::FromString(TEXT("게임 · 3단계"))), FMargin(14.f, 4.f, 0.f, 0.f));
 
 		auto NumberColumn = [&](const TCHAR* Key, FName MainName, FName SubName, const TCHAR* MainSample, const TCHAR* SubSample)
 		{
 			USizeBox* ColumnSize = B.Size(*FString::Printf(TEXT("%sColumn"), Key), 280.f, 0.f);
 			UHorizontalBox* Line = B.HBox(*FString::Printf(TEXT("%sLine"), Key));
 			SetSizeChild(ColumnSize, Line, HAlign_Center, VAlign_Center);
-			AddH(Line, B.Text(MainName, B.Num(44), Hex(0x16202C), FText::FromString(MainSample)), FMargin(0.f), false, HAlign_Left, VAlign_Bottom);
-			AddH(Line, B.Text(SubName, B.NumMedium(30), Hex(0x5A6B7D), FText::FromString(SubSample)), FMargin(6.f, 0.f, 0.f, 4.f), false, HAlign_Left, VAlign_Bottom);
+			AddH(Line, B.Text(MainName, B.Num(44), Hex(HQPal::Ink), FText::FromString(MainSample)), FMargin(0.f), false, HAlign_Left, VAlign_Bottom);
+			AddH(Line, B.Text(SubName, B.NumMedium(30), Hex(HQPal::Mute), FText::FromString(SubSample)), FMargin(6.f, 0.f, 0.f, 4.f), false, HAlign_Left, VAlign_Bottom);
 			AddH(Row, ColumnSize, FMargin(0.f), false, HAlign_Center, VAlign_Center);
 		};
 		NumberColumn(TEXT("Employee"), TEXT("EmployeeNumText"), TEXT("EmployeeCapText"), TEXT("4"), TEXT("/ 10"));
@@ -912,8 +970,129 @@ namespace CGRHQAuthoring
 		return Compile(Blueprint) && SaveAsset(Blueprint);
 	}
 
+	// ---------- 본사 전용 버튼 스타일 ----------
+	// 공용 스타일을 부모로 둔 자식 스타일 BP — 공용 원본은 건드리지 않고 필요한 상태 브러시만 덮는다(재실행 멱등)
+	static TSubclassOf<UCommonButtonStyle> EnsureChildStyle(const TCHAR* ParentClassPath, const FString& PackagePath,
+		TFunctionRef<void(UCommonButtonStyle&)> Apply)
+	{
+		UClass* Parent = LoadObject<UClass>(nullptr, ParentClassPath);
+		if (!Parent || !Parent->IsChildOf(UCommonButtonStyle::StaticClass()))
+		{
+			UE_LOG(LogTemp, Error, TEXT("[HQAuthor] Parent style missing: %s"), ParentClassPath);
+			return nullptr;
+		}
+		const FString AssetName = FPackageName::GetLongPackageAssetName(PackagePath);
+		UBlueprint* Blueprint = LoadObject<UBlueprint>(nullptr, *(PackagePath + TEXT(".") + AssetName));
+		if (Blueprint && Blueprint->ParentClass != Parent)
+		{
+			UE_LOG(LogTemp, Error, TEXT("[HQAuthor] %s exists with another parent"), *PackagePath);
+			return nullptr;
+		}
+		if (!Blueprint)
+		{
+			UPackage* Package = CreatePackage(*PackagePath);
+			Blueprint = FKismetEditorUtilities::CreateBlueprint(Parent, Package, FName(*AssetName), BPTYPE_Normal,
+				UBlueprint::StaticClass(), UBlueprintGeneratedClass::StaticClass());
+			if (!Blueprint) return nullptr;
+			FAssetRegistryModule::AssetCreated(Blueprint);
+		}
+		FKismetEditorUtilities::CompileBlueprint(Blueprint);
+		UCommonButtonStyle* Defaults = Blueprint->GeneratedClass ? Cast<UCommonButtonStyle>(Blueprint->GeneratedClass->GetDefaultObject()) : nullptr;
+		if (!Defaults) return nullptr;
+		Defaults->Modify();
+		Apply(*Defaults);
+		FKismetEditorUtilities::CompileBlueprint(Blueprint);
+		if (!SaveAsset(Blueprint)) return nullptr;
+		return Blueprint->GeneratedClass.Get();
+	}
+
+	// 본문 보드 여백 리듬 — 묶음 사이는 넓게, 제목과 그 내용은 가깝게, 카드 사이는 그 중간.
+	// 흰 카드는 아래 립 6 + 그림자가 간격을 먹으므로 카드 사이를 32 로 둔다
+	namespace HQSpace
+	{
+		constexpr float PageX = 44.f;      // 보드 안쪽 좌우·아래
+		constexpr float PageY = 40.f;      // 보드 안쪽 위·아래
+		constexpr float Section = 40.f;    // 묶음과 묶음 사이 (레벨 띠 → 조건, 현황 → 업종별)
+		constexpr float TitleGap = 16.f;   // 섹션 제목 → 내용
+		constexpr float CardGapX = 32.f;   // 카드 좌우 사이
+		constexpr float CardGapY = 28.f;   // 카드 위아래 사이
+	}
+
+	// 레일 탭 치수 (시안 src6_rail 2안: 탭 168 · 글자 46px = 35pt · 탭 사이 12).
+	// 첫 탭 위 여백은 저작 때 보드 안쪽 위 여백 − 레일 테(RailBorder) 안쪽 위 여백으로 정해 첫 탭 윗변이 본문 첫 줄(레벨 띠·섹션 제목) 윗변과 같은 줄에 온다
+	namespace HQRail
+	{
+		constexpr float TabHeight = 168.f;
+		constexpr float TabWidth = 342.f;
+		constexpr float LabelSize = 35.f;
+		constexpr float LabelInset = 20.f;
+		constexpr float Gap = 12.f;
+		constexpr float InsetLeft = 14.f;
+	}
+
+	// 레일 탭 스타일 — WhiteRail 자식. 선택 면만 그림(왼쪽만 둥근 24, 왼쪽 하늘빛이 오른쪽 끝에서 보드 윗색으로 녹아 보드와 이어진다),
+	// 비선택은 바탕 없음·누름/올림만 옅은 흰빛
+	static TSubclassOf<UCommonButtonStyle> BuildRailStyleFrom(UTexture2D* SelectedFace, const TCHAR* PackagePath)
+	{
+		return EnsureChildStyle(TEXT("/Game/CompanyGrowth/UI/CommonStyle/Button/CUI_Style2_TabButton_WhiteRail.CUI_Style2_TabButton_WhiteRail_C"),
+			PackagePath, [SelectedFace](UCommonButtonStyle& Style)
+		{
+			FSlateBrush Clear;
+			Clear.DrawAs = ESlateBrushDrawType::NoDrawType;
+			const FVector4 TabRadii(24.f, 0.f, 0.f, 24.f);
+			Style.bSingleMaterial = false;
+			Style.NormalBase = Clear;
+			Style.NormalHovered = Rounded(FLinearColor(1.f, 1.f, 1.f, 0.04f), TabRadii);
+			Style.NormalPressed = Rounded(FLinearColor(1.f, 1.f, 1.f, 0.07f), TabRadii);
+			Style.SelectedBase = RoundedTexture(SelectedFace, FVector2D(HQRail::TabWidth, HQRail::TabHeight), TabRadii);
+			Style.SelectedHovered = Style.SelectedBase;
+			Style.SelectedPressed = Style.SelectedBase;
+			Style.Disabled = Clear;
+		});
+	}
+
+	// 공용 레일 — 패턴 C 레일 탭 선택 스타일 하나(본사·설정·미션·소식). 선택 면 오른쪽 끝 = 보드 윗색 #151E30 이라
+	// 레일 창은 모두 같은 남색 보드 위에 본문을 둔다(카탈로그 「공용 레일 선택 면 + 레일 창 남색 보드」)
+	static const TCHAR* PanelRailStylePath = TEXT("/Game/CompanyGrowth/UI/CommonStyle/Button/CUI_Style2_TabButton_PanelRail");
+
+	static TSubclassOf<UCommonButtonStyle> BuildRailStyle(const FAssets& Assets)
+	{
+		return BuildRailStyleFrom(Assets.PanelRailSelected, PanelRailStylePath);
+	}
+
+	static void BuildPanelRail(const TArray<FString>& /*Arguments*/)
+	{
+		if (!CanAuthor()) return;
+		UTexture2D* Face = LoadAsset<UTexture2D>(TEXT("/Game/CompanyGrowth/UI/Textures/Gradation/T_UI_PanelRailSelected.T_UI_PanelRailSelected"));
+		if (!Face)
+		{
+			UE_LOG(LogTemp, Error, TEXT("[HQAuthor] T_UI_PanelRailSelected missing — run Tools/HQPanel/import_rail_textures.py first"));
+			return;
+		}
+		const bool bOk = BuildRailStyleFrom(Face, PanelRailStylePath) != nullptr;
+		UE_LOG(LogTemp, Display, TEXT("[HQAuthor] BuildPanelRail %s"), bOk ? TEXT("SUCCESS") : TEXT("FAILED"));
+	}
+
+	// 레벨업 버튼 — CandyGreen 그대로, 조건 미달(잠김)만 회색 대신 남색 판 + 하늘빛 테로 바꾼다
+	static TSubclassOf<UCommonButtonStyle> BuildLevelUpStyle()
+	{
+		return EnsureChildStyle(TEXT("/Game/CompanyGrowth/UI/CommonStyle/Button/CUI_Style2_Btn_CandyGreen.CUI_Style2_Btn_CandyGreen_C"),
+			TEXT("/Game/CompanyGrowth/UI/CommonStyle/Button/CUI_Style2_Btn_HQCandyGreen"), [](UCommonButtonStyle& Style)
+		{
+			if (Style.bSingleMaterial)
+			{
+				// 한 머티리얼 모드는 Disabled 브러시를 안 쓴다 — 같은 브러시를 상태별로 펼친 뒤 잠김만 바꾼다
+				UE_LOG(LogTemp, Warning, TEXT("[HQAuthor] CandyGreen uses single material — expanding to per-state brushes"));
+				Style.bSingleMaterial = false;
+				Style.NormalBase = Style.NormalHovered = Style.NormalPressed = Style.SingleMaterialBrush;
+				Style.SelectedBase = Style.SelectedHovered = Style.SelectedPressed = Style.SingleMaterialBrush;
+			}
+			Style.Disabled = Rounded(Hex(0x26314B), 26.f, Hex(HQPal::Sky, 0.28f), 2.f);
+		});
+	}
+
 	// ---------- UI_HQManagePanel ----------
-	static void ReorderRailTabs(UWidgetTree* Tree, FBuilder& B)
+	static void ReorderRailTabs(UWidgetTree* Tree, FBuilder& B, TSubclassOf<UCommonButtonStyle> RailStyle)
 	{
 		UIconWithButtonWidget* Growth = Cast<UIconWithButtonWidget>(Tree->FindWidget(TEXT("HQTab")));
 		UIconWithButtonWidget* Operations = Cast<UIconWithButtonWidget>(Tree->FindWidget(TEXT("OperationsTab")));
@@ -929,22 +1108,20 @@ namespace CGRHQAuthoring
 			return;
 		}
 
-		// HQTab 은 알림 점 오버레이로 감싸져 있을 수 있다 — 레일 패널은 그 바깥
-		UWidget* GrowthEntry = Growth;
-		if (UOverlay* Wrapper = Cast<UOverlay>(Growth->GetParent()))
+		// 탭 바깥 포장(알림 점 오버레이 GrowthTabHost, 높이 상자 *TabSize)을 걷어 레일 패널을 찾는다 — 재실행해도 같은 트리가 된다
+		auto Outermost = [](UWidget* Widget)
 		{
-			if (Wrapper->GetFName() == TEXT("GrowthTabHost")) GrowthEntry = Wrapper;
-		}
-		UPanelWidget* Rail = Buildings->GetParent();
+			UWidget* Outer = Widget;
+			if (UOverlay* AlertHost = Cast<UOverlay>(Outer->GetParent()); AlertHost && AlertHost->GetFName() == TEXT("GrowthTabHost")) Outer = AlertHost;
+			if (USizeBox* HeightBox = Cast<USizeBox>(Outer->GetParent()); HeightBox && HeightBox->GetName().EndsWith(TEXT("TabSize"))) Outer = HeightBox;
+			return Outer;
+		};
+		UPanelWidget* Rail = Outermost(Buildings)->GetParent();
 		if (!Rail)
 		{
 			UE_LOG(LogTemp, Error, TEXT("[HQAuthor] Rail panel missing"));
 			return;
 		}
-		// 떼면 슬롯 속성이 초기화된다 — 기존 탭 슬롯을 떠 두고 되돌린다
-		UPanelSlot* Template = Buildings->Slot;
-		FMargin RailPadding(0.f);
-		if (UVerticalBoxSlot* RailSlot = Cast<UVerticalBoxSlot>(Template)) RailPadding = RailSlot->GetPadding();
 
 		for (UIconWithButtonWidget* Tab : {Growth, Operations, Buildings})
 		{
@@ -954,12 +1131,31 @@ namespace CGRHQAuthoring
 			}
 			Tab->SetIconVisibility(ESlateVisibility::Collapsed);
 			Tab->SetVisibility(ESlateVisibility::Visible);
+			if (RailStyle) Tab->SetStyle(RailStyle);
+			// 탭이 3개뿐이라 공용 탭(141·30pt)보다 크게 — 라벨은 인스턴스 값, 높이는 아래 상자가 정한다
+			Tab->SetTextSize(HQRail::LabelSize);
+			Tab->SetTextPadding(FMargin(HQRail::LabelInset, 0.f, 0.f, 0.f));
+		}
+
+		// 레일 바탕 = 위가 살짝 밝은 세로 그라데이션. 위쪽은 직각이라 제목 아래 줄에 붙고 왼쪽 아래만 둥글다.
+		// 레일과 보드 사이 선은 접합을 끊으므로 숨긴다
+		float FirstGap = HQSpace::PageY;
+		if (UBorder* RailBorder = Cast<UBorder>(Tree->FindWidget(TEXT("RailBorder"))))
+		{
+			RailBorder->SetBrush(RoundedTexture(B.A->RailGradV, FVector2D(8.f, 1100.f), FVector4(0.f, 0.f, 0.f, 18.f)));
+			RailBorder->SetBrushColor(FLinearColor::White);
+			FirstGap = FMath::Max(0.f, HQSpace::PageY - RailBorder->GetPadding().Top);
+		}
+		if (UWidget* RailSeam = Tree->FindWidget(TEXT("RailSeam")))
+		{
+			RailSeam->SetVisibility(ESlateVisibility::Collapsed);
 		}
 		Growth->SetButtonText(NSLOCTEXT("HQ", "TabGrowth", "성장"));
 		Operations->SetButtonText(NSLOCTEXT("HQ", "TabOperations", "운영 현황"));
 		Buildings->SetButtonText(NSLOCTEXT("HQ", "TabBuildings", "보유 빌딩"));
 
-		UOverlay* Host = Cast<UOverlay>(GrowthEntry);
+		UOverlay* Host = Cast<UOverlay>(Growth->GetParent());
+		if (Host && Host->GetFName() != TEXT("GrowthTabHost")) Host = nullptr;
 		if (!Host)
 		{
 			Host = B.Overlay(TEXT("GrowthTabHost"));
@@ -970,17 +1166,37 @@ namespace CGRHQAuthoring
 			Dot->SetVisibility(ESlateVisibility::Collapsed);
 			AddO(Host, Dot, FMargin(0.f, 0.f, 36.f, 0.f), HAlign_Right, VAlign_Center);
 		}
-		for (UWidget* Entry : {static_cast<UWidget*>(Host), static_cast<UWidget*>(Operations), static_cast<UWidget*>(Buildings)})
+
+		// 탭 높이 = 공용 탭 안쪽 TabSize(141)를 건드리지 않고 바깥 상자로 정한다 — 탭은 상자 높이만큼 늘어나 채운다
+		auto WrapInHeightBox = [&B, Tree](UWidget* Item, const TCHAR* BoxName)
 		{
-			Entry->RemoveFromParent();
-		}
-		for (UWidget* Entry : {static_cast<UWidget*>(Host), static_cast<UWidget*>(Operations), static_cast<UWidget*>(Buildings)})
-		{
-			UPanelSlot* NewSlot = Rail->AddChild(Entry);
-			if (UVerticalBoxSlot* RailSlot = Cast<UVerticalBoxSlot>(NewSlot))
+			USizeBox* HeightBox = Cast<USizeBox>(Item->GetParent());
+			if (!HeightBox || HeightBox->GetFName() != FName(BoxName))
 			{
-				RailSlot->SetPadding(RailPadding);
+				HeightBox = Cast<USizeBox>(Tree->FindWidget(FName(BoxName)));
+				if (!HeightBox) HeightBox = B.Size(BoxName);
+				Item->RemoveFromParent();
+				SetSizeChild(HeightBox, Item);
+			}
+			HeightBox->SetHeightOverride(HQRail::TabHeight);
+			return HeightBox;
+		};
+		USizeBox* const Entries[] = {
+			WrapInHeightBox(Host, TEXT("GrowthTabSize")),
+			WrapInHeightBox(Operations, TEXT("OperationsTabSize")),
+			WrapInHeightBox(Buildings, TEXT("BuildingListTabSize")) };
+		for (USizeBox* Item : Entries)
+		{
+			Item->RemoveFromParent();
+		}
+		// 선택 탭 면이 본문 보드와 이어지도록 오른쪽 여백은 0, 왼쪽만 띄워 둥근 왼쪽 모서리를 보인다
+		for (int32 Index = 0; Index < UE_ARRAY_COUNT(Entries); ++Index)
+		{
+			if (UVerticalBoxSlot* RailSlot = Cast<UVerticalBoxSlot>(Rail->AddChild(Entries[Index])))
+			{
+				RailSlot->SetPadding(FMargin(HQRail::InsetLeft, Index == 0 ? FirstGap : HQRail::Gap, 0.f, 0.f));
 				RailSlot->SetHorizontalAlignment(HAlign_Fill);
+				RailSlot->SetVerticalAlignment(VAlign_Fill);
 				RailSlot->SetSize(FSlateChildSize(ESlateSizeRule::Automatic));
 			}
 		}
@@ -989,7 +1205,7 @@ namespace CGRHQAuthoring
 		for (int32 Index = 0; Index < Rail->GetChildrenCount(); ++Index)
 		{
 			UWidget* Child = Rail->GetChildAt(Index);
-			if (Child != Host && Child != Operations && Child != Buildings) Trailing.Add(Child);
+			if (Child != Entries[0] && Child != Entries[1] && Child != Entries[2]) Trailing.Add(Child);
 		}
 		for (UWidget* Child : Trailing)
 		{
@@ -1000,17 +1216,20 @@ namespace CGRHQAuthoring
 		}
 	}
 
+	// 본문 보드 — 위가 밝은 남색 + 왼쪽 위에서 내려오는 빛. 왼쪽 모서리는 직각이라 선택 레일 탭 면과 이어지고,
+	// 위쪽도 직각이라 제목 아래 줄에 붙는다(오른쪽 아래만 둥글다)
 	static UWidget* PageShell(FBuilder& B, FName Prefix, UVerticalBox*& OutContent)
 	{
-		UOverlay* Page = B.Overlay(*FString::Printf(TEXT("%sPage"), *Prefix.ToString()));
-		AddO(Page, B.Border(*FString::Printf(TEXT("%sPlate"), *Prefix.ToString()), Rounded(Hex(0xE6EBF2), 14.f)));
-		FSlateBrush Noise;
-		Noise.SetResourceObject(B.A->NoisePlate);
-		Noise.ImageSize = FVector2D(64.f, 64.f);
-		Noise.DrawAs = ESlateBrushDrawType::Image;
-		AddO(Page, B.Image(*FString::Printf(TEXT("%sGrain"), *Prefix.ToString()), Noise));
-		OutContent = B.VBox(*FString::Printf(TEXT("%sContent"), *Prefix.ToString()));
-		AddO(Page, OutContent, FMargin(28.f));
+		const FString PageName = Prefix.ToString();
+		const FVector4 PlateRadii(0.f, 0.f, 14.f, 0.f);
+		UOverlay* Page = B.Overlay(*FString::Printf(TEXT("%sPage"), *PageName));
+		Page->SetClipping(EWidgetClipping::ClipToBounds);
+		AddO(Page, B.Border(*FString::Printf(TEXT("%sPlate"), *PageName), Rounded(Hex(HQPal::Board), PlateRadii)));
+		AddO(Page, B.Image(*FString::Printf(TEXT("%sPlateSheen"), *PageName), RoundedTexture(B.A->SheenV, FVector2D(8.f, 900.f), PlateRadii), Hex(HQPal::BoardTop)));
+		AddO(Page, B.Image(*FString::Printf(TEXT("%sPlateGlow"), *PageName), TextureBrush(B.A->GlowOval, FVector2D(1300.f, 620.f)), FLinearColor(FColor(0x56, 0x80, 0xC4)).CopyWithNewOpacity(0.20f)),
+			FMargin(-260.f, -330.f, 0.f, 0.f), HAlign_Left, VAlign_Top);
+		OutContent = B.VBox(*FString::Printf(TEXT("%sContent"), *PageName));
+		AddO(Page, OutContent, FMargin(HQSpace::PageX, HQSpace::PageY));
 		return Page;
 	}
 
@@ -1020,19 +1239,23 @@ namespace CGRHQAuthoring
 		UVerticalBox* Content = nullptr;
 		UWidget* Page = PageShell(B, TEXT("Growth"), Content);
 
-		// ---- 회사 레벨 띠 ----
+		// ---- 회사 레벨 띠 — 남색 면 + 하늘빛 테, 오른쪽에 다음 해금 빌딩 조명 ----
 		UBorder* HeroFace = nullptr;
-		UBorder* HeroLip = B.Card(TEXT("HeroLip"), TEXT("HeroFace"), FVector4(26.f, 26.f, 26.f, 26.f), Hex(0x1C2F45), Hex(0x0E1A28), Hex(0x0B1520), HeroFace);
-		USizeBox* HeroSize = B.Size(TEXT("HeroSize"), 0.f, 296.f);
+		UBorder* HeroLip = B.Card(TEXT("HeroLip"), TEXT("HeroFace"), FVector4(26.f, 26.f, 26.f, 26.f), Hex(HQPal::Navy), Hex(HQPal::Sky, 0.55f), Hex(HQPal::NavyLip), HeroFace,
+			FMargin(2.f), 2.f);
+		// 높이 284 — 명판 262 가 면(284 − 립 6 − 테 2×2) 안에 든다. 아래 조건 카드 두 줄이 눌리지 않는 높이
+		USizeBox* HeroSize = B.Size(TEXT("HeroSize"), 0.f, 284.f);
 		SetSizeChild(HeroSize, HeroLip);
 		AddV(Content, HeroSize);
 		UOverlay* HeroLayer = B.Overlay(TEXT("HeroLayer"));
+		HeroLayer->SetClipping(EWidgetClipping::ClipToBounds);
 		HeroFace->SetContent(HeroLayer);
-		AddO(HeroLayer, B.Image(TEXT("HeroSheen"), RoundedTexture(A.SheenV, FVector2D(8.f, 284.f), FVector4(23.f, 23.f, 23.f, 23.f)), Hex(0x2C4867)));
-		AddO(HeroLayer, B.Image(TEXT("HeroHalftone"), RoundedTexture(A.Halftone, FVector2D(1060.f, 284.f), FVector4(0.f, 23.f, 23.f, 0.f)), FLinearColor(1.f, 1.f, 1.f, 0.10f)),
-			FMargin(0.f), HAlign_Right, VAlign_Fill);
+		AddO(HeroLayer, B.Image(TEXT("HeroSheen"), RoundedTexture(A.SheenV, FVector2D(8.f, 272.f), FVector4(24.f, 24.f, 24.f, 24.f)), Hex(0x18263F)));
+		// 빌딩 뒤 하늘빛 조명
+		AddO(HeroLayer, B.Image(TEXT("HeroSpotGlow"), TextureBrush(A.GlowOval, FVector2D(620.f, 420.f)), Hex(HQPal::Sky, 0.20f)),
+			FMargin(0.f, -110.f, -40.f, 0.f), HAlign_Right, VAlign_Top);
 		UHorizontalBox* HeroRow = B.HBox(TEXT("HeroRow"));
-		AddO(HeroLayer, HeroRow, FMargin(27.f, 0.f, 45.f, 0.f));
+		AddO(HeroLayer, HeroRow, FMargin(36.f, 0.f, 36.f, 0.f));
 
 		// 명판 — 텍스처 투명 여백(45,9)-(1627,891) of 1672x940 을 칸 밖으로 밀어 그림 영역만 470x262 에 맞춘다
 		USizeBox* PlaqueSize = B.Size(TEXT("PlaqueSize"), 470.f, 262.f);
@@ -1042,18 +1265,21 @@ namespace CGRHQAuthoring
 		AddO(Plaque, B.Image(TEXT("PlaqueImage"), TextureBrush(A.Plaque, FVector2D(1672.f * S, 940.f * S))),
 			FMargin(-45.f * S, -9.f * S, -(1672.f - 1627.f) * S, -(940.f - 891.f) * S));
 		// 두 자리 레벨(개발 샌드박스 HQ=20 등)은 글자 폭이 명판 면을 넘는다 — 넘칠 때만 통째로 줄인다
-		// 텍스처 아래쪽은 그림자라 명판 면의 중심이 칸 중심보다 위다 — 위 여백 2 로 면 중심(캡처 실측)에 맞춘다
+		// 텍스처 아래쪽은 그림자라 파란 면(칸 좌표 67~209)이 칸 중심보다 아래다 — 위 여백 19 로 숫자를 면 가운데에 둔다(숫자 그림자 4 가 칸 높이에 들어간다)
 		UScaleBox* LevelFit = B.Make<UScaleBox>(TEXT("LevelNumberFit"));
 		LevelFit->SetStretch(EStretch::ScaleToFit);
 		LevelFit->SetStretchDirection(EStretchDirection::DownOnly);
-		AddO(Plaque, LevelFit, FMargin(150.f, 2.f, 44.f, 0.f), HAlign_Fill, VAlign_Fill);
+		AddO(Plaque, LevelFit, FMargin(150.f, 19.f, 44.f, 0.f), HAlign_Fill, VAlign_Fill);
 		UHorizontalBox* LevelRow = B.HBox(TEXT("LevelNumberRow"));
 		LevelFit->SetContent(LevelRow);
 		const FLinearColor PlaqueInk = Hex(0x0F2236);
-		AddH(LevelRow, B.Text(TEXT("LevelBadgePrefix"), B.Num(46, 4, PlaqueInk), FLinearColor::White, FText::FromString(TEXT("Lv."))),
-			FMargin(0.f, 0.f, 10.f, 14.f), false, HAlign_Left, VAlign_Bottom);
-		AddH(LevelRow, B.Text(TEXT("CurLevelText"), B.Num(134, 4, PlaqueInk), FLinearColor::White, FText::FromString(TEXT("3"))),
-			FMargin(0.f), false, HAlign_Left, VAlign_Center);
+		// 바닥 정렬 칸의 아래 여백 = 두 글자 크기의 하강부 차이((101−35)pt × 4/3 × 494/2048 ≈ 21) + 숫자 그림자 4 — Lv. 바닥선을 숫자 바닥선에 맞춘다
+		AddH(LevelRow, B.Text(TEXT("LevelBadgePrefix"), B.Num(46, 3, PlaqueInk), Hex(0xBFDDF7), FText::FromString(TEXT("Lv."))),
+			FMargin(0.f, 0.f, 10.f, 25.f), false, HAlign_Left, VAlign_Bottom);
+		UCommonTextBlock* LevelNumber = B.Text(TEXT("CurLevelText"), B.Num(134, 3, PlaqueInk), FLinearColor::White, FText::FromString(TEXT("3")));
+		LevelNumber->SetShadowOffset(FVector2D(0.f, 4.f));
+		LevelNumber->SetShadowColorAndOpacity(Hex(0x0A1A2E, 0.6f));
+		AddH(LevelRow, LevelNumber, FMargin(0.f), false, HAlign_Left, VAlign_Center);
 		// VFX 텍스처는 런타임에 DT_UIVFXTexture 에서 들어온다 — 저작 상태는 투명
 		UImage* Gloss = B.Image(TEXT("LevelBadgeGloss"), TextureBrush(nullptr, FVector2D(140.f, 236.f)));
 		Gloss->SetRenderOpacity(0.f);
@@ -1064,30 +1290,55 @@ namespace CGRHQAuthoring
 		AddH(HeroRow, HeroMain, FMargin(40.f, 0.f, 0.f, 0.f), true, HAlign_Fill, VAlign_Center);
 		UHorizontalBox* HeroTop = B.HBox(TEXT("HeroTopRow"));
 		AddV(HeroMain, HeroTop);
-		AddH(HeroTop, B.Text(TEXT("HeroTitleText"), B.Bold(40), Hex(0xF1F5FA), FText::FromString(TEXT("다음 레벨"))), FMargin(0.f), false, HAlign_Left, VAlign_Bottom);
-		AddH(HeroTop, B.Text(TEXT("HeroSubText"), B.Regular(34), Hex(0xA9BDD2), FText::FromString(TEXT("Lv.4까지"))), FMargin(14.f, 0.f, 0.f, 2.f), false, HAlign_Left, VAlign_Bottom);
+		AddH(HeroTop, B.Text(TEXT("HeroTitleText"), B.Bold(40), Hex(HQPal::Ivory), FText::FromString(TEXT("다음 레벨"))), FMargin(0.f), false, HAlign_Left, VAlign_Bottom);
+		AddH(HeroTop, B.Text(TEXT("HeroSubText"), B.Regular(34), Hex(HQPal::Sub), FText::FromString(TEXT("Lv.4까지"))), FMargin(14.f, 0.f, 0.f, 2.f), false, HAlign_Left, VAlign_Bottom);
 		AddH(HeroTop, B.Make<USpacer>(TEXT("HeroTopSpacer")), FMargin(0.f), true);
-		AddH(HeroTop, B.Text(TEXT("OverallProgressText"), B.Num(80), FLinearColor::White, FText::FromString(TEXT("81%")), ETextJustify::Right),
+		AddH(HeroTop, B.Text(TEXT("OverallProgressText"), B.Num(80), Hex(HQPal::SkyText), FText::FromString(TEXT("81%")), ETextJustify::Right),
 			FMargin(0.f), false, HAlign_Right, VAlign_Bottom);
 		USizeBox* BigBarSize = B.Size(TEXT("OverallBarSize"), 0.f, 40.f);
-		SetSizeChild(BigBarSize, MakeBar(B, TEXT("OverallProgressBar"), Hex(0x0E1B2A), Hex(0x0A1420), 3.f, 20.f, 5.f));
+		SetSizeChild(BigBarSize, MakeBar(B, TEXT("OverallProgressBar"), Hex(0x1A2438), Hex(HQPal::Sky, 0.28f), 3.f, 20.f, 5.f));
 		AddV(HeroMain, BigBarSize, FMargin(0.f, 18.f, 0.f, 0.f));
+		// 어떤 조건이 부족한지는 아래 조건 카드가 보여 준다 — 띠에는 달성 개수만
 		UHorizontalBox* HeroStatus = B.HBox(TEXT("HeroStatusRow"));
 		AddV(HeroMain, HeroStatus, FMargin(0.f, 18.f, 0.f, 0.f));
-		AddH(HeroStatus, B.Text(TEXT("HeroStatusText"), B.Bold(32), Hex(0xDCE6F1), FText::FromString(TEXT("조건 2 / 4 달성"))), FMargin(0.f), false, HAlign_Left, VAlign_Center);
-		AddH(HeroStatus, B.Text(TEXT("HeroMissingText"), B.Regular(30), Hex(0xA9BDD2), FText::FromString(TEXT("부족: 보유 자금 · 전체 직원"))),
-			FMargin(18.f, 0.f, 0.f, 0.f), true, HAlign_Left, VAlign_Center);
+		AddH(HeroStatus, B.Text(TEXT("HeroStatusText"), B.Bold(32), Hex(HQPal::Ivory), FText::FromString(TEXT("조건 2 / 4 달성"))), FMargin(0.f), true, HAlign_Left, VAlign_Center);
+
+		// 다음 해금 빌딩 — 글(해금 표·이름) 오른쪽에 빌딩 렌더. 내용은 런타임 UpdateNextBuilding 이 싣는다.
+		// 폭을 못 박아 두어 왼쪽 진행 글(100% 등)과 부딪히지 않는다 — 긴 이름은 글 칸 안에서 줄바꿈한다
+		USizeBox* NextSize = B.Size(TEXT("NextBuildingBox"), 500.f, 0.f);
+		AddH(HeroRow, NextSize, FMargin(28.f, 0.f, 0.f, 0.f), false, HAlign_Right, VAlign_Fill);
+		UOverlay* NextLayer = B.Overlay(TEXT("NextBuildingLayer"));
+		SetSizeChild(NextSize, NextLayer);
+		AddO(NextLayer, B.Image(TEXT("NextBuildingFloor"), TextureBrush(A.GlowOval, FVector2D(300.f, 60.f)), Hex(HQPal::Sky, 0.35f)),
+			FMargin(0.f, 0.f, -10.f, 4.f), HAlign_Right, VAlign_Bottom);
+		UHorizontalBox* NextRow = B.HBox(TEXT("NextBuildingRow"));
+		AddO(NextLayer, NextRow, FMargin(0.f), HAlign_Right, VAlign_Fill);
+		// 글 칸 250 + 사이 8 + 렌더 칸 240 = 500. 렌더 칸은 빌딩 양옆이 투명이라 글과 빌딩이 붙어 보이지 않는다
+		USizeBox* NextCaptionSize = B.Size(TEXT("NextBuildingCaptionSize"), 250.f, 0.f);
+		UVerticalBox* NextCaption = B.VBox(TEXT("NextBuildingCaption"));
+		SetSizeChild(NextCaptionSize, NextCaption, HAlign_Fill, VAlign_Center);
+		AddH(NextRow, NextCaptionSize, FMargin(0.f, 0.f, 8.f, 0.f), false, HAlign_Right, VAlign_Center);
+		UBorder* NextTag = B.Border(TEXT("NextBuildingTag"), Rounded(Hex(0x6FB6F2), 21.f), FMargin(16.f, 2.f), HAlign_Center, VAlign_Center);
+		NextTag->SetContent(B.Text(TEXT("NextBuildingTagText"), B.Num(30), Hex(0x0B2440), FText::FromString(TEXT("Lv.4 해금")), ETextJustify::Center));
+		AddV(NextCaption, NextTag, FMargin(0.f), false, HAlign_Right);
+		AddV(NextCaption, B.Text(TEXT("NextBuildingNameText"), B.Bold(36), Hex(HQPal::Ivory), FText::FromString(TEXT("아쿠아 오피스")), ETextJustify::Right, true),
+			FMargin(0.f, 12.f, 0.f, 0.f), false, HAlign_Fill);
+		USizeBox* NextImageSize = B.Size(TEXT("NextBuildingImageSize"), 240.f, 240.f);
+		SetSizeChild(NextImageSize, B.Image(TEXT("NextBuildingImage"), TextureBrush(A.Building, FVector2D(240.f, 240.f))));
+		AddH(NextRow, NextImageSize, FMargin(0.f), false, HAlign_Right, VAlign_Bottom);
 
 		// ---- 일반 레벨 본문 ----
 		UHorizontalBox* GrowthBody = B.HBox(TEXT("GrowthBody"));
-		AddV(Content, GrowthBody, FMargin(0.f, 22.f, 0.f, 0.f), true);
+		AddV(Content, GrowthBody, FMargin(0.f, HQSpace::Section, 0.f, 0.f), true);
 		UVerticalBox* CondColumn = B.VBox(TEXT("CondColumn"));
 		AddH(GrowthBody, CondColumn, FMargin(0.f), true);
-		AddV(CondColumn, SectionTitle(B, TEXT("CondTitleText"), NSLOCTEXT("HQ", "ConditionTitle", "레벨업 조건")), FMargin(0.f, 0.f, 0.f, 20.f));
+		AddV(CondColumn, SectionTitle(B, TEXT("CondTitleText"), NSLOCTEXT("HQ", "ConditionTitle", "레벨업 조건")), FMargin(0.f, 0.f, 0.f, HQSpace::TitleGap));
+		// 칸 여백은 카드 사이 간격의 절반씩 — 바깥쪽 절반은 음수 여백으로 상쇄해 열 가장자리에 붙인다
+		const FMargin CellPad(HQSpace::CardGapX * 0.5f, HQSpace::CardGapY * 0.5f);
 		UUniformGridPanel* Grid = B.Make<UUniformGridPanel>(TEXT("ConditionGrid"));
-		Grid->SetSlotPadding(FMargin(12.f, 10.f));
+		Grid->SetSlotPadding(CellPad);
 		Grid->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
-		AddV(CondColumn, Grid, FMargin(-12.f, -10.f, -12.f, -10.f), true);
+		AddV(CondColumn, Grid, FMargin(-CellPad.Left, -CellPad.Top, -CellPad.Right, -CellPad.Bottom), true);
 		struct FCond { const TCHAR* Name; UTexture2D* Icon; int32 Row; int32 Column; };
 		const FCond Conds[] = {
 			{ TEXT("Row_Cond_Money"), A.Money, 0, 0 },
@@ -1109,45 +1360,59 @@ namespace CGRHQAuthoring
 		}
 
 		USizeBox* RewardSize = B.Size(TEXT("RewardSize"), 612.f, 0.f);
-		AddH(GrowthBody, RewardSize, FMargin(28.f, 0.f, 0.f, 0.f), false, HAlign_Fill, VAlign_Fill);
+		AddH(GrowthBody, RewardSize, FMargin(HQSpace::CardGapX, 0.f, 0.f, 0.f), false, HAlign_Fill, VAlign_Fill);
 		UBorder* RewardFace = nullptr;
-		UBorder* RewardLip = B.Card(TEXT("RewardLip"), TEXT("RewardFace"), FVector4(24.f, 24.f, 24.f, 24.f), Hex(0xFAEED3), Hex(0xE0C68C), Hex(0xCDAE6B), RewardFace);
+		// 보상 카드 = 남색 면 + 하늘빛 테 — 흰 칸이 또렷이 뜬다
+		UBorder* RewardLip = B.Card(TEXT("RewardLip"), TEXT("RewardFace"), FVector4(24.f, 24.f, 24.f, 24.f), Hex(HQPal::NavyCard), Hex(HQPal::Sky, 0.35f), Hex(HQPal::NavyLip), RewardFace,
+			FMargin(2.f), 2.f);
 		SetSizeChild(RewardSize, RewardLip);
 		UOverlay* RewardLayer = B.Overlay(TEXT("RewardLayer"));
 		RewardFace->SetContent(RewardLayer);
-		AddO(RewardLayer, B.Image(TEXT("RewardSheen"), RoundedTexture(A.SheenV, FVector2D(8.f, 600.f), FVector4(21.f, 21.f, 21.f, 21.f)), Hex(0xFFF8EA)));
+		AddO(RewardLayer, B.Image(TEXT("RewardSheen"), RoundedTexture(A.SheenV, FVector2D(8.f, 600.f), FVector4(22.f, 22.f, 22.f, 22.f)), Hex(HQPal::NavyCardTop)));
 		UVerticalBox* RewardColumn = B.VBox(TEXT("RewardColumn"));
 		AddO(RewardLayer, RewardColumn);
-		UBorder* Band = B.Border(TEXT("RewardBand"), Rounded(Hex(0xF4E1B4), FVector4(21.f, 21.f, 0.f, 0.f)), FMargin(27.f, 0.f), HAlign_Left, VAlign_Center);
-		USizeBox* BandSize = B.Size(TEXT("RewardBandSize"), 0.f, 76.f);
-		SetSizeChild(BandSize, Band);
-		Band->SetContent(B.Text(TEXT("RewardTitleText"), B.Bold(34), Hex(0x5E4210), FText::FromString(TEXT("Lv.4 레벨업 보상"))));
+		// 제목 = 공용 제목줄처럼 양옆 보석 마름모 디바이더
+		UHorizontalBox* Band = B.HBox(TEXT("RewardBand"));
+		USizeBox* BandSize = B.Size(TEXT("RewardBandSize"), 0.f, 60.f);
+		SetSizeChild(BandSize, Band, HAlign_Center, VAlign_Center);
+		auto BandDivider = [&B](FName Name, bool bMirror)
+		{
+			USizeBox* Box = B.Size(*FString::Printf(TEXT("%sSize"), *Name.ToString()), 140.f, 0.f);
+			SetSizeChild(Box, MakeDivider(B, Name, bMirror), HAlign_Fill, VAlign_Center);
+			return Box;
+		};
+		AddH(Band, BandDivider(TEXT("RewardTitleDividerL"), false), FMargin(0.f, 0.f, 12.f, 0.f), false, HAlign_Right, VAlign_Center);
+		AddH(Band, B.Text(TEXT("RewardTitleText"), B.Bold(34), Hex(HQPal::SkyText), FText::FromString(TEXT("Lv.4 레벨업 보상")), ETextJustify::Center),
+			FMargin(0.f), false, HAlign_Center, VAlign_Center);
+		AddH(Band, BandDivider(TEXT("RewardTitleDividerR"), true), FMargin(12.f, 0.f, 0.f, 0.f), false, HAlign_Left, VAlign_Center);
 		AddV(RewardColumn, BandSize);
 		USizeBox* BandLine = B.Size(TEXT("RewardBandLine"), 0.f, 3.f);
-		SetSizeChild(BandLine, B.Image(TEXT("RewardBandLineImage"), SolidBrush(Hex(0xCDAE6B, 0.45f))));
+		SetSizeChild(BandLine, B.Image(TEXT("RewardBandLineImage"), SolidBrush(Hex(HQPal::Sky, 0.18f))));
 		AddV(RewardColumn, BandLine);
 		// 보상 칸 영역 — 목업 .slots(남는 높이 전부, 가운데 정렬 줄바꿈, 뒤 은은한 후광). 칸은 C++ 이 보상 수만큼 채운다
 		UOverlay* SlotArea = B.Overlay(TEXT("RewardSlotArea"));
-		AddO(SlotArea, B.Image(TEXT("RewardSlotGlow"), TextureBrush(A.GlowOval, FVector2D(560.f, 300.f)), Hex(0xFFF0C8, 0.9f)));
-		// 보상이 많아 칸이 영역보다 높아지면 아래 문구를 덮지 않게 통째로 줄인다(DownOnly — 평소엔 원래 크기).
-		// ScaleBox 안에서는 배치 폭이 아니라 원하는 크기를 받으므로 줄바꿈 폭을 카드 안쪽 폭(612 - 28x2)으로 못 박는다
+		AddO(SlotArea, B.Image(TEXT("RewardSlotGlow"), TextureBrush(A.GlowOval, FVector2D(560.f, 300.f)), Hex(HQPal::Sky, 0.10f)));
+		// 보상이 많아 칸이 영역보다 높아지면 레벨업 버튼을 덮지 않게 통째로 줄인다(DownOnly — 평소엔 원래 크기).
+		// ScaleBox 안에서는 배치 폭이 아니라 원하는 크기를 받으므로 줄바꿈 폭을 카드 안쪽 폭(612 - 24x2)으로 못 박는다
 		UScaleBox* SlotFit = B.Make<UScaleBox>(TEXT("RewardSlotFit"));
 		SlotFit->SetStretch(EStretch::ScaleToFit);
 		SlotFit->SetStretchDirection(EStretchDirection::DownOnly);
 		SlotFit->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
-		AddO(SlotArea, SlotFit, FMargin(28.f, 20.f, 28.f, 6.f), HAlign_Fill, VAlign_Fill);
+		AddO(SlotArea, SlotFit, FMargin(24.f, 22.f, 24.f, 14.f), HAlign_Fill, VAlign_Fill);
 		UWrapBox* SlotBox = B.Make<UWrapBox>(TEXT("RewardSlotBox"));
 		SlotBox->SetHorizontalAlignment(HAlign_Center);
-		SlotBox->SetInnerSlotPadding(FVector2D(26.f, 18.f));
+		// 실제 간격은 런타임 RewardSlotGap 이 넣는다(아래 패널 기본값) — 저작 미리보기용 같은 값
+		SlotBox->SetInnerSlotPadding(FVector2D(40.f, 20.f));
 		SlotBox->SetExplicitWrapSize(true);
-		SlotBox->SetWrapSize(556.f);
+		SlotBox->SetWrapSize(564.f);
 		SlotBox->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
-		SlotFit->SetContent(SlotBox);
+		// 칸 묶음은 제목 바로 아래에 붙인다 — 아래 빈칸은 칸을 눌렀을 때 뜨는 툴팁 자리다
+		if (UScaleBoxSlot* FitSlot = Cast<UScaleBoxSlot>(SlotFit->SetContent(SlotBox)))
+		{
+			FitSlot->SetHorizontalAlignment(HAlign_Center);
+			FitSlot->SetVerticalAlignment(VAlign_Top);
+		}
 		AddV(RewardColumn, SlotArea, FMargin(0.f), true);
-		// 줄바꿈 폭을 카드 안쪽 폭(612 - 36x2)으로 못 박는다 — C++ 이 이 폭으로 재서 괄호 설명을 통째로 다음 줄로 넘긴다
-		UCommonTextBlock* Unlock = B.Text(TEXT("UnlockText"), B.Bold(38), Hex(0x5E4210), FText::FromString(TEXT("세계지도 개방 (채광 · 무역)")), ETextJustify::Center);
-		Unlock->SetWrapTextAt(540.f);
-		AddV(RewardColumn, Unlock, FMargin(36.f, 6.f, 36.f, 26.f), false, HAlign_Fill, VAlign_Center);
 		USizeBox* ActSize = B.Size(TEXT("CTAButtonSize"), 0.f, 132.f);
 		UOverlay* Act = B.Overlay(TEXT("CTAStack"));
 		Act->SetClipping(EWidgetClipping::ClipToBounds);
@@ -1162,8 +1427,8 @@ namespace CGRHQAuthoring
 
 		// ---- 최고 레벨 본문 ----
 		UVerticalBox* MaxBody = B.VBox(TEXT("MaxBody"));
-		AddV(Content, MaxBody, FMargin(0.f, 22.f, 0.f, 0.f), true);
-		AddV(MaxBody, SectionTitle(B, TEXT("MaxTitleText"), NSLOCTEXT("HQ", "LevelRecordTitle", "레벨별 해금 기록")), FMargin(0.f, 0.f, 0.f, 20.f));
+		AddV(Content, MaxBody, FMargin(0.f, HQSpace::Section, 0.f, 0.f), true);
+		AddV(MaxBody, SectionTitle(B, TEXT("MaxTitleText"), NSLOCTEXT("HQ", "LevelRecordTitle", "레벨별 해금 기록")), FMargin(0.f, 0.f, 0.f, HQSpace::TitleGap));
 		AddV(MaxBody, B.HBox(TEXT("LevelStepBox")), FMargin(0.f), true);
 		MaxBody->SetVisibility(ESlateVisibility::Collapsed);
 		return Page;
@@ -1174,7 +1439,7 @@ namespace CGRHQAuthoring
 		const FAssets& A = *B.A;
 		UVerticalBox* Content = nullptr;
 		UWidget* Page = PageShell(B, TEXT("Operations"), Content);
-		AddV(Content, SectionTitle(B, TEXT("OverviewTitleText"), NSLOCTEXT("HQ", "CompanyOverviewTitle", "회사 현황")), FMargin(0.f, 0.f, 0.f, 20.f));
+		AddV(Content, SectionTitle(B, TEXT("OverviewTitleText"), NSLOCTEXT("HQ", "CompanyOverviewTitle", "회사 현황")), FMargin(0.f, 0.f, 0.f, HQSpace::TitleGap));
 		UHorizontalBox* Kpis = B.HBox(TEXT("KpiRow"));
 		AddV(Content, Kpis);
 		struct FKpi { const TCHAR* Name; const TCHAR* Label; UTexture2D* Icon; };
@@ -1192,15 +1457,17 @@ namespace CGRHQAuthoring
 			if (!Cell) continue;
 			if (LabelProperty) LabelProperty->SetPropertyValue_InContainer(Cell, FText::FromString(KpiDefs[Index].Label));
 			if (IconProperty) IconProperty->SetObjectPropertyValue_InContainer(Cell, KpiDefs[Index].Icon);
-			AddH(Kpis, Cell, FMargin(Index == 0 ? 0.f : 12.f, 0.f, Index == 3 ? 0.f : 12.f, 0.f), true);
+			const float HalfGap = HQSpace::CardGapX * 0.5f;
+			AddH(Kpis, Cell, FMargin(Index == 0 ? 0.f : HalfGap, 0.f, Index == 3 ? 0.f : HalfGap, 0.f), true);
 		}
 		UHorizontalBox* TitleRow = B.HBox(TEXT("IndustryTitleRow"));
 		USizeBox* TitleSize = B.Size(TEXT("IndustryTitleSize"), 0.f, 48.f);
 		SetSizeChild(TitleSize, TitleRow, HAlign_Left, VAlign_Center);
-		AddH(TitleRow, B.Text(TEXT("IndustryTitleText"), B.Bold(36), Hex(0x16202C), NSLOCTEXT("HQ", "IndustryTitle", "업종별 운영")), FMargin(0.f), false, HAlign_Left, VAlign_Bottom);
-		AddH(TitleRow, B.Text(TEXT("IndustryCountText"), B.Regular(30), Hex(0x5A6B7D), FText::FromString(TEXT("진출 2 / 4"))),
+		AddH(TitleRow, B.Text(TEXT("IndustryTitleText"), B.Bold(36), Hex(HQPal::OnBoard), NSLOCTEXT("HQ", "IndustryTitle", "업종별 운영")), FMargin(0.f), false, HAlign_Left, VAlign_Bottom);
+		AddH(TitleRow, B.Text(TEXT("IndustryCountText"), B.Regular(30), Hex(HQPal::OnBoardMute), FText::FromString(TEXT("진출 2 / 4"))),
 			FMargin(18.f, 0.f, 0.f, 3.f), false, HAlign_Left, VAlign_Bottom);
-		AddV(Content, TitleSize, FMargin(0.f, 22.f, 0.f, 20.f));
+		AddH(TitleRow, MakeDivider(B, TEXT("IndustryTitleDivider"), true), FMargin(18.f, 0.f, 0.f, 0.f), false, HAlign_Left, VAlign_Center);
+		AddV(Content, TitleSize, FMargin(0.f, HQSpace::Section, 0.f, HQSpace::TitleGap));
 		AddV(Content, B.HBox(TEXT("IndustryCardBox")), FMargin(0.f), true);
 		return Page;
 	}
@@ -1212,8 +1479,9 @@ namespace CGRHQAuthoring
 		UHorizontalBox* Header = B.HBox(TEXT("ListHeaderRow"));
 		USizeBox* HeaderSize = B.Size(TEXT("ListHeaderSize"), 0.f, 84.f);
 		SetSizeChild(HeaderSize, Header);
-		AddH(Header, B.Text(TEXT("ListHeaderText"), B.Bold(40), Hex(0x16202C), FText::FromString(TEXT("보유 빌딩 7개"))), FMargin(0.f), true, HAlign_Left, VAlign_Center);
-		UBorder* SortPill = B.Border(TEXT("SortPill"), Rounded(Hex(0x262A30), 44.f, Hex(0x15171A), 3.f), FMargin(8.f), HAlign_Fill, VAlign_Center);
+		AddH(Header, B.Text(TEXT("ListHeaderText"), B.Bold(40), Hex(HQPal::OnBoard), FText::FromString(TEXT("보유 빌딩 7개"))), FMargin(0.f), false, HAlign_Left, VAlign_Center);
+		AddH(Header, MakeDivider(B, TEXT("ListHeaderDivider"), true), FMargin(18.f, 0.f, 0.f, 0.f), true, HAlign_Left, VAlign_Center);
+		UBorder* SortPill = B.Border(TEXT("SortPill"), Rounded(Hex(HQPal::Rail), 44.f, Hex(HQPal::Sky, 0.25f), 3.f), FMargin(8.f), HAlign_Fill, VAlign_Center);
 		UHorizontalBox* SortRow = B.HBox(TEXT("SortRow"));
 		SortPill->SetContent(SortRow);
 		for (UButtonWidget* Sort : {SortLevel, SortIncome, SortEmployee})
@@ -1226,7 +1494,8 @@ namespace CGRHQAuthoring
 		UHorizontalBox* Cols = B.HBox(TEXT("ListColumnRow"));
 		USizeBox* ColsSize = B.Size(TEXT("ListColumnSize"), 0.f, 44.f);
 		SetSizeChild(ColsSize, Cols);
-		const FLinearColor Mute = Hex(0x5A6B7D);
+		// 남색 보드 위 열 이름·안내
+		const FLinearColor Mute = Hex(HQPal::OnBoardMute);
 		AddH(Cols, B.Text(TEXT("ColBuilding"), B.Bold(28), Mute, NSLOCTEXT("HQ", "ColBuilding", "빌딩")), FMargin(150.f, 0.f, 0.f, 0.f), true, HAlign_Left, VAlign_Center);
 		auto Col = [&](const TCHAR* Name, float Width, const FText& Label)
 		{
@@ -1262,6 +1531,12 @@ namespace CGRHQAuthoring
 			UE_LOG(LogTemp, Error, TEXT("[HQAuthor] HQ panel or child classes missing (build children first)"));
 			return false;
 		}
+		// 스타일 BP 생성·컴파일·저장은 가비지 컬렉션을 부를 수 있다 — 부모에서 뗀 보존 위젯은 트리 참조가 없어 수거되므로
+		// 위젯을 떼기 전에 끝낸다
+		const TSubclassOf<UCommonButtonStyle> RailStyle = BuildRailStyle(Assets);
+		const TSubclassOf<UCommonButtonStyle> LevelUpStyle = BuildLevelUpStyle();
+		if (!RailStyle || !LevelUpStyle) return false;
+
 		UWidgetTree* Tree = Blueprint->WidgetTree;
 		UWidgetSwitcher* Switcher = Cast<UWidgetSwitcher>(Tree->FindWidget(TEXT("ContentSwitcher")));
 		if (!Switcher)
@@ -1315,11 +1590,16 @@ namespace CGRHQAuthoring
 		}
 
 		FBuilder B{Tree, &Assets};
-		ReorderRailTabs(Tree, B);
+		ReorderRailTabs(Tree, B, RailStyle);
 		Switcher->AddChild(BuildGrowthPage(B, LevelUpButton, Shine, CondClass, CostClass));
 		Switcher->AddChild(BuildOperationsPage(B, KpiClass));
 		Switcher->AddChild(BuildBuildingsPage(B, ListScroll, SortLevel, SortIncome, SortEmployee, Hint));
 		Switcher->SetActiveWidgetIndex(0);
+		// 레벨업 버튼 스타일은 인스턴스 값 — 기존 버튼을 옮겨 왔든 새로 만들었든 여기서 싣는다
+		if (UCostActionButtonWidget* CostButton = Cast<UCostActionButtonWidget>(Tree->FindWidget(TEXT("LevelUpButton"))))
+		{
+			CostButton->ButtonStyleClass = LevelUpStyle;
+		}
 
 		if (!Compile(Blueprint)) return false;
 		// 해금 표에 그림 열이 없는 보상(랜덤 보상·세계지도)의 아이콘은 패널 기본값에 싣는다
@@ -1335,6 +1615,11 @@ namespace CGRHQAuthoring
 			Defaults->Modify();
 			RandomProperty->SetObjectPropertyValue_InContainer(Defaults, Assets.RandomReward);
 			WorldMapProperty->SetObjectPropertyValue_InContainer(Defaults, Assets.WorldMapReward);
+			// 보상 칸 사이(칸 3개일 때) — 큰 칸 160 세 개가 카드 안쪽 폭 564 한 줄에 든다. 4개 이상은 칸 터치 여백이 간격이다
+			if (FStructProperty* GapProperty = FindFProperty<FStructProperty>(UHQManagePanelWidget::StaticClass(), TEXT("RewardSlotGap")))
+			{
+				*GapProperty->ContainerPtrToValuePtr<FVector2D>(Defaults) = FVector2D(40.f, 20.f);
+			}
 		}
 		return Compile(Blueprint) && SaveAsset(Blueprint);
 	}
@@ -1783,6 +2068,9 @@ namespace CGRHQAuthoring
 		FConsoleCommandWithArgsDelegate::CreateStatic(&SyncIndustryLevels));
 	static FAutoConsoleCommand BuildCommand(TEXT("CGR.HQ.BuildWidgets"), TEXT("Author HQ 3-tab widget trees from the approved mockup"),
 		FConsoleCommandWithArgsDelegate::CreateStatic(&BuildWidgets));
+	static FAutoConsoleCommand PanelRailCommand(TEXT("CGR.UI.BuildPanelRail"),
+		TEXT("Create/refresh the shared rail tab style CUI_Style2_TabButton_PanelRail (selected face T_UI_PanelRailSelected)"),
+		FConsoleCommandWithArgsDelegate::CreateStatic(&BuildPanelRail));
 }
 
 #endif

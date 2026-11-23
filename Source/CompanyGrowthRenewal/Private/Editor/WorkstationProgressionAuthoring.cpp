@@ -32,6 +32,12 @@ namespace WorkstationProgressionAuthoring
 			UE_LOG(LogTemp, Error, TEXT("[WorkstationAuthoring] Missing or incompatible table / promotion WBP"));
 			return;
 		}
+		// 이 에디터에 남은 미저장 편집까지 비교 기준이 되어 같이 저장되지 않게 한다
+		if (Table->GetOutermost()->IsDirty())
+		{
+			UE_LOG(LogTemp, Error, TEXT("[WorkstationAuthoring] DT_WidgetClass has unsaved changes; save or discard them first"));
+			return;
+		}
 		TMap<FName, FWidgetDataTable> Before;
 		for (const auto& Entry : Table->GetRowMap())
 		{

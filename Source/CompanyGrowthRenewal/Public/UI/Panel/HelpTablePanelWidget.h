@@ -67,7 +67,7 @@ protected:
 	UPROPERTY(meta = (BindWidgetOptional))
 	TObjectPtr<UCommonTextBlock> FootnoteText = nullptr;
 
-	// UI_PotentialOdds 와 같은 부품을 쓴다 ― 확률 표 화면 둘이 서로 다른 닫기를 가지면 안 된다
+	// 공용 확률 정보 창과 같은 닫기 부품을 쓴다 ― 표 화면끼리 서로 다른 닫기를 가지면 안 된다
 	UPROPERTY(meta = (BindWidgetOptional))
 	TObjectPtr<UCloseButtonWidget> UIE_CloseButton = nullptr;
 
@@ -85,6 +85,7 @@ private:
 	void HandleAxisChanged(UCommonButtonBase* Button, int32 Index);
 
 	void RebuildAxisTabs();
+	void ReleaseAxisGroup();
 	void RefreshPager();
 	void RefreshRows();
 

@@ -3,18 +3,25 @@
 
 namespace
 {
-	/** 직원 1명이 한 직능에 내는 파워. 잠재·장비·스탯은 넣지 않는다(설계 §1.1). */
-	float SoloPower(const FEmployeeInstance& Employee, EProductionDiscipline Discipline)
-	{
-		const float Base = UEmployeeTypeHelper::CalculateBaseOutput(Employee.Level);
-		const float Affinity = UOfficeStageProgressManager::DisciplineAffinity(FSideContentRules::GetDisciplinePoints(Employee, Discipline));
-		const float StarMul = 1.0f + FSideContentRules::StarBonusPerLevel * static_cast<float>(Employee.EnhancementLevel);
-		return Base * Affinity * StarMul;
-	}
-
 	const FEmployeeInstance* FindByID(const TArray<FEmployeeInstance>& Roster, int32 EmployeeID)
 	{
 		return Roster.FindByPredicate([EmployeeID](const FEmployeeInstance& E) { return E.EmployeeID == EmployeeID; });
+	}
+
+	// [Lo, Hi] 균등 추첨. int32 로 표현되는 구간은 FRandomStream::RandRange 를 그대로 써서 같은 시드의 결과를 유지하고,
+	// 그보다 넓은 구간만 GetFraction 1회로 int64 폭에서 뽑는다(난수 소비량은 두 경로 모두 1회).
+	int64 RandRangeInt64(FRandomStream& Rng, int64 Lo, int64 Hi)
+	{
+		if (Lo >= MIN_int32 && Hi <= MAX_int32 && Hi - Lo < MAX_int32)
+		{
+			return static_cast<int64>(Rng.RandRange(static_cast<int32>(Lo), static_cast<int32>(Hi)));
+		}
+
+		// 부호 없는 폭으로 계산해 Hi - Lo 가 int64 를 넘는 경우에도 넘치지 않는다
+		const uint64 Span = static_cast<uint64>(Hi) - static_cast<uint64>(Lo);
+		const double Scaled = static_cast<double>(Rng.GetFraction()) * (static_cast<double>(Span) + 1.0);
+		const uint64 Offset = FMath::Min(static_cast<uint64>(Scaled), Span);
+		return static_cast<int64>(static_cast<uint64>(Lo) + Offset);
 	}
 }
 
@@ -27,6 +34,14 @@ int32 FSideContentRules::GetDisciplinePoints(const FEmployeeInstance& Employee, 
 bool FSideContentRules::IsBusy(const FEmployeeInstance& Employee, int64 NowUnix)
 {
 	return UEmployeeTypeHelper::IsOnBusinessTrip(Employee, NowUnix);
+}
+
+float FSideContentRules::SoloPower(const FEmployeeInstance& Employee, EProductionDiscipline Discipline)
+{
+	const float Base = UEmployeeTypeHelper::CalculateBaseOutput(Employee.Level);
+	const float Affinity = UOfficeStageProgressManager::DisciplineAffinity(GetDisciplinePoints(Employee, Discipline));
+	const float StarMul = 1.0f + StarBonusPerLevel * static_cast<float>(Employee.EnhancementLevel);
+	return Base * Affinity * StarMul;
 }
 
 void FSideContentRules::ComputeTeamPower(const TArray<FEmployeeInstance>& Roster, const TArray<int32>& TeamIDs, TArray<float>& OutPower)
@@ -201,9 +216,7 @@ TArray<FMissionReward> FSideContentRules::RollLoot(const TArray<FSideDungeonLoot
 		if (Chosen->ResourceType != EResourceType::None)
 		{
 			Reward.ResourceType = Chosen->ResourceType;
-			const int32 Lo = static_cast<int32>(FMath::Min(Chosen->ResourceAmountMin, Chosen->ResourceAmountMax));
-			const int32 Hi = static_cast<int32>(FMath::Max(Chosen->ResourceAmountMin, Chosen->ResourceAmountMax));
-			Reward.Amount = static_cast<int64>(Rng.RandRange(Lo, Hi));
+			Reward.Amount = RandRangeInt64(Rng, FMath::Min(Chosen->ResourceAmountMin, Chosen->ResourceAmountMax), FMath::Max(Chosen->ResourceAmountMin, Chosen->ResourceAmountMax));
 		}
 
 		const bool bHasItem = (Reward.ItemType != EItemType::None && Reward.ItemAmount > 0);
@@ -212,4 +225,165 @@ TArray<FMissionReward> FSideContentRules::RollLoot(const TArray<FSideDungeonLoot
 	}
 
 	return Result;
+}
+
+float FSideContentRules::RoundSkylinePower(float Power)
+{
+	return FMath::RoundToFloat(Power);
+}
+
+float FSideContentRules::SkylineConditionBonus(float AcePower, float ConditionMul)
+{
+	return FMath::RoundToFloat(AcePower * FMath::Max(ConditionMul - 1.f, 0.f));
+}
+
+TArray<FSkylineAce> FSideContentRules::SelectIndustryAces(const TArray<FEmployeeInstance>& Candidates, ECompanyType Industry, int32 SlotCount)
+{
+	TArray<FSkylineAce> Aces;
+	const int32 NumSlots = FMath::Max(SlotCount, 0);
+	Aces.SetNum(NumSlots);
+
+	TArray<int32> AceLevels;
+	AceLevels.Init(0, NumSlots);
+
+	for (int32 SlotIndex = 0; SlotIndex < NumSlots; ++SlotIndex)
+	{
+		Aces[SlotIndex].Slot = SlotIndex;
+		Aces[SlotIndex].Industry = Industry;
+	}
+
+	for (const FEmployeeInstance& Employee : Candidates)
+	{
+		const int32 PrimarySlot = GetPrimaryDisciplineSlot(Employee);
+		if (!Aces.IsValidIndex(PrimarySlot)) continue;
+
+		const float Power = SoloPower(Employee, static_cast<EProductionDiscipline>(PrimarySlot));
+		FSkylineAce& Ace = Aces[PrimarySlot];
+
+		bool bBetter = Ace.IsEmpty() || Power > Ace.Power;
+		if (!bBetter && Power == Ace.Power)
+		{
+			const int32 AceLevel = AceLevels[PrimarySlot];
+			bBetter = Employee.Level > AceLevel || (Employee.Level == AceLevel && Employee.EmployeeID < Ace.EmployeeID);
+		}
+		if (!bBetter) continue;
+
+		Ace.EmployeeID = Employee.EmployeeID;
+		Ace.Power = Power;
+		AceLevels[PrimarySlot] = Employee.Level;
+	}
+
+	// 선발은 원래 값으로 비교하고(동률 판정 보존) 칸 값만 정수로 고정한다
+	for (FSkylineAce& Ace : Aces) Ace.Power = RoundSkylinePower(Ace.Power);
+	return Aces;
+}
+
+TArray<FSkylineAce> FSideContentRules::SelectCollabBuildings(const TArray<FEmployeeInstance>& Candidates, const TMap<int32, ECompanyType>& BuildingIndustry, const TArray<ECompanyType>& Industries)
+{
+	struct FBuildingSum
+	{
+		float Power = 0.f;
+		int32 Members = 0;
+		int32 WeakestID = INDEX_NONE;
+		float WeakestPower = 0.f;
+	};
+
+	TMap<int32, FBuildingSum> Sums;
+	for (const FEmployeeInstance& Employee : Candidates)
+	{
+		if (!BuildingIndustry.Contains(Employee.AssignedBuildingIndex)) continue;
+		const int32 PrimarySlot = GetPrimaryDisciplineSlot(Employee);
+		if (PrimarySlot == INDEX_NONE) continue;
+
+		const float Power = SoloPower(Employee, static_cast<EProductionDiscipline>(PrimarySlot));
+		FBuildingSum& Sum = Sums.FindOrAdd(Employee.AssignedBuildingIndex);
+		Sum.Power += Power;
+		++Sum.Members;
+		if (Sum.WeakestID == INDEX_NONE || Power < Sum.WeakestPower || (Power == Sum.WeakestPower && Employee.EmployeeID < Sum.WeakestID))
+		{
+			Sum.WeakestID = Employee.EmployeeID;
+			Sum.WeakestPower = Power;
+		}
+	}
+
+	TArray<FSkylineAce> Teams;
+	Teams.SetNum(Industries.Num());
+	for (int32 Index = 0; Index < Industries.Num(); ++Index)
+	{
+		FSkylineAce& Team = Teams[Index];
+		Team.Slot = Index;
+		Team.Industry = Industries[Index];
+
+		const FBuildingSum* Best = nullptr;
+		int32 BestBuilding = INDEX_NONE;
+		for (const TPair<int32, FBuildingSum>& Pair : Sums)
+		{
+			if (BuildingIndustry.FindChecked(Pair.Key) != Team.Industry) continue;
+			const FBuildingSum& Sum = Pair.Value;
+			const bool bBetter = !Best || Sum.Power > Best->Power
+				|| (Sum.Power == Best->Power && (Sum.Members > Best->Members || (Sum.Members == Best->Members && Pair.Key < BestBuilding)));
+			if (!bBetter) continue;
+			Best = &Sum;
+			BestBuilding = Pair.Key;
+		}
+		if (!Best) continue;
+
+		Team.BuildingIndex = BestBuilding;
+		Team.Power = RoundSkylinePower(Best->Power);
+		Team.MemberCount = Best->Members;
+		Team.EmployeeID = Best->WeakestID;
+	}
+	return Teams;
+}
+
+float FSideContentRules::SkylineRequirement(const FSkylineCurve& Curve, int32 Floor)
+{
+	if (Floor < 1 || Floor > Curve.MaxFloor) return 0.f;
+
+	const float Base = Curve.Base * FMath::Pow(Curve.Mul, static_cast<float>(Floor - 1));
+	// 버림 — 소수 요구치(10.75)가 정수 팀(10)을 1 미만 차로 막지 않게, 보이는 숫자와 판정 숫자를 같게
+	return FMath::FloorToFloat(IsSkylineBoss(Curve, Floor) ? Base * Curve.BossMul : Base);
+}
+
+bool FSideContentRules::IsSkylineBoss(const FSkylineCurve& Curve, int32 Floor)
+{
+	return Floor >= 1 && Curve.BossEvery > 0 && (Floor % Curve.BossEvery) == 0;
+}
+
+TArray<FSkylineFloorBeat> FSideContentRules::SimulateSkylineClimb(const TArray<FSkylineAce>& Aces, const FSkylineCurve& Curve, int32 FromFloor, FRandomStream& Rng, const TArray<FName>& TenantPool)
+{
+	float TeamPower = 0.f;
+	TArray<int32> ConditionCandidates;
+	for (int32 Index = 0; Index < Aces.Num(); ++Index)
+	{
+		TeamPower += Aces[Index].Power;
+		if (!Aces[Index].IsEmpty()) ConditionCandidates.Add(Index);
+	}
+	TArray<FSkylineFloorBeat> Beats;
+	for (int32 Floor = FMath::Max(FromFloor, 0) + 1; Floor <= Curve.MaxFloor; ++Floor)
+	{
+		FSkylineFloorBeat& Beat = Beats.AddDefaulted_GetRef();
+		Beat.Floor = Floor;
+		Beat.bBoss = IsSkylineBoss(Curve, Floor);
+		Beat.Requirement = SkylineRequirement(Curve, Floor);
+		Beat.EffectivePower = TeamPower;
+
+		if (!Beat.bBoss)
+		{
+			if (ConditionCandidates.Num() > 0)
+			{
+				Beat.ConditionAceIndex = ConditionCandidates[Rng.RandRange(0, ConditionCandidates.Num() - 1)];
+				Beat.EffectivePower += SkylineConditionBonus(Aces[Beat.ConditionAceIndex].Power, Curve.ConditionMul);
+			}
+			if (TenantPool.Num() > 0)
+			{
+				Beat.TenantRow = TenantPool[Rng.RandRange(0, TenantPool.Num() - 1)];
+			}
+		}
+
+		// 요구치 0 = 곡선 값이 비었다(DT 누락) — 공짜로 올려 보내지 않고 그 층에서 멈춘다
+		Beat.bPassed = Beat.Requirement > 0.f && Beat.EffectivePower >= Beat.Requirement;
+		if (!Beat.bPassed) break;
+	}
+	return Beats;
 }

@@ -6,6 +6,7 @@
 #include "UI/Element/Gacha/GachaRevealBoxWidget.h"
 #include "UI/Element/Gacha/GachaRevealFXLayer.h"
 #include "UI/UISoundTags.h"
+#include "UI/UIBase.h"
 #include "Enum/WidgetType.h"
 #include "Enum/LootBoxRarity.h"
 #include "Enum/SoundCategory.h"
@@ -45,9 +46,13 @@ namespace GachaRevealWidgetDetail
 	constexpr float SpotTop = 330.f;
 	FGachaRevealRect SpotlightRect(float StageWidth, bool bSingle)
 	{
-		return bSingle
-			? FGachaRevealRect{ StageWidth / 2.f - 360.f, 450.f, 220.f, 220.f }
-			: FGachaRevealRect{ StageWidth / 2.f - SpotOffsetX, SpotTop, SpotSize, SpotSize };
+		if (bSingle)
+		{
+			const float CardSize = GachaRevealModel::SingleCardSize * 1.1f;
+			return { StageWidth / 2.f - GachaRevealModel::SingleCardRightOffset - CardSize,
+				GachaRevealModel::SingleCardCenterY - CardSize * 0.5f, CardSize, CardSize };
+		}
+		return { StageWidth / 2.f - SpotOffsetX, SpotTop, SpotSize, SpotSize };
 	}
 	constexpr float FlapLongestMs = 320.f; // 시안 LID.B.ms ― 앞 날개(300)는 같은 프레임 열을 20ms 늦게 끝낸다(Task 8 §우려 6)
 	constexpr float CloseFadeMs = GT::CloseFade;
@@ -182,6 +187,7 @@ void UGachaRevealPresentationWidget::NativeConstruct()
 
 void UGachaRevealPresentationWidget::NativeDestruct()
 {
+	StopOpeningSound();
 	// 파괴로 끝나도 닫힘 통지는 반드시 간다 ― 패널이 뽑기 단추 잠금을 풀 수 있게
 	if (IsPresentationOpen() && !bCloseNotified)
 	{
@@ -202,7 +208,6 @@ void UGachaRevealPresentationWidget::NativeDestruct()
 	if (SortGradeControl.IsValid()) { SortGradeControl->OnClicked().RemoveAll(this); }
 	if (SortOrderControl.IsValid()) { SortOrderControl->OnClicked().RemoveAll(this); }
 	if (EquipControl.IsValid()) { EquipControl->OnClicked().RemoveAll(this); }
-	if (SingleEquipControl.IsValid()) { SingleEquipControl->OnClicked().RemoveAll(this); }
 	if (ActiveTooltip)
 	{
 		ActiveTooltip->RemoveFromParent();
@@ -222,6 +227,7 @@ void UGachaRevealPresentationWidget::NativeDestruct()
 
 void UGachaRevealPresentationWidget::NativeOnDeactivated()
 {
+	StopOpeningSound();
 	Super::NativeOnDeactivated();
 	// 남이 비활성화해도(스택 정리·레벨 전환) 닫기 경로를 거쳐 실행기를 비운다 ― 안 비우면 다음 Setup 이 영영 거절된다
 	if (!bClosing && Runner.IsRunning())
@@ -267,11 +273,9 @@ void UGachaRevealPresentationWidget::ResolveExtraWidgets()
 	SortGradeControl = Cast<UButtonWidget>(Find(TEXT("SortGradeButton")));
 	SortOrderControl = Cast<UButtonWidget>(Find(TEXT("SortOrderButton")));
 	EquipControl = Cast<UButtonWidget>(Find(TEXT("EquipButton")));
-	SingleEquipControl = Cast<UButtonWidget>(Find(TEXT("SingleEquipButton")));
 	if (SortGradeControl.IsValid()) { SortGradeControl->OnClicked().RemoveAll(this); SortGradeControl->OnClicked().AddUObject(this, &UGachaRevealPresentationWidget::OnSortGradeClicked); }
 	if (SortOrderControl.IsValid()) { SortOrderControl->OnClicked().RemoveAll(this); SortOrderControl->OnClicked().AddUObject(this, &UGachaRevealPresentationWidget::OnSortOrderClicked); }
 	if (EquipControl.IsValid()) { EquipControl->OnClicked().RemoveAll(this); EquipControl->OnClicked().AddUObject(this, &UGachaRevealPresentationWidget::OnEquipClicked); }
-	if (SingleEquipControl.IsValid()) { SingleEquipControl->OnClicked().RemoveAll(this); SingleEquipControl->OnClicked().AddUObject(this, &UGachaRevealPresentationWidget::OnEquipClicked); }
 }
 
 const UTableManagerSubsystem* UGachaRevealPresentationWidget::ResolveTables() const
@@ -490,6 +494,8 @@ void UGachaRevealPresentationWidget::BeginReveal(EGachaRevealKind InKind, EGacha
 		BoxWidget->SetVisibility(bReduce ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
 	}
 	CreateDealtCards();
+	// 접힌 채로 미리 채워 둔다 ― 카드 그림 동기 로드가 Settle 첫 프레임(칸이 날아드는 순간)에 걸리지 않게
+	ConfigureBestPanel();
 	TallyCounts.Init(0, GachaRevealModel::MaxGrade + 1);
 	TallyBumpClockMs.Init(-1.f, GachaRevealModel::MaxGrade + 1);
 	if (!bReduce)
@@ -510,6 +516,8 @@ void UGachaRevealPresentationWidget::ResetStage()
 	bHandCutDone = false;
 	HandRealMs = 0.f;
 	DealClockStartMs = LidClockStartMs = SpotlightReleaseClockMs = SettleClockStartMs = ResultClockStartMs = InfoClockMs = -1.f;
+	bResultGaugeSettled = false;
+	BestCardFilledIndex = INDEX_NONE;
 	CurrentBox = FBoxPose();
 	auto Show = [](UWidget* Widget, ESlateVisibility NewVisibility, float Opacity)
 	{
@@ -565,13 +573,13 @@ void UGachaRevealPresentationWidget::ResetStage()
 	for (int32 Grade = 0; Grade <= GachaRevealModel::MaxGrade; ++Grade)
 	{
 		if (TallyCellWidgets.IsValidIndex(Grade) && TallyCellWidgets[Grade]) { TallyCellWidgets[Grade]->SetRenderOpacity(1.f); }
-		if (TallyLatinTexts.IsValidIndex(Grade) && TallyLatinTexts[Grade]) { TallyLatinTexts[Grade]->SetRenderOpacity(.4f); }
-		if (TallyKoreanTexts.IsValidIndex(Grade) && TallyKoreanTexts[Grade]) { TallyKoreanTexts[Grade]->SetRenderOpacity(.4f); }
+		if (TallyLatinTexts.IsValidIndex(Grade) && TallyLatinTexts[Grade]) { TallyLatinTexts[Grade]->SetRenderOpacity(.72f); }
+		if (TallyKoreanTexts.IsValidIndex(Grade) && TallyKoreanTexts[Grade]) { TallyKoreanTexts[Grade]->SetRenderOpacity(.72f); }
 		if (TallyCountTexts.IsValidIndex(Grade) && TallyCountTexts[Grade])
 		{
 			TallyCountTexts[Grade]->SetText(FText::AsNumber(0));
 			TallyCountTexts[Grade]->SetColorAndOpacity(FSlateColor(FLinearColor::White));
-			TallyCountTexts[Grade]->SetRenderOpacity(.28f);
+			TallyCountTexts[Grade]->SetRenderOpacity(.55f);
 			TallyCountTexts[Grade]->SetRenderScale(FVector2D(1.f));
 		}
 	}
@@ -738,10 +746,35 @@ void UGachaRevealPresentationWidget::StepTick(float DeltaSeconds)
 void UGachaRevealPresentationWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTime)
 {
 	Super::NativeTick(MyGeometry, InDeltaTime);
+	if (UAudioComponent* Audio = OpeningAudio.Get())
+	{
+		if (USoundManagerSubsystem* Sounds = GetGameInstance() ? GetGameInstance()->GetSubsystem<USoundManagerSubsystem>() : nullptr)
+			Audio->SetVolumeMultiplier(Sounds->GetFinalVolume(ESoundCategory::UI, OpeningVolume));
+	}
 	const float Width = MyGeometry.GetLocalSize().X;
 	if (Width > 1.f)
 	{
+		const bool bWidthChanged = !FMath::IsNearlyEqual(LastGeometryWidth, Width, 0.5f);
 		LastGeometryWidth = Width;
+		if (bWidthChanged && !Entries.IsEmpty())
+		{
+			if (ResultClockStartMs >= 0.f || SettleClockStartMs >= 0.f)
+			{
+				ApplySettledLayout(false);
+				// 뷰포트 재배치는 즉시 완료하고 이전 폭을 향한 보간을 남기지 않는다.
+				for (FCardMotion& Motion : CardMotion) { Motion.SettleFrom = Motion.Cell; }
+				SortMoveStartMs = -1.f;
+				ConfigureResultDetails();
+			}
+			else
+			{
+				const TArray<FGachaRevealRect> Slots = GachaRevealModel::ComputeSlots(Entries.Num(), FMath::RoundToFloat(Width), false);
+				for (int32 Index = 0; Index < CardMotion.Num() && Index < Slots.Num(); ++Index)
+				{
+					CardMotion[Index].Cell = Slots[Index];
+				}
+			}
+		}
 	}
 	StepTick(InDeltaTime);
 }
@@ -859,11 +892,7 @@ void UGachaRevealPresentationWidget::FireBeatEvents(int32 Index, float FromMs, f
 			SlitProgress = 0.f;
 			SlitColor = LeakColor(Leak);
 			SlitIntensity = Leak < 0 ? .55f : .85f;
-			if (!Plan.bHandOpen)
-			{
-				PlayTag(CGUISoundTags::GachaBoxZip);
-			}
-			else
+			if (Plan.bHandOpen)
 			{
 				ShowFade(HandTextBlock, true, GT::HandTextShow, ESlateVisibility::HitTestInvisible, AnchorAt(0.f));
 				if (HandGuide) { HandGuide->SetGesture(EGestureHintKind::Drag); HandGuide->SetVisibility(ESlateVisibility::HitTestInvisible); }
@@ -1177,6 +1206,8 @@ void UGachaRevealPresentationWidget::FireBeatEvents(int32 Index, float FromMs, f
 		{
 			ApplySettledLayout(true);
 			if (Plan.Count > 1) { ShowFade(SortToggle, true, GT::SettleSortToggleFade, ESlateVisibility::SelfHitTestInvisible, AnchorAt(GT::SettleWait)); }
+			// 보이기 전에 채운다 ― 안 그러면 Result 까지 WBP 견본 글을 단 채 날아든다
+			ConfigureBestPanel();
 			UWidget* BestWidget = Plan.Count > 1 ? static_cast<UWidget*>(BestPanel.Get()) : SinglePanel.Get();
 			if (BestWidget) { BestWidget->SetVisibility(ESlateVisibility::SelfHitTestInvisible); BestWidget->SetRenderOpacity(1.f); }
 		}
@@ -1434,7 +1465,10 @@ void UGachaRevealPresentationWidget::UpdateResult(float T)
 	using namespace GachaRevealWidgetDetail;
 	(void)T;
 	UpdateSettle(0.f);
-	UpdateResultGauge();
+	if (!bResultGaugeSettled)
+	{
+		UpdateResultGauge();
+	}
 	if (SortMoveStartMs >= 0.f)
 	{
 		const float P = CubicBezier(.3f, .7f, .2f, 1.f, Progress(ClockMs(), SortMoveStartMs, GT::SettleSort));
@@ -1593,9 +1627,11 @@ void UGachaRevealPresentationWidget::ApplySettledLayout(bool bAnimate)
 
 void UGachaRevealPresentationWidget::EnterResultState()
 {
+	StopOpeningSound();
 	// 정상 흐름·연출 감소·뒤로가기가 같은 길 ― 도장·단독 장면·정리가 돌았다고 가정하지 않고 최종 상태를 처음부터 깐다(R7)
 	const bool bFromSettle = SettleClockStartMs >= 0.f;
 	ResultClockStartMs = ClockMs();
+	bResultGaugeSettled = false;
 	if (!bFromSettle && FX)
 	{
 		FX->Clear();
@@ -1841,6 +1877,10 @@ bool UGachaRevealPresentationWidget::NativeOnHandleBackAction()
 	{
 		return false;
 	}
+	if (IsPresentationOpen() && CGBackNav::IsCloseBlockedByGuide(*this))
+	{
+		return true;
+	}
 	return HandleBackRequest();
 }
 
@@ -1872,13 +1912,6 @@ void UGachaRevealPresentationWidget::OnConfirmClicked()
 	{
 		return;
 	}
-	if (UGameInstance* GI = bEquipmentReveal ? nullptr : GetGameInstance())
-	{
-		if (UMissionManagerSubsystem* Missions = GI->GetSubsystem<UMissionManagerSubsystem>())
-		{
-			Missions->NotifyGachaRevealConfirmed();
-		}
-	}
 	CloseSelf();
 }
 
@@ -1888,6 +1921,7 @@ void UGachaRevealPresentationWidget::CloseSelf()
 	{
 		return;
 	}
+	StopOpeningSound();
 	bClosing = true;
 	CloseElapsedMs = 0.f;
 	Runner.Reset();
@@ -1955,6 +1989,7 @@ void UGachaRevealPresentationWidget::FinishClose()
 
 void UGachaRevealPresentationWidget::ResetPresentation()
 {
+	StopOpeningSound();
 	ClearDealtCards();
 	ClearStamps();
 	Fades.Reset();
@@ -2280,7 +2315,7 @@ void UGachaRevealPresentationWidget::FillSpotlightInfo(int32 Index)
 			Compare->SetActiveWidgetIndex(Entries[Index].Grade > Entries[Index].EquippedGrade ? 0 : 1);
 			SetLine(TEXT("SpotTagGoodText"), FText::Format(NSLOCTEXT("GachaReveal", "SpotCompare", "장착 {0} → {1}"),
 				Entries[Index].EquippedGrade == INDEX_NONE ? NSLOCTEXT("GachaReveal", "EmptySlot", "없음") : GradeLabel(Entries[Index].EquippedGrade), GradeLabel(Data.Grade)));
-			SetLine(TEXT("SpotTagPlainText"), FText::Format(NSLOCTEXT("GachaReveal", "SpotPlain", "지금 장착 {0}"),
+			SetLine(TEXT("SpotTagPlainText"), FText::Format(NSLOCTEXT("GachaReveal", "SpotPlain", "현재 장비 {0}등급"),
 				Entries[Index].EquippedGrade == INDEX_NONE ? NSLOCTEXT("GachaReveal", "EmptySlot", "없음") : GradeLabel(Entries[Index].EquippedGrade)));
 		}
 		else if (Kind == EGachaRevealKind::Skin && Data.MileageGained > 0)
@@ -2355,6 +2390,26 @@ void UGachaRevealPresentationWidget::PlayTag(const FGameplayTag& Tag, float Volu
 	{
 		return;
 	}
+	if (Tag == CGUISoundTags::GachaBoxLid || Tag == CGUISoundTags::GachaBoxLidHigh)
+	{
+		if (UAudioComponent* PreviousAudio = OpeningAudio.Get())
+		{
+			PreviousAudio->Stop();
+			if (IsValid(PreviousAudio)) PreviousAudio->DestroyComponent();
+		}
+		OpeningAudio.Reset();
+		bool bFound = false;
+		const FUISoundTable Row = Sound->GetUISoundData(Tag, bFound);
+		USoundBase* OpeningSound = bFound && !Row.Sound.IsNull() ? Row.Sound.LoadSynchronous() : nullptr;
+		if (OpeningSound)
+		{
+			OpeningVolume = Row.VolumeMultiplier * VolumeScale;
+			OpeningAudio = UGameplayStatics::SpawnSound2D(this, OpeningSound,
+				Sound->GetFinalVolume(ESoundCategory::UI, OpeningVolume), Row.PitchMultiplier,
+				0.f, nullptr, false, true);
+		}
+		return;
+	}
 	if (FMath::IsNearlyEqual(VolumeScale, 1.f))
 	{
 		Sound->PlayUISound(Tag);
@@ -2363,6 +2418,16 @@ void UGachaRevealPresentationWidget::PlayTag(const FGameplayTag& Tag, float Volu
 	{
 		Sound->PlayUISoundWithParams(Tag, VolumeScale, 1.f);
 	}
+}
+
+void UGachaRevealPresentationWidget::StopOpeningSound()
+{
+	if (UAudioComponent* Audio = OpeningAudio.Get())
+	{
+		Audio->Stop();
+		if (IsValid(Audio)) Audio->DestroyComponent();
+	}
+	OpeningAudio.Reset();
 }
 
 void UGachaRevealPresentationWidget::PlayTok(float VolumeScale)

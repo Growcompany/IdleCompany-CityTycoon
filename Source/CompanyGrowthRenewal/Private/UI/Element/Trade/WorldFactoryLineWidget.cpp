@@ -13,6 +13,14 @@
 #include "Blueprint/WidgetTree.h"
 #include "Components/TextBlock.h"
 
+namespace
+{
+	FText FormatFactoryLineRate(float RatePerSecond)
+	{
+		return FText::FromString(FString::Printf(TEXT("x %.1f/s"), RatePerSecond));
+	}
+}
+
 void UWorldFactoryLineWidget::NativePreConstruct()
 {
 	Super::NativePreConstruct();
@@ -85,6 +93,7 @@ void UWorldFactoryLineWidget::NativeTick(const FGeometry& MyGeometry, float InDe
 
 	// 매니저 polling sync — broadcast 누락 / hidden->visible 안전망.
 	// catchup 발화 시점에 위젯이 hidden 이라 OnLineProgressed 가 UI 갱신 못 한 경우 visible 직후 자동 보정.
+	bool bSyncedWithManager = false;
 	if (CachedCountry != ECountryType::None && LineId != 0)
 	{
 		const UGameInstance* GI = GetGameInstance();
@@ -94,12 +103,18 @@ void UWorldFactoryLineWidget::NativeTick(const FGeometry& MyGeometry, float InDe
 			FWorldFactoryLineState State;
 			if (FactoryMgr->GetLineState(CachedCountry, LineId, State))
 			{
+				bSyncedWithManager = true;
 				const bool bManagerJustCompleted = State.bCompleted && !bLastSeenManagerCompleted;
-				// 매 frame 매니저 절대 위치 sync — 매니저가 위젯보다 앞서면 catch-up.
-				if (State.LineElapsedSec > CachedLineElapsedSec)
+				// 매니저 wall-clock 값이 진행의 단일 출처다. 홀드 가속의 시작·해제는 속도와 시작 시각을 함께
+				// 재표현해 경과가 줄어들 수도 있으므로 앞뒤 모두 그대로 따른다(경과×속도 = 진행은 연속이다).
+				CachedLineElapsedSec = State.LineElapsedSec;
+				if (!FMath::IsNearlyEqual(State.RatePerSecond, CachedRatePerSecond))
 				{
-					CachedLineElapsedSec = State.LineElapsedSec;
-					LastDisplayedWholeCount = -1;
+					CachedRatePerSecond = State.RatePerSecond;
+					if (ProductionRateText)
+					{
+						ProductionRateText->SetText(FormatFactoryLineRate(CachedRatePerSecond));
+					}
 					LastDisplayedRemainingSec = -1;
 				}
 
@@ -131,8 +146,11 @@ void UWorldFactoryLineWidget::NativeTick(const FGeometry& MyGeometry, float InDe
 	if (CurrentState != EWorldFactoryLineState::Producing) return;
 	if (CachedRatePerSecond <= 0.0f || CachedTargetQty <= 0) return;
 
-	// 자체 누적 — 매니저 TickInternal 과 같은 모델 (DeltaTime 누적)
-	CachedLineElapsedSec += static_cast<double>(InDeltaTime);
+	// 매니저 라인을 못 읽는 경우(미리보기·수령 직후)에만 DeltaTime 으로 자체 누적한다.
+	if (!bSyncedWithManager)
+	{
+		CachedLineElapsedSec += static_cast<double>(InDeltaTime);
+	}
 
 	const double ExpectedTotal = CachedLineElapsedSec * static_cast<double>(CachedRatePerSecond);
 	const int64 WholeCount = FMath::Min<int64>(static_cast<int64>(FMath::FloorToDouble(ExpectedTotal)), CachedTargetQty);
@@ -190,7 +208,7 @@ void UWorldFactoryLineWidget::SetProductionData(UTexture2D* IconTexture, const F
 {
 	if (IconImage && IconTexture)
 	{
-		IconImage->SetBrushFromTexture(IconTexture);
+		IconImage->SetBrushFromTexture(IconTexture, true);
 	}
 	if (ProductText)
 	{
@@ -198,8 +216,7 @@ void UWorldFactoryLineWidget::SetProductionData(UTexture2D* IconTexture, const F
 	}
 	if (ProductionRateText)
 	{
-		ProductionRateText->SetText(FText::FromString(
-			FString::Printf(TEXT("x %.1f/s"), RatePerSecond)));
+		ProductionRateText->SetText(FormatFactoryLineRate(RatePerSecond));
 	}
 	if (RemainingTimeText)
 	{
@@ -235,7 +252,7 @@ void UWorldFactoryLineWidget::SetProductionData(UTexture2D* IconTexture, const F
 
 void UWorldFactoryLineWidget::UpdateProgress(int64 CurrentQty, const FTimespan& Remaining, double InLineElapsedSec)
 {
-	// 매니저 시계 동기화 — PlayFab catchup 같은 큰 시간 점프 흡수.
+	// 매니저 시계 동기화 — 오프라인 catchup 같은 큰 시간 점프 흡수.
 	CachedLineElapsedSec = InLineElapsedSec;
 	LastSeenManagerQty = CurrentQty;
 
@@ -297,10 +314,10 @@ void UWorldFactoryLineWidget::RefreshInstantFinishCost()
 	if (InstantFinishButton)
 	{
 		InstantFinishButton->SetCostVisible(bAvailable);
-		InstantFinishButton->SetLockedState(!bAvailable);
+		InstantFinishButton->SetEnabled(bAvailable);
 		if (bAvailable)
 		{
-			InstantFinishButton->SetCost(Cost, EResourceType::Diamond);
+			InstantFinishButton->SetCost(Cost, EResourceType::Diamond, /*bCheckAfford=*/false);
 			CountryDrawer::StyleChipCount(InstantFinishButton, /*bIncoming=*/false);
 		}
 	}
@@ -311,6 +328,11 @@ void UWorldFactoryLineWidget::RefreshInstantFinishCost()
 
 void UWorldFactoryLineWidget::ApplyState()
 {
+	if (InstantFinishButton)
+	{
+		InstantFinishButton->SetVisibility(CurrentState == EWorldFactoryLineState::Producing
+			? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
+	}
 	if (BtnSwitcher)
 	{
 		BtnSwitcher->SetActiveWidgetIndex(
@@ -390,7 +412,7 @@ FString UWorldFactoryLineWidget::FormatDuration(const FTimespan& Duration)
 	const int32 Sec = TotalSec % 60;
 	if (Min >= 1)
 	{
-		return FString::Printf(TEXT("%dm %ds"), Min, Sec);
+		return FString::Printf(TEXT("%d분 %d초"), Min, Sec);
 	}
-	return FString::Printf(TEXT("%ds"), Sec);
+	return FString::Printf(TEXT("%d초"), Sec);
 }

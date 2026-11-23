@@ -103,10 +103,10 @@ FGeometry UBubbleContainerWidget::GetCanvasGeometry() const
 FVector2D UBubbleContainerWidget::GetBubbleScreenPosition(const FBubbleAnimData& Data) const
 {
 	UWorld* World = GetWorld();
-	if (!World) return FVector2D::ZeroVector;
+	if (!World) return FVector2D(-9999.0f, -9999.0f);
 
 	APlayerController* PC = World->GetFirstPlayerController();
-	if (!PC) return FVector2D::ZeroVector;
+	if (!PC) return FVector2D(-9999.0f, -9999.0f);
 
 	// 앵커 월드 위치 해석: 앵커 경로면 IBubbleAnchorProvider로, 아니면 빌딩 경로(EntityManager)
 	FVector AnchorWorld;
@@ -122,7 +122,7 @@ FVector2D UBubbleContainerWidget::GetBubbleScreenPosition(const FBubbleAnimData&
 	else
 	{
 		UEntityManager* EntityMgr = World->GetSubsystem<UEntityManager>();
-		if (!EntityMgr) return FVector2D::ZeroVector;
+		if (!EntityMgr) return FVector2D(-9999.0f, -9999.0f);
 
 		ABuildingBaseActor* Building = EntityMgr->GetBuildingByIndex(Data.BuildingIndex);
 		if (!IsValid(Building)) return FVector2D(-9999.0f, -9999.0f);
@@ -142,7 +142,7 @@ FVector2D UBubbleContainerWidget::GetBubbleScreenPosition(const FBubbleAnimData&
 	FGeometry ViewportGeo = UWidgetLayoutLibrary::GetViewportWidgetGeometry(World);
 	FVector2D AbsolutePos = ViewportGeo.LocalToAbsolute(ViewportPos);
 
-	if (!BubbleCanvas) return FVector2D::ZeroVector;
+	if (!BubbleCanvas) return FVector2D(-9999.0f, -9999.0f);
 	FGeometry CanvasGeo = BubbleCanvas->GetCachedGeometry();
 	FVector2D CanvasLocal = CanvasGeo.AbsoluteToLocal(AbsolutePos);
 
@@ -355,15 +355,6 @@ UWidget* UBubbleContainerWidget::GetBubbleWidgetForBuilding(int32 BuildingIndex)
 		return nullptr;
 	}
 	return Data->BubbleWidget;
-}
-
-UWidget* UBubbleContainerWidget::GetBubbleWidgetForAnchor(int32 Key) const
-{
-	if (const FBubbleAnimData* Data = ActiveBubbles.Find(Key))
-	{
-		return Data->BubbleWidget;
-	}
-	return nullptr;
 }
 
 void UBubbleContainerWidget::UpdateBubbleInternal(int32 Key, AActor* Anchor, EBubbleType NewType)

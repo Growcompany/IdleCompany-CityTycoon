@@ -10,6 +10,8 @@
 #include "Entity/OverseasDiorama/OverseasDioramaTypes.h"
 #include "Components/Image.h"
 #include "Components/SizeBox.h"
+#include "Components/ProgressBar.h"
+#include "Engine/Texture2D.h"
 #include "Components/HorizontalBox.h"
 #include "Components/HorizontalBoxSlot.h"
 #include "UI/Element/WorldMap/MapActionBubbleWidget.h"
@@ -71,6 +73,9 @@ void UCountryNameWidget::SetLockState(bool bInLocked, const FText& InLockReason)
 
 	// 잠금이어도 입력은 받아 삼킨다(PitchTierTab 선례). 무반응이면 왜 못 여는지 알 길이 없다.
 	SetIsInteractionEnabled(true);
+	ApplyProductionProgressVisibility();
+	ApplyLabelMode();
+	ApplyClaimReadyVisibility();
 }
 
 FLinearColor UCountryNameWidget::ResolveRingColor(ECountryMapState State, const FLinearColor& SpecialtyAccent)
@@ -113,6 +118,54 @@ void UCountryNameWidget::SetCountryName(const FText& InName)
 	NameText->SetText(InName);
 	NameText->SetVisibility(InName.IsEmpty() ? ESlateVisibility::Collapsed
 	                                         : ESlateVisibility::HitTestInvisible);
+	ApplyNameColor();
+}
+
+void UCountryNameWidget::SetCountryFlag(UTexture2D* InFlag)
+{
+	if (FlagImage)
+	{
+		FlagImage->SetBrushFromTexture(InFlag, false);
+	}
+	if (FlagSize)
+	{
+		FlagSize->SetVisibility(InFlag ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+	}
+}
+
+void UCountryNameWidget::SetProductionProgress(bool bHasProduction, float Progress, bool bInClaimReady)
+{
+	bHasProductionProgress = bHasProduction && FMath::IsFinite(Progress);
+	if (ProductionProgressBar)
+	{
+		ProductionProgressBar->SetPercent(bHasProductionProgress ? FMath::Clamp(Progress, 0.0f, 1.0f) : 0.0f);
+	}
+	SetClaimReady(bInClaimReady);
+}
+
+void UCountryNameWidget::SetClaimReady(bool bReady)
+{
+	bClaimReady = bReady;
+	ApplyClaimReadyVisibility();
+	ApplyProductionProgressVisibility();
+}
+
+void UCountryNameWidget::ApplyClaimReadyVisibility()
+{
+	if (ClaimReadyHost)
+	{
+		const bool bShow = bClaimReady && bHasMiniature && !bLocked && !GetSelected();
+		ClaimReadyHost->SetVisibility(bShow ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+	}
+}
+
+void UCountryNameWidget::ApplyProductionProgressVisibility()
+{
+	if (ProductionProgressHost)
+	{
+		const bool bShow = bHasMiniature && !bLocked && bHasProductionProgress && !bClaimReady;
+		ProductionProgressHost->SetVisibility(bShow ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+	}
 }
 
 void UCountryNameWidget::SetStatusLine(const FText& InStatus)
@@ -127,6 +180,14 @@ void UCountryNameWidget::SetRingColor(const FLinearColor& InColor)
 {
 	RingColor = InColor;
 	ApplyRingColor();
+}
+
+void UCountryNameWidget::ApplyNameColor()
+{
+	if (NameText)
+	{
+		NameText->SetColorAndOpacity(FSlateColor(GetSelected() ? SelectedNameColor : NameColor));
+	}
 }
 
 void UCountryNameWidget::ApplyRingColor()
@@ -152,6 +213,9 @@ void UCountryNameWidget::SetFocusHighlight(bool bHighlight)
 	bFocusHighlightRequested = bHighlight;
 	if (bHighlight) { SetIsSelected(true, false); }
 	else { ClearSelection(); }
+	ApplyLabelMode();
+	ApplyNameColor();
+	ApplyClaimReadyVisibility();
 }
 
 void UCountryNameWidget::UpdateFocusHighlight(float DeltaTime)
@@ -166,6 +230,9 @@ void UCountryNameWidget::NativeOnSelected(bool bBroadcast)
 	Super::NativeOnSelected(bBroadcast);
 	FocusHighlightElapsed = 0.0f;
 	ApplyRingColor();
+	ApplyLabelMode();
+	ApplyNameColor();
+	ApplyClaimReadyVisibility();
 }
 
 void UCountryNameWidget::NativeOnDeselected(bool bBroadcast)
@@ -174,6 +241,9 @@ void UCountryNameWidget::NativeOnDeselected(bool bBroadcast)
 	Super::NativeOnDeselected(bBroadcast);
 	FocusHighlightElapsed = 0.0f;
 	ApplyRingColor();
+	ApplyLabelMode();
+	ApplyNameColor();
+	ApplyClaimReadyVisibility();
 }
 
 int32 UCountryNameWidget::NativePaint(const FPaintArgs& Args, const FGeometry& AllottedGeometry,
@@ -225,13 +295,20 @@ int32 UCountryNameWidget::NativePaint(const FPaintArgs& Args, const FGeometry& A
 	return MaxLayer + 1;
 }
 
+bool UCountryNameWidget::GetMiniatureContentBounds(FSlateRect& OutBounds) const
+{
+	if (!bHasMiniature || !MiniatureContentBounds.bIsValid) { return false; }
+	OutBounds = FSlateRect(MiniatureContentBounds.Min, MiniatureContentBounds.Max);
+	return true;
+}
+
 bool UCountryNameWidget::GetFocusVisualBounds(FSlateRect& OutBounds) const
 {
 	// 그림 모드의 desired 는 상자 오버라이드 = 그림 크기라, 프리패스 전에도 같은 값을 쓴다.
 	const FVector2D PinSize = bHasMiniature ? MiniatureDisplaySize : GetDesiredSize();
 	if (PinSize.X <= 0.0 || PinSize.Y <= 0.0) { return false; }
-	FVector2D BoundsMin = FVector2D::ZeroVector;
-	FVector2D BoundsMax = PinSize;
+	FVector2D BoundsMin = bHasMiniature ? MiniatureContentBounds.Min : FVector2D::ZeroVector;
+	FVector2D BoundsMax = bHasMiniature ? MiniatureContentBounds.Max : PinSize;
 	if (GetSelected() && !bHasMiniature)
 	{
 		// 슬롯 경계로 먼저 맞춰야 화면 밖 핀의 이전 Paint Geometry에 포커스가 끌리지 않는다.
@@ -241,7 +318,9 @@ bool UCountryNameWidget::GetFocusVisualBounds(FSlateRect& OutBounds) const
 		BoundsMin = RingCenter - FVector2D(RingExtent, RingExtent);
 		BoundsMax = RingCenter + FVector2D(RingExtent, RingExtent);
 	}
-	const UWidget* VisualParts[] = { bHasMiniature ? MiniatureImage.Get() : BGImage.Get(), StatusPlate.Get() };
+	const UWidget* VisualParts[] = { bHasMiniature ? nullptr : BGImage.Get(), StatusPlate.Get(),
+		ProductionProgressHost && ProductionProgressHost->IsVisible() ? ProductionProgressHost.Get() : nullptr,
+		ClaimReadyHost && ClaimReadyHost->IsVisible() ? ClaimReadyHost.Get() : nullptr };
 	for (const UWidget* Part : VisualParts)
 	{
 		if (!Part) { continue; }
@@ -271,6 +350,12 @@ void UCountryNameWidget::SetAnchorSide(EMedallionAnchor InSide)
 	ApplyAnchorSide();
 }
 
+void UCountryNameWidget::SetLabelOffset(const FVector2D& InOffset)
+{
+	LabelOffset = InOffset;
+	ApplyAnchorSide();
+}
+
 void UCountryNameWidget::ApplyAnchorSide()
 {
 	if (!StatusPlate)
@@ -292,8 +377,8 @@ void UCountryNameWidget::ApplyAnchorSide()
 	FVector2D PlateAlignment(0.5, 0.0);
 	FVector2D PlateOffset(0.0, LabelGap);
 
-	// 그림 모드의 라벨판은 LabelSide 와 무관하게 그림 아래다(디오라마 설계 §1·§3.3).
-	switch (bHasMiniature ? EMedallionAnchor::Bottom : AnchorSide)
+	// 원반과 그림 모두 같은 DT 방향을 쓴다. 그림의 크기는 슬롯 앵커 기준으로만 반영한다.
+	switch (AnchorSide)
 	{
 	case EMedallionAnchor::Top:
 		AnchorPoint = FVector2D(0.5, 0.0);
@@ -315,11 +400,22 @@ void UCountryNameWidget::ApplyAnchorSide()
 		break;
 	}
 
+	if (bHasMiniature)
+	{
+		switch (AnchorSide)
+		{
+		case EMedallionAnchor::Top: PlateOffset.Y += MiniatureContentBounds.Min.Y; break;
+		case EMedallionAnchor::Left: PlateOffset.X += MiniatureContentBounds.Min.X; break;
+		case EMedallionAnchor::Right: PlateOffset.X += MiniatureContentBounds.Max.X - MiniatureDisplaySize.X; break;
+		default: PlateOffset.Y += MiniatureContentBounds.Max.Y - MiniatureDisplaySize.Y; break;
+		}
+	}
+
 	// AutoSize 가 켜져 있어야 판 폭을 글자가 정한다. 꺼져 있으면 슬롯 크기(0)로 접혀 라벨이 사라진다.
 	PlateSlot->SetAutoSize(true);
 	PlateSlot->SetAnchors(FAnchors(AnchorPoint.X, AnchorPoint.Y));
 	PlateSlot->SetAlignment(PlateAlignment);
-	PlateSlot->SetPosition(PlateOffset);
+	PlateSlot->SetPosition(PlateOffset + LabelOffset);
 }
 
 void UCountryNameWidget::SetAlertVisible(bool bVisible)
@@ -332,8 +428,14 @@ void UCountryNameWidget::SetAlertVisible(bool bVisible)
 
 void UCountryNameWidget::NativeOnClicked()
 {
+	// 부모가 확정한 표시는 재클릭·홀드 뒤에도 유지하고, 클릭이 만든 자동 선택만 해제한다.
+	if (bSuppressHoldClick)
+	{
+		bSuppressHoldClick = false;
+		if (bLocked || !bFocusHighlightRequested) { ClearSelection(); }
+		return;
+	}
 	Super::NativeOnClicked();
-	// 부모가 확정한 표시는 재클릭에도 유지하고, 자동 선택만 콜백 전에 해제한다.
 	if (bLocked || !bFocusHighlightRequested) { ClearSelection(); }
 
 	if (bLocked)
@@ -343,6 +445,32 @@ void UCountryNameWidget::NativeOnClicked()
 	}
 
 	OnFlagClicked.ExecuteIfBound(CountryType);
+}
+
+void UCountryNameWidget::NativeOnPressed()
+{
+	Super::NativeOnPressed();
+	if (!bHoldPointerDown) { bSuppressHoldClick = false; }
+	bHoldPointerDown = true;
+	OnFlagPressed.ExecuteIfBound(CountryType);
+}
+
+void UCountryNameWidget::NativeOnReleased()
+{
+	Super::NativeOnReleased();
+	bHoldPointerDown = false;
+	OnFlagReleased.ExecuteIfBound(CountryType);
+}
+
+void UCountryNameWidget::NativeOnUnhovered()
+{
+	Super::NativeOnUnhovered();
+	if (bHoldPointerDown)
+	{
+		bHoldPointerDown = false;
+		bSuppressHoldClick = true;
+		OnFlagCanceled.ExecuteIfBound(CountryType);
+	}
 }
 
 void UCountryNameWidget::NativeConstruct()
@@ -358,11 +486,14 @@ void UCountryNameWidget::NativeConstruct()
 	// 트리가 다시 만들어지면 슬롯이 WBP 기본값(아래)으로 돌아간다.
 	ApplyAnchorSide();
 	ApplyRingColor();
+	ApplyNameColor();
 	if (!TagRow)
 	{
 		UE_LOG(LogTemp, Warning, TEXT("[CountryName] TagRow 가 WBP 트리에 없어 담당 산업 이름표 대신 상태 줄을 씁니다."));
 	}
 	ApplyLabelMode();
+	ApplyProductionProgressVisibility();
+	ApplyClaimReadyVisibility();
 
 	if (UGameInstance* GI = GetGameInstance())
 	{
@@ -378,6 +509,11 @@ void UCountryNameWidget::NativeConstruct()
 
 void UCountryNameWidget::NativeDestruct()
 {
+	if (bHoldPointerDown)
+	{
+		bHoldPointerDown = false;
+		OnFlagCanceled.ExecuteIfBound(CountryType);
+	}
 	ClearSelection();
 	if (MarketMgr)
 	{
@@ -463,12 +599,34 @@ void UCountryNameWidget::SetMiniature(UTexture* Texture, const FDioramaStillInfo
 		return;
 	}
 
-	const FVector2D DisplaySize = FVector2D(Info.SizePx.X, Info.SizePx.Y) * kDioMiniatureDisplayScale;
-	const FVector2D DisplayPivot = Info.PivotPx * kDioMiniatureDisplayScale;
+	const float Width = static_cast<float>(Info.SizePx.X);
+	const float Height = static_cast<float>(Info.SizePx.Y);
+	const float FitScale = FMath::Min(
+		static_cast<float>(MiniatureMaxSize.X) / Width,
+		static_cast<float>(MiniatureMaxSize.Y) / Height);
+	if (!FMath::IsFinite(FitScale) || FitScale <= 0.0f)
+	{
+		ClearMiniature();
+		return;
+	}
+	const float DisplayScale = FMath::Min(FitScale, FMath::Max(kDioMiniatureDisplayScale, 140.0f / Width));
+	const FVector2D DisplaySize = FVector2D(Info.SizePx.X, Info.SizePx.Y) * DisplayScale;
+	const FVector2D DisplayPivot = Info.PivotPx * DisplayScale;
+	FBox2D ContentPx = Info.ContentBoundsPx;
+	if (!ContentPx.bIsValid || ContentPx.Min.ContainsNaN() || ContentPx.Max.ContainsNaN()
+		|| ContentPx.Min.X < 0.0 || ContentPx.Min.Y < 0.0 || ContentPx.Max.X > Width || ContentPx.Max.Y > Height
+		|| ContentPx.GetSize().X <= 0.0 || ContentPx.GetSize().Y <= 0.0)
+	{
+		ContentPx = FBox2D(FVector2D::ZeroVector, FVector2D(Width, Height));
+	}
+	const FBox2D DisplayContent(ContentPx.Min * DisplayScale, ContentPx.Max * DisplayScale);
 	// 시총이 오를 때마다 전 국가가 다시 칠해진다 ― 같은 그림이면 상자·슬롯을 다시 무효화하지 않는다.
 	if (bHasMiniature && MiniatureTexture == Texture && MiniatureMID && MiniatureMID->Parent == RTMaterial
-		&& MiniatureDisplaySize.Equals(DisplaySize) && MiniaturePivot.Equals(DisplayPivot))
+		&& MiniatureDisplaySize.Equals(DisplaySize) && MiniaturePivot.Equals(DisplayPivot)
+		&& MiniatureContentBounds.Min.Equals(DisplayContent.Min) && MiniatureContentBounds.Max.Equals(DisplayContent.Max))
 	{
+		ApplyLabelMode();
+		ApplyClaimReadyVisibility();
 		return;
 	}
 
@@ -493,19 +651,37 @@ void UCountryNameWidget::SetMiniature(UTexture* Texture, const FDioramaStillInfo
 	bHasMiniature = true;
 	MiniatureDisplaySize = DisplaySize;
 	MiniaturePivot = DisplayPivot;
+	MiniatureContentBounds = DisplayContent;
 	ApplyMiniatureLayout();
+	ApplyLabelMode();
+	ApplyNameColor();
+	ApplyClaimReadyVisibility();
 }
 
 void UCountryNameWidget::ClearMiniature()
 {
 	if (!bHasMiniature)
 	{
+		ApplyLabelMode();
+		ApplyNameColor();
+		ApplyClaimReadyVisibility();
 		return;
 	}
 	bHasMiniature = false;
+	ApplyProductionProgressVisibility();
+	ApplyClaimReadyVisibility();
 	MiniatureTexture = nullptr;
 	MiniatureDisplaySize = FVector2D::ZeroVector;
 	MiniaturePivot = FVector2D::ZeroVector;
+	MiniatureContentBounds = FBox2D(ForceInit);
+	if (UCanvasPanelSlot* ReadySlot = ClaimReadyHost ? Cast<UCanvasPanelSlot>(ClaimReadyHost->Slot) : nullptr)
+	{
+		ReadySlot->SetPosition(SavedDiscLayout.ReadyPosition);
+	}
+	if (UCanvasPanelSlot* ProgressSlot = ProductionProgressHost ? Cast<UCanvasPanelSlot>(ProductionProgressHost->Slot) : nullptr)
+	{
+		ProgressSlot->SetPosition(SavedDiscLayout.ProgressPosition);
+	}
 
 	if (MiniatureImage)
 	{
@@ -538,6 +714,8 @@ void UCountryNameWidget::ClearMiniature()
 		DotSlot->SetPosition(SavedDiscLayout.AlertPosition);
 	}
 	ApplyAnchorSide();
+	ApplyLabelMode();
+	ApplyNameColor();
 }
 
 FVector2D UCountryNameWidget::GetAnchorAlignment() const
@@ -553,6 +731,14 @@ FVector2D UCountryNameWidget::GetAnchorAlignment() const
 
 void UCountryNameWidget::SaveDiscLayout()
 {
+	if (const UCanvasPanelSlot* ReadySlot = ClaimReadyHost ? Cast<UCanvasPanelSlot>(ClaimReadyHost->Slot) : nullptr)
+	{
+		SavedDiscLayout.ReadyPosition = ReadySlot->GetPosition();
+	}
+	if (const UCanvasPanelSlot* ProgressSlot = ProductionProgressHost ? Cast<UCanvasPanelSlot>(ProductionProgressHost->Slot) : nullptr)
+	{
+		SavedDiscLayout.ProgressPosition = ProgressSlot->GetPosition();
+	}
 	if (BGImage) { SavedDiscLayout.BGVisibility = BGImage->GetVisibility(); }
 	if (RingImage) { SavedDiscLayout.RingVisibility = RingImage->GetVisibility(); }
 	if (MedallionBox)
@@ -587,6 +773,17 @@ void UCountryNameWidget::ApplyMiniatureLayout()
 		MiniatureSlot->SetSize(MiniatureDisplaySize);
 	}
 	MiniatureImage->SetVisibility(ESlateVisibility::Visible);
+	if (UCanvasPanelSlot* ReadySlot = ClaimReadyHost ? Cast<UCanvasPanelSlot>(ClaimReadyHost->Slot) : nullptr)
+	{
+		ReadySlot->SetPosition(SavedDiscLayout.ReadyPosition
+			+ FVector2D(MiniatureContentBounds.Max.X - MiniatureDisplaySize.X, MiniatureContentBounds.Min.Y));
+	}
+	if (UCanvasPanelSlot* ProgressSlot = ProductionProgressHost ? Cast<UCanvasPanelSlot>(ProductionProgressHost->Slot) : nullptr)
+	{
+		ProgressSlot->SetPosition(SavedDiscLayout.ProgressPosition
+			+ FVector2D(0.0, MiniatureContentBounds.Max.Y - MiniatureDisplaySize.Y));
+	}
+	ApplyProductionProgressVisibility();
 
 	UWidget* DiscParts[] = { BGImage, RingImage, CodeText, LockImage };
 	for (UWidget* DiscPart : DiscParts)
@@ -659,13 +856,14 @@ void UCountryNameWidget::SetIndustryTags(const TArray<FMapIndustryTagSpec>& Spec
 
 void UCountryNameWidget::ApplyLabelMode()
 {
+	const bool bShowDetails = GetSelected() && !bLocked;
 	if (TagRow)
 	{
-		TagRow->SetVisibility(bTagMode ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+		TagRow->SetVisibility(bShowDetails && bTagMode ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
 	}
 	if (StatusText)
 	{
-		StatusText->SetVisibility((bTagMode || StatusText->GetText().IsEmpty())
+		StatusText->SetVisibility(((!bShowDetails && !bLocked) || bTagMode || StatusText->GetText().IsEmpty())
 			? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
 	}
 	if (DotRow)
@@ -676,7 +874,7 @@ void UCountryNameWidget::ApplyLabelMode()
 			bDotRowVisibilitySaved = true;
 		}
 		// 수요는 서랍이 말한다 ― 이름표 모드에서는 수요 행을 접는다.
-		DotRow->SetVisibility(bTagMode ? ESlateVisibility::Collapsed : DotRowAuthoredVisibility);
+		DotRow->SetVisibility(bShowDetails && !bTagMode ? DotRowAuthoredVisibility : ESlateVisibility::Collapsed);
 	}
 	Invalidate(EInvalidateWidget::Layout);
 }
@@ -686,5 +884,12 @@ float UCountryNameWidget::GetHeightAboveAnchor() const
 	const float DiscHeight = (MedallionBox && MedallionBox->IsHeightOverride())
 		? MedallionBox->GetHeightOverride()
 		: static_cast<float>(GetDesiredSize().Y);
-	return MapBubbles::HeightAboveAnchor(bHasMiniature, static_cast<float>(MiniaturePivot.Y), DiscHeight);
+	const float ImageHeight = MapBubbles::HeightAboveAnchor(bHasMiniature, static_cast<float>(MiniaturePivot.Y), DiscHeight);
+	FSlateRect VisualBounds;
+	if (!GetFocusVisualBounds(VisualBounds))
+	{
+		return ImageHeight;
+	}
+	const float PinAnchorY = bHasMiniature ? static_cast<float>(MiniaturePivot.Y) : DiscHeight * 0.5f;
+	return FMath::Max(ImageHeight, PinAnchorY - static_cast<float>(VisualBounds.Top));
 }

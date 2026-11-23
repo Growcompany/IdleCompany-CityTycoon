@@ -137,6 +137,11 @@ public:
 	UFUNCTION(Exec)
 	void TraitTicket(int32 Amount = 30, int32 TierValue = -1);
 
+	// 재출시권 지급(재출시 창·관리 창 확인용)
+	// 사용: RerunTicket [Amount] (기본: 5장)
+	UFUNCTION(Exec)
+	void RerunTicket(int32 Amount = 5);
+
 	// 건물 스킨 뽑기권 지급 (스킨 가챠 풀 플로우 테스트용)
 	// 사용: SkinTicket [Amount] [Tier: 0=Normal, 1=Advanced, -1=둘 다] (기본: 30장, 둘 다)
 	UFUNCTION(Exec)
@@ -207,22 +212,24 @@ public:
 	// 사용: SideSetTraining -1 50 3   (첫 건물을 최종 연구 + 입장권 3)
 	UFUNCTION(Exec) void SideSetTraining(int32 BuildingIndex = -1, int32 CourseBest = -1, int32 Entries = -1);
 
-	// [디버그] 스카이라인 최고 층·입장권을 직접 세운다(음수 = 그대로). 100층·보스 직전 화면은 정상 플레이로 못 만든다.
-	// 최고 층을 올리면 그 아래 층 보상은 "이미 받음" 으로 처리된다 — 치트로 올렸다 내려도 두 번 받지 않는다.
-	// 사용: SideSetSkyline 39 2   (최고 39층 + 입장권 2 = 40층 보스 앞)
-	UFUNCTION(Exec) void SideSetSkyline(int32 BestFloor = -1, int32 Entries = -1);
+	// [디버그] 스카이라인 탑 하나의 최고 층과 공용 입장권을 직접 세운다(음수 = 그대로). 100층·보스 직전 화면은 정상 플레이로 못 만든다.
+	// 탑 = Game · IT · Electronics · Automobile · AllStar. 최고 층을 올리면 그 탑의 아래 층 보상은 "이미 받음" 으로 처리된다.
+	// 사용: SideSetSkyline Game 39 2   (게임 탑 최고 39층 + 입장권 2 = 40층 보스 앞)
+	UFUNCTION(Exec) void SideSetSkyline(const FString& Tower, int32 BestFloor = -1, int32 Entries = -1);
 
-	// [디버그] 스카이라인 전용 화면을 띄운다. 메뉴 시트를 거치지 않고 바로 로비로 — 시각 검수용.
-	// 사무실 씬·결과 카드는 화면 안에서 [개발하기] 로 간다(상태는 SideSetSkyline 으로 먼저 만들 것).
+	// [디버그] 스카이라인 주간 초기화를 지금 강제한다 — 모든 탑 0층·첫 돌파 보상 다시 받음. 입장권·마지막 탑은 그대로.
+	// 사용: SideSkylineWeeklyReset
+	UFUNCTION(Exec) void SideSkylineWeeklyReset();
+
+	// [검수] 산업 탑의 분야 슬롯 에이스를 스트레스 값으로 바꾼다(메모리만, 저장 요청 없음 — 격리 캡처용).
+	// Name 이 "-" 면 이름은 그대로. Points <= 0 이면 그 직원의 분야 점수를 전부 0 으로 = 주 분야 없음 → 빈 슬롯.
+	// 사용: SideSkylineStressAce IT 3 남궁현 140   (IT 탑 4번째 분야 에이스 = 남궁현 · 파워 5자리)
+	UFUNCTION(Exec) void SideSkylineStressAce(const FString& Tower, int32 Slot, const FString& Name, int32 Points = 0);
+
+	// [디버그] SkylineMap 으로 전환한다(메뉴 타일과 같은 와이프 전환, 본사 해금 무시) — 시각 검수용.
+	// 탑 상태는 SideSetSkyline 으로 만든다(SkylineMap 컨트롤러에도 치트 매니저가 있다).
 	// 사용: SideOpenSkyline
 	UFUNCTION(Exec) void SideOpenSkyline();
-
-	// 콜라보 개발 창 표시. 메뉴 타일과 같은 PromptStack 경로를 사용한다.
-	UFUNCTION(Exec) void SideOpenFusion();
-
-	// Level/RemainingSeconds 음수=유지, 0초=수령 상태, FusionKey=None=진행 슬롯만 비움.
-	// 사용: SideSetFusion game_platform 4 0
-	UFUNCTION(Exec) void SideSetFusion(FName FusionKey, int32 Level = -1, int32 RemainingSeconds = -1);
 
 	// ========== 벽돌공장 (ABrickFactory) — 트레일러 캡처용 ==========
 
@@ -297,7 +304,7 @@ public:
 	void Prod_MatFill(int64 Amount = 100000);
 
 	// 특정 원자재를 정확히 그 수량으로 맞춤 (상한/병목 재료 테스트)
-	// 사용: Prod_MatSet Lithium 62     (IronOre/Copper/Silicon/Lithium/Oil/RareEarth/Aluminum/Wood/Gold/DiamondOre)
+	// 사용: Prod_MatSet Lithium 62     (IronOre/Copper/Silicon/Lithium/Oil/RareEarth/Aluminum/Gold/DiamondOre)
 	UFUNCTION(Exec)
 	void Prod_MatSet(const FString& ResourceName, int64 Amount);
 
@@ -408,6 +415,34 @@ public:
 	UFUNCTION(Exec)
 	void ClockStatus();
 
+	// 세션 상태 로그 (열린 계정 / 진행 중 요청 / 열기 저널 / 미동기 온라인 초 / 마지막 오프라인 구간 끝)
+	// 사용: SessionStatus
+	UFUNCTION(Exec)
+	void SessionStatus();
+
+	// ========== 인증 (Firebase 3단계 스파이크 3-0) ==========
+
+	// Android 실기기 전용. Credential Manager 계정 선택 → Google ID 토큰 → accounts:signInWithIdp 로 localId 확인.
+	// 이번 호출로 새로 생긴 Firebase 사용자만 지운다(기존 사용자·admin 클레임은 남긴다). 비Shipping 전용.
+	// 사용: AuthGoogleProbe
+	UFUNCTION(Exec)
+	void AuthGoogleProbe();
+
+	// 인증 상태 로그 (계정 종류 / pid 앞 8자 / 준비·차단·백오프 / 토큰 저장 위치·레코드 요약 / 전환 단계). 토큰 값은 남기지 않는다
+	// 사용: AuthStatus
+	UFUNCTION(Exec)
+	void AuthStatus();
+
+	// 저장 토큰만 지우고 다시 로그인 ― 「게스트 토큰 소실」 재현(새 게스트 + 로컬 세이브 재표식). 비Shipping 전용
+	// 사용: AuthForgetToken
+	UFUNCTION(Exec)
+	void AuthForgetToken();
+
+	// 클라우드 백업 상태 로그 + 지금 1회 업로드 시도(Google 연결 계정만, 주기·커밋 조건 무시, 서버 60초 쓰로틀은 그대로). 비Shipping 전용
+	// 사용: CloudSaveNow
+	UFUNCTION(Exec)
+	void CloudSaveNow();
+
 	// 퀘스트 카운터 강제 보고. 사용: QuestReport RevenueCollect 5 / QuestReport ProjectLaunch
 	UFUNCTION(Exec)
 	void QuestReport(const FString& CounterName, int64 Amount = 1);
@@ -444,7 +479,7 @@ public:
 	UFUNCTION(Exec)
 	void MailStatus();
 
-	// 라이브옵스 콘텐츠(TitleData) 강제 재요청 (10분 스로틀 무시). 사용: LiveOpsRefresh
+	// 라이브옵스 운영 콘텐츠(GET /config/liveops) 강제 재요청 (10분 스로틀 무시). 사용: LiveOpsRefresh
 	UFUNCTION(Exec)
 	void LiveOpsRefresh();
 
@@ -497,6 +532,8 @@ public:
 	// 지정 Key의 인수 상태 출력 (0=NotAcquired 1=Milking 2=Depleted 3=Cleared)
 	// 사용: Acq_State [Key]
 	UFUNCTION(Exec) void Acq_State(int32 Key);
+	// 지정 Key 회사를 눌렀을 때와 같은 창(미인수=인수 창, 인수 후=관리 창)을 연다. 사용: Acq_Show [Key]
+	UFUNCTION(Exec) void Acq_Show(int32 Key);
 	// 지정 Key의 회사 철거 = 캐시아웃 (Milking/Depleted 에서 동작 -> Cleared)
 	// 사용: Acq_Demolish [Key]
 	UFUNCTION(Exec) void Acq_Demolish(int32 Key);
@@ -515,17 +552,9 @@ public:
 	// 사용: Plot_OwnAll
 	UFUNCTION(Exec) void Plot_OwnAll();
 
-	// ========== 백로그 수학 검증 ==========
 
-	// 백로그 순익 지수감쇠 수학 자가검증 (peak100 cost10 반감기600 4샘플 로그)
-	// 사용: CG_TestBacklogMath
-	UFUNCTION(Exec)
-	void CG_TestBacklogMath();
-
-	// 현재 관리 빌딩의 백로그 제품 목록 + 순익/빌딩 합산 출력 (백로그 자동화 검증용)
-	// 사용: CG_DumpBacklog
-	UFUNCTION(Exec)
-	void CG_DumpBacklog();
+	// 지도 판정과 로드된 부지·회사 구매 권위를 비교해 불일치를 출력한다.
+	UFUNCTION(Exec) void CityMapParity();
 
 	// ========== UI 디버그 (UIBase 스택 / 입력모드) ==========
 
@@ -683,7 +712,7 @@ public:
 
 	// 게이트 통과율(A2) 자동 반복 — 미착석 직원 자동 착석 → N판 착수/판정/종료를 무탭으로 돌린다.
 	// 리플렉션 착수만으로는 직원이 Stage 로 못 넘어가(책상 미배정 → 텔레포트 실패 → Idle 복귀) 점수가 조용히 0 이 되고,
-	// 개발 ~40% 지점 부스트 도박/트레이트 이벤트 모달이 뜨면 타이머가 영구 정지한다. 이 치트가 셋 다 처리한다.
+	// 프로젝트 선택지 이벤트가 타이머를 멈추므로 이 치트가 첫 선택지로 자동 해소한다.
 	// 판마다 `[BALV] GateRun idx=.. pass=0|1 q=..`, 끝나면 `[BALV] GateRunDone n=..`.
 	// DirectionValue = EProjectDirection (0=표준 1=속도 2=품질 3=연구). slomo 로 가속 가능.
 	// 사용: Balance_GateRun 30  /  Balance_GateRun 30 1 0

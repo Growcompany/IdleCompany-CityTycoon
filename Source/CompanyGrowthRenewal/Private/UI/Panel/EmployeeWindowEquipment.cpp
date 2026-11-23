@@ -1,6 +1,6 @@
 ﻿#include "UI/Panel/EmployeeWindowWidget.h"
 #include "UI/Element/Employee/PotentialResetWorkspaceWidget.h"
-#include "UI/Panel/PotentialOddsWidget.h"
+#include "UI/Panel/ProbabilityInfo/ProbabilityInfoPanelWidget.h"
 #include "UI/Element/Employee/EmployeeEquipmentListWidget.h"
 #include "UI/Element/Employee/EmployeeEquipmentDetailBuilder.h"
 #include "UI/Element/Employee/EquipmentDetailWindowWidget.h"
@@ -58,9 +58,9 @@ namespace
 }
 
 // 확률표는 뷰포트 오버레이(ZOrder 120)라 드로어를 걷어도 스택이 안 거둬간다 — 잠재를 떠나는 모든 경로가 이걸 통과해야 한다
-static void CloseOddsOverlay(TWeakObjectPtr<UPotentialOddsWidget>& OddsPanel)
+static void CloseOddsOverlay(TWeakObjectPtr<UProbabilityInfoPanelWidget>& OddsPanel)
 {
-	if (UPotentialOddsWidget* Odds = OddsPanel.Get()) Odds->RemoveFromParent();
+	if (UProbabilityInfoPanelWidget* Odds = OddsPanel.Get()) Odds->Close();
 	OddsPanel.Reset();
 }
 
@@ -495,6 +495,10 @@ void UEmployeeWindowWidget::HandleHeroPortraitChanged(int32 EmployeeId, int64 Re
 
 bool UEmployeeWindowWidget::NativeOnHandleBackAction()
 {
+	if (CGBackNav::IsCloseBlockedByGuide(*this))
+	{
+		return true;
+	}
 	if (OpenOddsPanel.IsValid())
 	{
 		CloseOddsOverlay(OpenOddsPanel);

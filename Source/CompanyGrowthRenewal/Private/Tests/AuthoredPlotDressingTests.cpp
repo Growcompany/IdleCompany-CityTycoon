@@ -35,7 +35,8 @@ bool FCGRDressingPlotBoundaryTest::RunTest(const FString& Parameters)
 	ACityPlotActor* Plot = TestWorld->SpawnActor<ACityPlotActor>();
 	const FStructProperty* GridProperty = FindFProperty<FStructProperty>(ACityPlotActor::StaticClass(), TEXT("PlotSizeCells"));
 	const FArrayProperty* ExcludedProperty = FindFProperty<FArrayProperty>(ACityPlotActor::StaticClass(), TEXT("ExcludedCells"));
-	if (TestTrue(TEXT("plot fixture and authored properties"), Plot && GridProperty && ExcludedProperty))
+	const FStructProperty* SizeOverrideProperty = FindFProperty<FStructProperty>(ACityPlotActor::StaticClass(), TEXT("PlotSizeCmOverride"));
+	if (TestTrue(TEXT("plot fixture and authored properties"), Plot && GridProperty && ExcludedProperty && SizeOverrideProperty))
 	{
 		*GridProperty->ContainerPtrToValuePtr<FIntPoint>(Plot) = FIntPoint(3, 2);
 		Plot->InitFromAuthoredBounds();
@@ -65,6 +66,23 @@ bool FCGRDressingPlotBoundaryTest::RunTest(const FString& Parameters)
 		TestTrue(TEXT("notch wall faces valid left cell"), HasBoundarySegment(Segments, Point(2, 1), Point(2, 2), FVector2D(-1, 0)));
 		TestFalse(TEXT("shared internal cell edge is absent"), HasBoundarySegment(Segments, Point(1, 0), Point(1, 2), FVector2D(-1, 0)));
 		TestFalse(TEXT("no diagonal cuts across notch"), HasBoundarySegment(Segments, Point(3, 1), Point(2, 2), FVector2D(-1, -1)));
+
+		*SizeOverrideProperty->ContainerPtrToValuePtr<FVector2D>(Plot) = FVector2D(3000.0, 8000.0);
+		Plot->InitFromAuthoredBounds();
+		Plot->GetBoundarySegments(Segments);
+		const FVector2D SurveyOrigin = FVector2D(Plot->GetActorLocation().X, Plot->GetActorLocation().Y)
+			- FVector2D(1500.0, 4000.0);
+		const auto SurveyPoint = [&SurveyOrigin](double X, double Y)
+		{
+			return SurveyOrigin + FVector2D(X * 1000.0, Y * 4000.0);
+		};
+		TestEqual(TEXT("surveyed L still has six boundary runs"), Segments.Num(), 6);
+		TestTrue(TEXT("surveyed bottom spans three short X cells"),
+			HasBoundarySegment(Segments, SurveyPoint(0, 0), SurveyPoint(3, 0), FVector2D(0, 1)));
+		TestTrue(TEXT("surveyed top ends at the excluded cell"),
+			HasBoundarySegment(Segments, SurveyPoint(2, 2), SurveyPoint(0, 2), FVector2D(0, -1)));
+		TestTrue(TEXT("surveyed notch wall spans the tall Y cell"),
+			HasBoundarySegment(Segments, SurveyPoint(2, 1), SurveyPoint(2, 2), FVector2D(-1, 0)));
 	}
 	if (GEngine) { GEngine->DestroyWorldContext(TestWorld); }
 	TestWorld->DestroyWorld(false);

@@ -1,4 +1,5 @@
 #include "UI/Ranking/RankingBuildingPreviewRenderer.h"
+#include "Data/RankingReadRules.h"
 #include "Manager/TableManagerSubsystem.h"
 #include "Components/SceneCaptureComponent2D.h"
 #include "Components/StaticMeshComponent.h"
@@ -37,10 +38,9 @@ static bool Resolve(const FCitySnapshotBuilding& Source, UTableManagerSubsystem*
 	Out.Top = Out.Data.TopMesh.IsNull() ? nullptr : Out.Data.TopMesh.LoadSynchronous();
 	if (!Out.Base || (!Out.Data.BodyMesh.IsNull() && !Out.Body) || (!Out.Data.TopMesh.IsNull() && !Out.Top)) return false;
 	Out.Building = Source;
-	// 외부 스냅샷의 비정상 크기가 렌더 비용이나 카메라 범위를 무한히 키우지 않도록 제한한다.
-	Out.Building.Body_Module_Copies = FMath::Clamp(Source.Body_Module_Copies, 0, 128);
-	Out.Building.Scale = FVector(FMath::Clamp(FMath::Abs(Source.Scale.X), .01, 10.),
-		FMath::Clamp(FMath::Abs(Source.Scale.Y), .01, 10.), FMath::Clamp(FMath::Abs(Source.Scale.Z), .01, 10.));
+	// 외부 스냅샷의 비정상 크기가 렌더 비용이나 카메라 범위를 무한히 키우지 않도록 제한한다(방문 스폰과 같은 상한).
+	Out.Building.Body_Module_Copies = FRankingReadRules::ClampVisitBodyModuleCopies(Source.Body_Module_Copies);
+	Out.Building.Scale = FRankingReadRules::ClampVisitBuildingScale(Source.Scale);
 	const FBox BaseBox = Out.Base->GetBoundingBox();
 	Out.Bounds = BaseBox;
 	float Height = BaseBox.Max.Z;

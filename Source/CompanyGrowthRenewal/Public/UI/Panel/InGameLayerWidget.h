@@ -29,6 +29,10 @@ class UMissionTrackerWidget;
 class ACityPlotActor;
 class UPlacementHandler;
 class ABrickFactory;
+class AActor;
+class UFloatingNumberWidget;
+class USizeBox;
+class UTapRingWidget;
 
 UCLASS()
 class COMPANYGROWTHRENEWAL_API UInGameLayerWidget : public UCommonActivatableWidget
@@ -41,6 +45,9 @@ private:
 	TMap<EResourceType, UResourceWidget*> ResourceWidgets;
 
 	UTableManagerSubsystem* TableMgr = nullptr;
+
+	bool bSuppressedForEmployeePanel = false;
+	ESlateVisibility VisibilityBeforeEmployeePanel = ESlateVisibility::SelfHitTestInvisible;
 
 private:
 	// UIManagerSubsystem 델리게이트 핸들
@@ -82,9 +89,16 @@ protected:
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
 	UResourceWidget* UIE_Resource_Building;
 
-	// 미션 트래커 카드 — 디자이너가 InGameCanvas에 배치 (없으면 매니저가 뷰포트 폴백 생성)
+	// 미션 트래커 카드 — EffectCanvas 위 TrackerLayer 에 배치 (없으면 매니저가 뷰포트 폴백 생성)
 	UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
 	TObjectPtr<class UMissionTrackerWidget> MissionTracker = nullptr;
+
+	// 자원 칩·프로필 묶음. TrackerLayer 는 다른 층이라 이 높이를 TrackerTopSpacer 로 받아 같은 자리에 선다
+	UPROPERTY(meta = (BindWidget))
+	TObjectPtr<UWidget> TopBlock = nullptr;
+
+	UPROPERTY(meta = (BindWidget))
+	TObjectPtr<USizeBox> TrackerTopSpacer = nullptr;
 
 	// HUD 실시간 수익 칩 — 디자이너가 ResourceBox 에 배치. 미배치 시 graceful 스킵.
 	UPROPERTY(meta = (BindWidgetOptional))
@@ -93,7 +107,7 @@ protected:
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
 	UCanvasPanel* InGameCanvas;
 
-	// 코인·벽돌 비행과 자원 델타 숫자 전용 최상단 레이어. 월드 추적 UI는 InGameCanvas에 유지한다.
+	// 코인·벽돌 비행과 자원 델타 숫자 전용 레이어 — 자원 칩 위, 퀘스트 판(TrackerLayer) 아래. 월드 추적 UI는 InGameCanvas에 유지한다.
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
 	UCanvasPanel* EffectCanvas;
 
@@ -143,8 +157,6 @@ protected:
 	virtual void NativeConstruct() override;
 	virtual void NativeDestruct() override;
 	virtual void NativeTick(const FGeometry& MyGeometry, float InDeltaTime) override;
-	virtual int32 NativePaint(const FPaintArgs& Args, const FGeometry& AllottedGeometry, const FSlateRect& MyCullingRect,
-		FSlateWindowElementList& OutDrawElements, int32 LayerId, const FWidgetStyle& InWidgetStyle, bool bParentEnabled) const override;
 
 public:
 	UResourceWidget* GetResourceWidget(EResourceType Type);
@@ -152,23 +164,15 @@ public:
 	// 디자이너가 InGameCanvas에 배치한 미션 트래커 인스턴스 (없으면 nullptr → 매니저가 폴백 생성)
 	UMissionTrackerWidget* GetMissionTracker() const { return MissionTracker; }
 
-	// M10b 가이드 — 지정 빌딩의 수익 버블(링 타겟). 인덱스 미지정 시 오조준하므로 앵커를 명시받는다.
-	UWidget* GetTutorialRevenueBubbleWidget(int32 BuildingIndex) const;
-
-	// M10b 설명 페이즈 스포트라이트 타겟 3종. 미배치/비표시면 nullptr — 매니저는 이 레이어 하나에만 묻는다.
-	UWidget* GetRevenueRateChipWidget() const;
-	UWidget* GetVaultGaugeWidgetForBuilding(int32 BuildingIndex) const;
 	UWidget* GetBubbleWidgetForBuilding(int32 BuildingIndex) const;
-
-	// M7 설명 동안 지정 건물의 기존 게이지 풀 슬롯을 LOD/거리 캡보다 우선해 준비한다.
-	void ReserveTutorialVaultGauge(int32 BuildingIndex);
-	void ReleaseTutorialVaultGauge();
 
 	// ========== 부지 가격 배지 (인접-미소유 위 상시 표시, 클릭 가능) ==========
 
 	// 인접-미소유 부지 위 잠금+가격 배지(WBP UIE_PlotPriceBadge = UPlotPriceBadgeWidget)를 재평가/재배치.
 	// 부지 소유 변경(구매/복원) 시 즉시 호출 + 매 틱 폴링. 배지는 클릭 버튼(자기 부지 인수) — 부지 3D 탭과 동일 경로.
 	void RefreshPlotPriceBadges();
+	// 그 부지 위에 지금 보이는 배지의 버튼, 화면 밖·비대상이면 null
+	UWidget* GetVisiblePlotBadgeButton(const class ACityPlotActor* Plot) const;
 
 	// 프로필 이미지 갱신 (ProfileImagePanel에서 호출)
 	void UpdateProfileImage(int32 ImageID);
@@ -181,7 +185,7 @@ public:
 	void SpawnBrickCollectAt(FVector2D startpos, EResourceType TargetResourceType, int CollectAmount = 1, bool bSourceProjected = true);
 
 	// 비행 착지와 화면 밖 즉시 적립이 공유하는 벽돌 HUD 피드백.
-	void PlayBrickCollectionFeedback(int32 Amount, float LandSoundVolume = 1.f);
+	void PlayBrickCollectionFeedback(int32 Amount);
 
 	// 해당 자원 HUD 카운터 아이콘 위에 획득 "+N" / 지출 "-N" 플로팅 숫자 팝업
 	UFUNCTION(BlueprintCallable)
@@ -189,6 +193,8 @@ public:
 
 	// 이미 지급된 수익을 월드 생산점에서 표시한다. 화면 밖이면 연출만 생략한다.
 	void SpawnWorldMoneyIncome(const FVector& WorldLocation, int64 Amount);
+	void PlayLaborerHireFeedback(AActor* Laborer, int32 AddedCount);
+	void CancelLaborerHireFeedback(AActor* Factory);
 
 	UFUNCTION(BlueprintCallable)
 	void SpawnSpendPopup(EResourceType Type, int64 DeltaAmount);
@@ -198,20 +204,9 @@ public:
 	UFUNCTION(BlueprintCallable)
 	void ExecuteAllVaultCollection();
 
-	// ===== Money 드립 포커스 (CityCompanyManage 패널 소유) =====
-	// 열린 동안 Money 즉시 갱신 억제, 코인 착지 순간에만 롤업 — 코인이 돈을 나르는 인과 연출
-
-	void BeginMoneyDripFocus();
-	void EndMoneyDripFocus();
-
-	// 드립 코인 착지 — Money 카운터 실보유액 카운트업 롤 + 펀치 + "+N" 플로팅
-	void PlayMoneyDripLanding(int64 Delta);
-
-	// ===== 스크린 링 FX (NativePaint 직접 드로잉 — 텍스처/WBP 불필요) =====
-
-	// 현재 포인터 위치에 탭 링 리플 1회 (위치는 내부에서 GetMousePositionOnViewport 로 취득 —
-	// ProjectTouchToGroundPlane 류 물리픽셀 좌표를 넘기면 DPI 불일치)
-	void SpawnTapRing();
+	// 월드를 누른 지점에 탭 링 1회. AbsolutePosition = Slate 절대좌표 —
+	// ProjectTouchToGroundPlane 류 뷰포트 물리픽셀 좌표를 넘기면 DPI 만큼 어긋난다
+	void SpawnTapRing(const FVector2D& AbsolutePosition);
 
 	// 공장 홀드 배지를 최초 누름점 위에 고정한다.
 	void BeginFactoryBoost(float Multiplier);
@@ -223,7 +218,15 @@ public:
 	// 배치 프리뷰 셰브론. 표시 우선순위는 배치 > 선택이며, 유효성은 PlacementHandler가 단일 판정한다.
 	void SetPlacementBuildingMarker(class ABuildingBaseActor* Building, UPlacementHandler* PlacementHandler);
 
+	// 도시에서 연 직원 패널이 자기 지갑·목록을 왼쪽 위에 그리므로 그동안 레이어 전체를 접는다 (직전 가시성으로 복원)
+	void SetSuppressedForEmployeePanel(bool bSuppressed);
+	bool IsSuppressedForEmployeePanel() const { return bSuppressedForEmployeePanel; }
+
 private:
+	UPROPERTY(Transient)
+	TObjectPtr<UFloatingNumberWidget> LaborerHirePopup = nullptr;
+	int32 LaborerHirePopupCount = 0;
+	TWeakObjectPtr<AActor> LaborerHirePopupFactory;
 	UFUNCTION()
 	void HandleHQLevelUp(int32 NewLevel);
 
@@ -331,11 +334,13 @@ private:
 	// ⚠ 조건은 틱 인덱스가 아니라 "캔버스가 실제 크기를 가졌는가" — 첫 틱에 유효하다고 가정하지 말 것.
 	bool bVaultGaugeInitialRefreshPending = true;
 
+	void SyncTrackerTopSpacer();
+	float SyncedTrackerTopHeight = -1.f;
+
 	// 후보 재조정 요청 — 다음 틱에 RefreshVaultGauges 를 1회 돌려 멤버십/표현/캡을 다시 확정한다.
 	// 멤버십은 운영 유무에만 의존하므로 창고 값 갱신은 이 플래그를 올리지 않는다(값은 RefreshVaultGaugeValues 가 매 틱 담당).
 	bool bVaultGaugeReevalPending = false;
 	EVaultGaugeLOD CurrentVaultGaugeLOD = EVaultGaugeLOD::Uninitialized;
-	int32 TutorialReservedGaugeBuildingIndex = INDEX_NONE;
 
 	// ===== HUD 수익 칩 =====
 
@@ -442,6 +447,8 @@ private:
 
 	// 건물 인터랙션 시뮬레이션 (OpenBuildingUI 호출)
 	void ExecuteBuildingInteraction(int32 BuildingIndex);
+	// 결산 대기 말풍선에서 사무실로 바로 들어간다. 튜토리얼·안내·방문 중이면 false(관리 패널 동선 유지).
+	bool TryEnterOfficeFromBubble(int32 BuildingIndex);
 
 	// 코인 플라이아웃 콜백
 	void OnCoinArrivedCallback(int32 CoinIndex);
@@ -473,9 +480,6 @@ private:
 	int32 CoinAnimTotalCoins = 0;
 	int32 CoinAnimArrivedCoins = 0;
 
-	// 플로팅 숫자 연타 분산용 인덱스 (증가만, % N 으로만 사용)
-	int32 GainPopupStackIndex = 0;
-
 	// 획득/지출 공용 팝업 — 같은 (Type, bSpend) 는 배치 윈도우로 합산 후 1회 스폰 (가챠 10연/강화 연타 스팸 게이트)
 	void SpawnAmountPopup(EResourceType Type, int64 Amount, bool bSpend);
 
@@ -490,41 +494,37 @@ private:
 		float Remaining = 0.f;
 	};
 
-	// 키 = (Type << 1) | bSpend
+	static uint32 AmountPopupKey(EResourceType Type, bool bSpend) { return (static_cast<uint32>(Type) << 1) | (bSpend ? 1u : 0u); }
+
 	TMap<uint32, FPendingAmountPopup> PendingAmountPopups;
 	static constexpr float AmountPopupBatchWindow = 0.2f;
+
+	// 칩 아래 떠 있는 숫자와 그 합계. 살아 있는 동안 들어온 양은 이 숫자에 합친다(위젯은 EffectCanvas 가 쥔다)
+	struct FLiveAmountPopup
+	{
+		TWeakObjectPtr<UFloatingNumberWidget> Widget;
+		int64 Total = 0;
+		// 칩 아래 몇 번째 줄인지 ― 획득·지출이 함께 뜨면 서로 다른 줄을 쓴다
+		int32 Row = 0;
+	};
+	TMap<uint32, FLiveAmountPopup> LiveAmountPopups;
+
+	// 벽돌 획득 숫자가 마지막으로 뜬 칩 아래 자리 번호(BrickGainScatterOffsets 인덱스)
+	int32 BrickGainScatterSlot = 0;
+
+	// 마지막 NativeTick 의 GFrameCounter. 메뉴 스택에서 가려지면 틱이 멈춰 벽돌 비행이 도착(=지급)하지 못한다
+	uint64 LastNativeTickFrame = 0;
 
 	// NativeTick 에서 윈도우 만료 배치를 스폰
 	void FlushPendingAmountPopups(float DeltaTime);
 
-	// 벽돌 착지음 배치 간 감쇠 공유 상태 — BrickCollectWidget 은 벽돌마다 새 인스턴스라 상태를 못 들므로 레이어가 든다
-	double LastBrickLandSoundTime = -1.0;
-	float BrickLandSoundVolume = 1.0f;
-
-	// ========== 스크린 링 FX 상태 (Tick 에서 갱신, NativePaint 는 읽기만) ==========
-
-	// 링 글로우 브러시 — DT_UIVFXTexture("RingGlow")에서 NativeConstruct 시 주입 (DT 단일 진실).
-	// UPROPERTY는 브러시가 든 텍스처 GC 보호용. 행 없으면 빈 브러시 = 기존 라인 전용 동작
+	// 첫 탭 때 InGameCanvas 에 붙인다
 	UPROPERTY(Transient)
-	FSlateBrush RingGlowBrush;
-
-	struct FScreenRingFX
-	{
-		FVector2D AbsPos = FVector2D::ZeroVector;   // 절대(스크린) 좌표 — 페인트 시 AbsoluteToLocal
-		float Elapsed = 0.f;
-	};
-	TArray<FScreenRingFX> ActiveRings;
+	TObjectPtr<UTapRingWidget> TapRing = nullptr;
 
 	// 공장 홀드 2배속 UI 층 — 한 번에 한 공장만 쥘 수 있어 풀이 없다
 	UPROPERTY(Transient)
 	class UFactoryBoostWidget* FactoryBoostWidget = nullptr;
-
-	FVector2D FactoryBoostAnchorAbsolute = FVector2D::ZeroVector;
-	FVector2D FactoryBoostAnchorNormalized = FVector2D::ZeroVector;
-	FVector2D FactoryBoostLastCanvasSize = FVector2D::ZeroVector;
-	bool bFactoryBoostAnchorResolved = false;
-
-	void UpdateFactoryBoostPosition();
 
 	// 선택/배치 건물 셰브론 마커 — 캔버스 슬롯 배치 (버블과 동일 좌표계 = 투영 정합 보장.
 	// 루트 NativePaint 직접 드로잉은 페인트 공간 불일치로 줌 의존 어긋남 발생해 폐기 —
@@ -554,6 +554,4 @@ private:
 	void UpdateSelectionMarker(float DeltaTime);
 
 	// 크기/시간 튜닝 상수는 cpp 익명 namespace (수치 조정 = Live Coding 가능)
-
-	void UpdateScreenRings(float DeltaTime);
 };

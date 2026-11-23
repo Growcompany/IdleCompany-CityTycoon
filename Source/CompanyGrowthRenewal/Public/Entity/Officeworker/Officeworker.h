@@ -113,9 +113,6 @@ private:
 	float CurrentFatigueBarZ = 0.f;
 	bool bFatigueBarZSettled = true;
 
-	UPROPERTY()
-	UMaterialInterface* GlowOverlayMaterial = nullptr;
-
 public:
 
 	// ABP 연동 Getter
@@ -173,7 +170,6 @@ private:
 	FTimerHandle PortraitReadbackTimer;
 	void PollPortraitReadback();
 	void FinishPortraitCapture(const TSharedPtr<FOfficeworkerPortraitCaptureState, ESPMode::ThreadSafe>& CaptureState, bool bSaved);
-	FTimerHandle MovementTimer;
 	bool bMovementLockedBySeat = false;
 
 	// 직원 ID (deterministic 신발 선택용)

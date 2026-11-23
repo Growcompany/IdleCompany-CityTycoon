@@ -18,11 +18,17 @@
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "Engine/TextureRenderTarget2D.h"
+#include "Editor.h"
 #include "HAL/FileManager.h"
 #include "HAL/IConsoleManager.h"
+#include "ICommonInputModule.h"
+#include "CommonInputSettings.h"
 #include "ImageUtils.h"
+#include "Misc/AutomationTest.h"
+#include "Misc/DateTime.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
+#include "Misc/ScopeExit.h"
 #include "RenderingThread.h"
 #include "Serialization/JsonSerializer.h"
 #include "Slate/WidgetRenderer.h"
@@ -70,7 +76,7 @@ static TSharedPtr<FJsonObject> Measure(UUserWidget& Panel, const TCHAR* WidgetNa
 static FRankingEntry Sample(int32 Index, int32 TabIndex)
 {
 	FRankingEntry Entry;
-	Entry.PlayFabId = FString::Printf(TEXT("ranking-ui-fixture-%d"), Index);
+	Entry.Pid = FString::Printf(TEXT("ranking-ui-fixture-%d"), Index);
 	Entry.Rank = Index + 1;
 	Entry.DisplayName = Index == 0 ? TEXT("세계로성장하는아주긴이름의대한민국회사") : FString::Printf(TEXT("성장하는 회사 %02d"), Index + 1);
 	Entry.TotalRevenue = 987654321098765LL / (Index + 1) / (TabIndex + 1);
@@ -206,7 +212,7 @@ static void Capture(UWorld* InWorld)
 				bRenderedFixtureUsesRevenuePriority &= URankingBuildingPreviewRenderer::SelectRepresentative(Snapshot, TableManager, Selected)
 					&& Selected.InteractableName == Building.InteractableName && Selected.Body_Module_Copies == Building.Body_Module_Copies
 					&& Selected.Scale.Equals(Building.Scale) && Selected.LifetimeRevenueEarned == 200.;
-				Panel->ApplyPodiumSnapshot(Entries[Rank - 1].PlayFabId, Snapshot);
+				Panel->ApplyPodiumSnapshot(Entries[Rank - 1].Pid, Snapshot);
 			}
 			// 실제 그룹을 선택하므로 선택 상태와 스위처가 같은 경로로 바뀐다. 픽스처 목록은 이미 채워져 있다.
 			if (FObjectPropertyBase* GroupProperty = FindFProperty<FObjectPropertyBase>(Panel->GetClass(), TEXT("TabButtonGroup")))
@@ -338,5 +344,81 @@ static FAutoConsoleCommandWithWorld GCaptureCommand(TEXT("RankingUI.Capture"),
 	TEXT("Capture ranking WBP fixtures at 2304/3120 x 1440; requires existing PIE. No activation or score writes."),
 	FConsoleCommandWithWorldDelegate::CreateStatic(&Capture));
 }
+
+#if WITH_DEV_AUTOMATION_TESTS
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRankingLeaderboardAgeFormatTest, "CGR.Ranking.LeaderboardAge.Format",
+	EAutomationTestFlags::ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FRankingLeaderboardAgeFormatTest::RunTest(const FString& Parameters)
+{
+	const int64 Now = 1800000000LL;
+	auto Age = [Now](int64 SecondsAgo) { return URankingPanelWidget::FormatLeaderboardAge(Now - SecondsAgo, Now).ToString(); };
+	TestTrue(TEXT("BuiltAt 0 hides the label"), URankingPanelWidget::FormatLeaderboardAge(0, Now).IsEmpty());
+	TestTrue(TEXT("negative BuiltAt hides the label"), URankingPanelWidget::FormatLeaderboardAge(-1, Now).IsEmpty());
+	TestEqual(TEXT("just built"), Age(0), FString(TEXT("방금 기준")));
+	TestEqual(TEXT("under one minute"), Age(59), FString(TEXT("방금 기준")));
+	TestEqual(TEXT("BuiltAt slightly in the future"), Age(-45), FString(TEXT("방금 기준")));
+	TestEqual(TEXT("exactly one minute"), Age(60), FString(TEXT("1분 전 기준")));
+	TestEqual(TEXT("minutes round down"), Age(14 * 60 + 59), FString(TEXT("14분 전 기준")));
+	TestEqual(TEXT("59 minutes"), Age(3599), FString(TEXT("59분 전 기준")));
+	TestEqual(TEXT("exactly one hour"), Age(3600), FString(TEXT("1시간 전 기준")));
+	TestEqual(TEXT("hours and minutes"), Age(3600 + 15 * 60 + 30), FString(TEXT("1시간 15분 전 기준")));
+	TestEqual(TEXT("past a day stays in hours"), Age(26 * 3600), FString(TEXT("26시간 전 기준")));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRankingLeaderboardAgeLabelTest, "CGR.Ranking.LeaderboardAge.PanelLabel",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FRankingLeaderboardAgeLabelTest::RunTest(const FString& Parameters)
+{
+	// 게임 없이 만들면 CommonInput 데이터가 아직 안 읽혀 ensure 가 난다
+	ICommonInputModule::GetSettings().LoadData();
+	UWorld* EditorWorld = GEditor ? GEditor->GetEditorWorldContext().World() : nullptr;
+	if (!TestNotNull(TEXT("Editor world"), EditorWorld)) return false;
+	UClass* PanelClass = LoadClass<URankingPanelWidget>(nullptr, TEXT("/Game/CompanyGrowth/UI/Panels/System/UI_RankingPanel.UI_RankingPanel_C"));
+	if (!TestNotNull(TEXT("UI_RankingPanel class"), PanelClass)) return false;
+	TStrongObjectPtr<URankingPanelWidget> Panel(CreateWidget<URankingPanelWidget>(EditorWorld, PanelClass));
+	if (!TestNotNull(TEXT("Ranking panel"), Panel.Get())) return false;
+	// 자동 활성화되면 점수 보고·보드 조회를 시도한다 ― 표시 경로만 본다
+	FBoolProperty* AutoActivateProperty = FindFProperty<FBoolProperty>(Panel->GetClass(), TEXT("bAutoActivate"));
+	if (!TestNotNull(TEXT("bAutoActivate property"), AutoActivateProperty)) return false;
+	AutoActivateProperty->SetPropertyValue_InContainer(Panel.Get(), false);
+	UTextBlock* AgeLabel = Cast<UTextBlock>(Panel->GetWidgetFromName(TEXT("LeaderboardAgeText")));
+	if (!TestNotNull(TEXT("LeaderboardAgeText authored in WBP"), AgeLabel)) return false;
+	TSharedPtr<SWidget> PanelSlate = Panel->TakeWidget();
+	ON_SCOPE_EXIT
+	{
+		PanelSlate.Reset();
+		// CommonActivatableWidget 은 이 함수를 protected 로 다시 선언한다 ― UUserWidget 공개 경로로 부른다
+		static_cast<UUserWidget*>(Panel.Get())->ReleaseSlateResources(true);
+	};
+	auto IsShown = [AgeLabel]() { return AgeLabel->GetVisibility() == ESlateVisibility::HitTestInvisible; };
+	TestFalse(TEXT("designer sample text collapses before any board"), IsShown());
+
+	FObjectPropertyBase* GroupProperty = FindFProperty<FObjectPropertyBase>(Panel->GetClass(), TEXT("TabButtonGroup"));
+	UCommonButtonGroupBase* Group = GroupProperty ? Cast<UCommonButtonGroupBase>(GroupProperty->GetObjectPropertyValue_InContainer(Panel.Get())) : nullptr;
+	if (!TestNotNull(TEXT("tab button group"), Group)) return false;
+
+	const int64 Now = FDateTime::UtcNow().ToUnixTimestamp();
+	const TArray<FRankingEntry> NoEntries;
+	const FRankingEntry OwnEntry;
+	Panel->ApplyLeaderboard(1, NoEntries, OwnEntry, true, Now - 30);
+	TestFalse(TEXT("another tab's board does not show the current tab label"), IsShown());
+	Panel->ApplyLeaderboard(0, NoEntries, OwnEntry, true, Now - (14 * 60 + 5));
+	TestTrue(TEXT("market cap label shown"), IsShown());
+	TestEqual(TEXT("market cap label"), AgeLabel->GetText().ToString(), FString(TEXT("14분 전 기준")));
+	Group->SelectButtonAtIndex(1);
+	TestTrue(TEXT("weekly label shown"), IsShown());
+	TestEqual(TEXT("weekly label"), AgeLabel->GetText().ToString(), FString(TEXT("방금 기준")));
+	Panel->ApplyLeaderboard(1, NoEntries, OwnEntry, true, 0);
+	TestFalse(TEXT("BuiltAt 0 hides the label"), IsShown());
+	Group->SelectButtonAtIndex(0);
+	TestEqual(TEXT("returning to a tab shows that tab's age"), AgeLabel->GetText().ToString(), FString(TEXT("14분 전 기준")));
+	return true;
+}
+
+#endif
 
 #endif

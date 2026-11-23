@@ -3,16 +3,22 @@
 #include "Manager/WorldFactoryManager.h"
 #include "Manager/WorldMapManager.h"
 #include "Manager/TradePort.h"
+#include "Manager/OverseasDioramaSubsystem.h"
+#include "Entity/OverseasDiorama/OverseasDioramaStage.h"
 #include "Manager/ResourceItemManager.h"
 #include "Manager/SaveLoadManager.h"
 #include "Manager/TableManagerSubsystem.h"
 #include "Table/CountryInfoTable.h"
 #include "Table/ProductRecipeTable.h"
+#include "Table/ProjectDataTable.h"
+#include "Table/ResourceInfo.h"
+#include "Engine/Texture2D.h"
 #include "Data/WorldFactoryUpgradeData.h"
 #include "Data/WorldMapTypes.h"
 #include "Enum/CompanyType.h"
 #include "Enum/QualityGrade.h"
 #include "Enum/ResourceType.h"
+#include "UI/Panel/CountryDrawerModel.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
@@ -101,21 +107,27 @@ namespace OverseasActionsTests
 		return Line;
 	}
 
-	FMineLineState MakeMineLine(EResourceType Resource, float BaseRatePerSecond, int64 OverrideMaxStorage, double StartedSecondsAgo)
+	FMineLineState MakeMineLine(EResourceType Resource, float BaseRatePerSecond, double StartedSecondsAgo)
 	{
 		FMineLineState Line;
 		Line.Resource = Resource;
 		Line.BaseRatePerSecond = BaseRatePerSecond;
-		Line.OverrideMaxStorage = OverrideMaxStorage;
 		Line.StartWallUtc = FDateTime::UtcNow() - FTimespan::FromSeconds(StartedSecondsAgo);
 		return Line;
 	}
 
-	// 중국 = 완료 공장 1 + 진행 중 공장 1 + 가득 찬 희토류 + 덜 찬 철광석 + 아직 0개인 구리.
-	// 광산 속도를 낮게 두어 수령 뒤 다시 채광해도 검사 도중 정수 1개가 쌓이지 않게 한다.
+	// 중국 = 완료 공장 1 + 진행 중 공장 1 + 가득 찬 희토류 + 덜 찬 철광석 + 아직 0개인 구리. 호주 = 가득 찬 철광석.
+	// 광산 속도를 낮게 두어 검사 도중 정수 1개가 더 쌓이지 않게 한다.
 	// 진행도의 원천이 시작 시각이라 세이브 입구로 시각을 직접 심는다 ― 덜 찬 광산은 공개 API 로 만들 수 없다.
+	// 광산 상태가 원자재 창고 보유량에 달려 있어 해당 자원은 0 에서 시작한다.
 	void SeedPendingWork(const FFixture& Fixture)
 	{
+		TMap<EResourceType, int64> Bank = Fixture.Resources->GetAllResources();
+		Bank.Add(EResourceType::RareEarth, 0);
+		Bank.Add(EResourceType::IronOre, 0);
+		Bank.Add(EResourceType::Copper, 0);
+		Fixture.Resources->SetAllResources(Bank, /*bShouldBroadcast=*/false);
+
 		FCountryFactoryData ChinaFactory;
 		ChinaFactory.ActiveLines.Add(MakeFactoryLine(1, 0.01f, 5, kOverseasLongAgoSec));
 		ChinaFactory.ActiveLines.Add(MakeFactoryLine(2, 0.0001f, 1000, 0.0));
@@ -126,13 +138,14 @@ namespace OverseasActionsTests
 		Fixture.Factories->LoadFromSave(FactoryData);
 
 		FCountryMineData ChinaMine;
-		ChinaMine.ActiveLines.Add(MakeMineLine(EResourceType::RareEarth, 0.01f, 10, kOverseasLongAgoSec));
-		ChinaMine.ActiveLines.Add(MakeMineLine(EResourceType::IronOre, 0.001f, 1000, 5500.0));
-		ChinaMine.ActiveLines.Add(MakeMineLine(EResourceType::Copper, 0.001f, 1000, 0.0));
+		// 중국과 호주는 철광석 창고를 공유한다. 중국 한도를 더 크게 해 진행 중/포화 상태를 함께 검증한다.
+		ChinaMine.UpgradeLevels.Add(EMineUpgradeType::MiningStorage, 20);
+		ChinaMine.ActiveLines.Add(MakeMineLine(EResourceType::RareEarth, 0.01f, kOverseasLongAgoSec));
+		ChinaMine.ActiveLines.Add(MakeMineLine(EResourceType::IronOre, 0.001f, 5500.0));
+		ChinaMine.ActiveLines.Add(MakeMineLine(EResourceType::Copper, 0.001f, 0.0));
 
 		FCountryMineData AustraliaMine;
-		AustraliaMine.ActiveLines.Add(MakeMineLine(EResourceType::IronOre, 0.01f, 10, kOverseasLongAgoSec));
-		AustraliaMine.UpgradeLevels.Add(EMineUpgradeType::AutoClaim, 1);
+		AustraliaMine.ActiveLines.Add(MakeMineLine(EResourceType::IronOre, 0.01f, kOverseasLongAgoSec));
 
 		TMap<ECountryType, FCountryMineData> MineData;
 		MineData.Add(ECountryType::China, ChinaMine);
@@ -169,8 +182,6 @@ namespace OverseasActionsTests
 		bOk = Test.TestTrue(TEXT("중국 철광석 = 덜 찼지만 1개 이상"), !Out.Partial.bSaturated && Out.Partial.CurrentQty >= 1) && bOk;
 		bOk = Test.TestEqual(TEXT("중국 구리 = 아직 0개"), Out.Empty.CurrentQty, int64(0)) && bOk;
 		bOk = Test.TestTrue(TEXT("호주 철광석 = 가득 참"), Out.AutoFull.bSaturated && Out.AutoFull.CurrentQty > 0) && bOk;
-		bOk = Test.TestTrue(TEXT("호주 = 자동 수령"), Fixture.Mines->IsAutoClaimEnabled(ECountryType::Australia)) && bOk;
-		bOk = Test.TestFalse(TEXT("중국 = 자동 수령 아님"), Fixture.Mines->IsAutoClaimEnabled(ECountryType::China)) && bOk;
 		return bOk;
 	}
 
@@ -257,14 +268,132 @@ namespace OverseasActionsTests
 		if (!ReadSeededStates(Test, Fixture, States)) return false;
 
 		const UGameInstance* GI = Fixture.Instance;
-		Test.TestEqual(TEXT("중국 = 완료 공장 1 + 수량이 있는 광산 2 (0개 라인 제외)"),
-			OverseasActions::CountPending(GI, ECountryType::China), 3);
-		Test.TestEqual(TEXT("자동 수령 나라의 가득 찬 광산은 대기가 아니다"),
-			OverseasActions::CountPending(GI, ECountryType::Australia), 0);
+		Test.TestEqual(TEXT("중국 = 완료 공장 1 (광산은 대기가 아니다)"),
+			OverseasActions::CountPending(GI, ECountryType::China), 1);
 		Test.TestEqual(TEXT("시설이 없는 나라 = 0"), OverseasActions::CountPending(GI, ECountryType::Korea), 0);
-		Test.TestEqual(TEXT("전체 = 나라별 합"), OverseasActions::CountAllPending(GI), 3);
+		Test.TestEqual(TEXT("전체 = 나라별 합"), OverseasActions::CountAllPending(GI), 1);
 		Test.TestEqual(TEXT("세는 것만으로는 라인이 줄지 않는다"),
 			Fixture.Factories->GetActiveLineCount(ECountryType::China) + Fixture.Mines->GetActiveLineCount(ECountryType::China), 5);
+		bool bFoundProduct = false;
+		UTexture2D* ProductIcon = Fixture.Tables->GetProjectData(ECompanyType::Electronics, 3, bFoundProduct).Icon.LoadSynchronous();
+		Test.TestTrue(TEXT("아이콘 검사에 실제 제품 DT 그림이 있다"), bFoundProduct && ProductIcon);
+		Test.TestEqual(TEXT("첫 받기 그림은 완료 공장 제품 DT"), OverseasActions::GetPendingIcon(GI, ECountryType::China), ProductIcon);
+		OverseasActions::ClaimCountryFactory(Fixture.Instance, ECountryType::China);
+		Test.TestNull(TEXT("받을 것이 없어지면 광산이 있어도 그림이 없다"), OverseasActions::GetPendingIcon(GI, ECountryType::China));
+		Test.TestNull(TEXT("GI가 없으면 빈 그림"), OverseasActions::GetPendingIcon(nullptr, ECountryType::China));
+		return true;
+	}
+
+	bool RunCountPendingCountries(FAutomationTestBase& Test)
+	{
+		if (!IsIsolatedRun(Test)) return true;
+
+		FFixture Fixture;
+		if (!Test.TestTrue(TEXT("나라 수 fixture가 준비됐다"), Fixture.IsReady())) return false;
+		SeedPendingWork(Fixture);
+		const UGameInstance* GI = Fixture.Instance;
+		Test.TestEqual(TEXT("중국의 수령 가능 공장은 한 나라로 센다"),
+			OverseasActions::CountPendingCountries(GI, { ECountryType::China }), 1);
+		Test.TestEqual(TEXT("배치 목록의 중복과 None은 제외한다"),
+			OverseasActions::CountPendingCountries(GI,
+				{ ECountryType::None, ECountryType::China, ECountryType::China, ECountryType::Australia }), 1);
+		Test.TestEqual(TEXT("대기 중인 나라가 배치 목록에 없으면 세지 않는다"),
+			OverseasActions::CountPendingCountries(GI, { ECountryType::Australia, ECountryType::Korea }), 0);
+		Test.TestEqual(TEXT("빈 배치 목록은 0"),
+			OverseasActions::CountPendingCountries(GI, {}), 0);
+		Test.TestEqual(TEXT("게임 인스턴스가 없으면 0"),
+			OverseasActions::CountPendingCountries(nullptr, { ECountryType::China }), 0);
+
+		FCountryFactoryData AustraliaFactory;
+		AustraliaFactory.ActiveLines.Add(MakeFactoryLine(1, 0.01f, 5, kOverseasLongAgoSec));
+		AustraliaFactory.NextLineId = 2;
+		FCountryFactoryData ChinaFactory;
+		ChinaFactory.ActiveLines.Add(MakeFactoryLine(1, 0.01f, 5, kOverseasLongAgoSec));
+		ChinaFactory.ActiveLines.Add(MakeFactoryLine(2, 0.0001f, 1000, 0.0));
+		ChinaFactory.NextLineId = 3;
+		TMap<ECountryType, FCountryFactoryData> FactoryData;
+		FactoryData.Add(ECountryType::China, ChinaFactory);
+		FactoryData.Add(ECountryType::Australia, AustraliaFactory);
+		Fixture.Factories->LoadFromSave(FactoryData);
+		Test.TestEqual(TEXT("두 나라가 받을 수 있으면 중복 목록에서도 2"),
+			OverseasActions::CountPendingCountries(GI,
+				{ ECountryType::China, ECountryType::Australia, ECountryType::China, ECountryType::None }), 2);
+		OverseasActions::ClaimAll(Fixture.Instance);
+		Test.TestEqual(TEXT("모두 수령한 뒤 받을 나라는 0"),
+			OverseasActions::CountPendingCountries(GI, { ECountryType::China, ECountryType::Australia }), 0);
+		return true;
+	}
+
+	bool RunProductionProgress(FAutomationTestBase& Test)
+	{
+		if (!IsIsolatedRun(Test)) return true;
+
+		FFixture Fixture;
+		if (!Test.TestTrue(TEXT("Production progress fixture is ready"), Fixture.IsReady())) return false;
+		const UGameInstance* GI = Fixture.Instance;
+		float Progress = -1.0f;
+		Test.TestFalse(TEXT("Null game instance has no production"),
+			OverseasActions::GetProductionProgress(nullptr, ECountryType::China, Progress));
+		Test.TestFalse(TEXT("None has no production"),
+			OverseasActions::GetProductionProgress(GI, ECountryType::None, Progress));
+		Test.TestFalse(TEXT("Country without a line has no production"),
+			OverseasActions::GetProductionProgress(GI, ECountryType::China, Progress));
+
+		// A slower, nearly finished batch must lose to a less advanced batch with an earlier ETA.
+		FCountryFactoryData ChinaFactory;
+		ChinaFactory.ActiveLines.Add(MakeFactoryLine(1, 1.0f, 100, 10.0));
+		ChinaFactory.ActiveLines.Add(MakeFactoryLine(2, 0.01f, 100, 9000.0));
+		ChinaFactory.ActiveLines.Add(MakeFactoryLine(3, 0.0f, 100, 10.0));
+		ChinaFactory.NextLineId = 4;
+		TMap<ECountryType, FCountryFactoryData> FactoryData;
+		FactoryData.Add(ECountryType::China, ChinaFactory);
+		Fixture.Factories->LoadFromSave(FactoryData);
+		FWorldFactoryLineState Fast;
+		FWorldFactoryLineState Slow;
+		if (!Test.TestTrue(TEXT("Both live factory lines are readable"),
+			Fixture.Factories->GetLineState(ECountryType::China, 1, Fast)
+			&& Fixture.Factories->GetLineState(ECountryType::China, 2, Slow))) return false;
+		Test.TestTrue(TEXT("Fixture reverses progress and completion order"),
+			Fast.CurrentQty < Slow.CurrentQty
+			&& (Fast.TargetQty - Fast.CurrentQty) / Fast.RatePerSecond
+				< (Slow.TargetQty - Slow.CurrentQty) / Slow.RatePerSecond);
+		Test.TestTrue(TEXT("The earliest factory batch supplies country progress"),
+			OverseasActions::GetProductionProgress(GI, ECountryType::China, Progress));
+		Test.TestTrue(TEXT("Selected factory progress is its live elapsed fraction"),
+			FMath::IsNearlyEqual(Progress, static_cast<float>(Fast.LineElapsedSec * Fast.RatePerSecond / Fast.TargetQty), 0.02f));
+
+		// Mines feed the warehouse continuously and never complete, so a working mine does not replace the factory.
+		FCountryMineData ChinaMine;
+		ChinaMine.ActiveLines.Add(MakeMineLine(EResourceType::IronOre, 0.125f, 60.0));
+		TMap<ECountryType, FCountryMineData> MineData;
+		MineData.Add(ECountryType::China, ChinaMine);
+		Fixture.Mines->LoadFromSave(MineData);
+		const float FactoryProgress = Progress;
+		Test.TestTrue(TEXT("Factory still supplies progress next to a mine"),
+			OverseasActions::GetProductionProgress(GI, ECountryType::China, Progress));
+		Test.TestTrue(TEXT("Mine does not change the representative progress"),
+			FMath::IsNearlyEqual(Progress, FactoryProgress, 0.02f));
+		FCountryFactoryData NoFactory;
+		TMap<ECountryType, FCountryFactoryData> NoFactoryData;
+		NoFactoryData.Add(ECountryType::China, NoFactory);
+		Fixture.Factories->LoadFromSave(NoFactoryData);
+		Test.TestFalse(TEXT("A mine-only country has no production progress"),
+			OverseasActions::GetProductionProgress(GI, ECountryType::China, Progress));
+
+		// A finished batch stays full until claimed; claiming removes the batch.
+		Fixture.Mines->LoadFromSave(TMap<ECountryType, FCountryMineData>());
+		FCountryFactoryData FinishedFactory;
+		FinishedFactory.ActiveLines.Add(MakeFactoryLine(1, 1.0f, 5, kOverseasLongAgoSec));
+		FinishedFactory.NextLineId = 2;
+		FactoryData.Add(ECountryType::China, FinishedFactory);
+		Fixture.Factories->LoadFromSave(FactoryData);
+		Test.TestTrue(TEXT("Completed batch has representative progress"),
+			OverseasActions::GetProductionProgress(GI, ECountryType::China, Progress));
+		Test.TestTrue(TEXT("Completed batch shows full progress before claim"), FMath::IsNearlyEqual(Progress, 1.0f));
+		Test.TestTrue(TEXT("Completed batch can be claimed"),
+			OverseasActions::ClaimCountryFactory(Fixture.Instance, ECountryType::China) > 0);
+		Test.TestFalse(TEXT("Claimed batch no longer supplies progress"),
+			OverseasActions::GetProductionProgress(GI, ECountryType::China, Progress));
 		return true;
 	}
 
@@ -272,7 +401,7 @@ namespace OverseasActionsTests
 	{
 		if (!IsIsolatedRun(Test)) return true;
 
-		// 나라 하나 받기 ― 덜 찬 광산까지 받고, 다른 나라는 건드리지 않는다.
+		// 나라 하나 받기 ― 완료 공장만 받는다.
 		{
 			FFixture Fixture;
 			if (!Test.TestTrue(TEXT("[나라] 게임 인스턴스와 해외 매니저가 준비됐다"), Fixture.IsReady())) return false;
@@ -281,23 +410,12 @@ namespace OverseasActionsTests
 			if (!ReadSeededStates(Test, Fixture, States)) return false;
 
 			UGameInstance* GI = Fixture.Instance;
-			const int64 IronBefore = Fixture.Resources->GetResourceAmount(EResourceType::IronOre);
-			const int64 CopperBefore = Fixture.Resources->GetResourceAmount(EResourceType::Copper);
-			const int64 Expected = States.Done.CurrentQty + States.Full.CurrentQty + States.Partial.CurrentQty;
-			Test.TestEqual(TEXT("[나라] 반환 = 완료 공장 + 1개 이상 쌓인 광산 총량"),
-				OverseasActions::ClaimCountry(GI, ECountryType::China), Expected);
+			Test.TestEqual(TEXT("[나라] 반환 = 완료 공장 수량"),
+				OverseasActions::ClaimCountry(GI, ECountryType::China), States.Done.CurrentQty);
 			Test.TestEqual(TEXT("[나라] 받은 나라의 대기 = 0"), OverseasActions::CountPending(GI, ECountryType::China), 0);
-			Test.TestEqual(TEXT("[나라] 덜 찬 광산의 생산 정수량만 지급"),
-				Fixture.Resources->GetResourceAmount(EResourceType::IronOre) - IronBefore, States.Partial.CurrentQty);
-			Test.TestEqual(TEXT("[나라] 0개 광산은 지급하지 않는다"),
-				Fixture.Resources->GetResourceAmount(EResourceType::Copper) - CopperBefore, int64(0));
-
-			FMineLineState Untouched;
-			Test.TestTrue(TEXT("[나라] 다른 나라 광산은 그대로 가득 차 있다"),
-				Fixture.Mines->GetLineState(ECountryType::Australia, EResourceType::IronOre, Untouched) && Untouched.bSaturated);
 		}
 
-		// 모두 받기 ― 완료 공장 + 정수 수량이 쌓인 광산, 받은 즉시 대기 0.
+		// 모두 받기 ― 완료 공장만, 받은 즉시 대기 0.
 		{
 			FFixture Fixture;
 			if (!Test.TestTrue(TEXT("[모두] 게임 인스턴스와 해외 매니저가 준비됐다"), Fixture.IsReady())) return false;
@@ -306,27 +424,38 @@ namespace OverseasActionsTests
 			if (!ReadSeededStates(Test, Fixture, States)) return false;
 
 			UGameInstance* GI = Fixture.Instance;
-			const int64 IronBefore = Fixture.Resources->GetResourceAmount(EResourceType::IronOre);
-			const int64 CopperBefore = Fixture.Resources->GetResourceAmount(EResourceType::Copper);
-			const int64 Expected = States.Done.CurrentQty + States.Full.CurrentQty + States.Partial.CurrentQty + States.AutoFull.CurrentQty;
-			Test.TestEqual(TEXT("[모두] 반환 = 완료 공장 + 부분 생산 광산 총량(자동 수령 나라 포함)"),
-				OverseasActions::ClaimAll(GI), Expected);
-			Test.TestEqual(TEXT("[모두] 철광석 지급 = 덜 찬 중국 + 가득 찬 호주"),
-				Fixture.Resources->GetResourceAmount(EResourceType::IronOre) - IronBefore,
-				States.Partial.CurrentQty + States.AutoFull.CurrentQty);
-			Test.TestEqual(TEXT("[모두] 0개 구리는 지급하지 않는다"),
-				Fixture.Resources->GetResourceAmount(EResourceType::Copper) - CopperBefore, int64(0));
+			Test.TestEqual(TEXT("[모두] 반환 = 완료 공장 수량"), OverseasActions::ClaimAll(GI), States.Done.CurrentQty);
 			Test.TestEqual(TEXT("[모두] 받은 즉시 전체 대기 = 0"), OverseasActions::CountAllPending(GI), 0);
-			Test.TestEqual(TEXT("[모두] 중국 대기 = 0"), OverseasActions::CountPending(GI, ECountryType::China), 0);
-
-			FMineLineState PartialAfter;
-			Test.TestTrue(TEXT("[모두] 덜 찬 광산도 수령 후 다시 채광한다"),
-				Fixture.Mines->GetLineState(ECountryType::China, EResourceType::IronOre, PartialAfter)
-				&& PartialAfter.CurrentQty == 0);
-			Test.TestTrue(TEXT("[모두] 부분 수령은 다음 자원의 소수 진행도를 버리지 않는다"),
-				FMath::IsNearlyEqual(PartialAfter.PendingFraction, States.Partial.PendingFraction, 0.01f));
 			Test.TestEqual(TEXT("[모두] 곧바로 다시 누르면 받을 것이 없다"), OverseasActions::ClaimAll(GI), static_cast<int64>(0));
 		}
+		return true;
+	}
+
+	bool RunMineNeverPending(FAutomationTestBase& Test)
+	{
+		if (!IsIsolatedRun(Test)) return true;
+
+		FFixture Fixture;
+		if (!Test.TestTrue(TEXT("광산 대기 fixture가 준비됐다"), Fixture.IsReady())) return false;
+		SeedPendingWork(Fixture);
+		FSeededStates States;
+		if (!ReadSeededStates(Test, Fixture, States)) return false;
+
+		UGameInstance* GI = Fixture.Instance;
+		Test.TestEqual(TEXT("가득 찬 광산만 있는 나라는 받을 것이 없다"),
+			OverseasActions::CountPending(GI, ECountryType::Australia), 0);
+		Test.TestNull(TEXT("가득 찬 광산은 받기 그림이 없다"), OverseasActions::GetPendingIcon(GI, ECountryType::Australia));
+		const int64 IronBefore = Fixture.Resources->GetResourceAmount(EResourceType::IronOre);
+		const int64 RareBefore = Fixture.Resources->GetResourceAmount(EResourceType::RareEarth);
+		OverseasActions::ClaimAll(GI);
+		Test.TestEqual(TEXT("모두 받기는 철광석 창고를 건드리지 않는다"),
+			Fixture.Resources->GetResourceAmount(EResourceType::IronOre), IronBefore);
+		Test.TestEqual(TEXT("모두 받기는 희토류 창고를 건드리지 않는다"),
+			Fixture.Resources->GetResourceAmount(EResourceType::RareEarth), RareBefore);
+		FMineLineState StillFull;
+		Test.TestTrue(TEXT("모두 받기 뒤에도 광산 상태는 그대로다"),
+			Fixture.Mines->GetLineState(ECountryType::Australia, EResourceType::IronOre, StillFull)
+			&& StillFull.bSaturated && StillFull.CurrentQty == States.AutoFull.CurrentQty);
 		return true;
 	}
 
@@ -376,7 +505,8 @@ namespace OverseasActionsTests
 
 		int64 MaxRequired = 0;
 		const TArray<FCountryInfoTable> Hubs = CollectHubs(Fixture, MaxRequired);
-		if (!Test.TestTrue(TEXT("DT_CountryInfo 에 무역항이 둘 이상 있다"), Hubs.Num() >= 2)) return false;
+		if (!Test.TestEqual(TEXT("DT_CountryInfo 무역항은 한 곳"), Hubs.Num(), 1)) return false;
+		Test.TestEqual(TEXT("유일한 무역항은 미국"), Hubs[0].CountryType, ECountryType::USA);
 
 		Fixture.SetMarketCap(MaxRequired);
 		SeedGoods(Fixture);
@@ -397,7 +527,8 @@ namespace OverseasActionsTests
 		ECountryType ExpectedPort = ECountryType::None;
 		int64 ExpectedMoney = 0;
 		PickExpectedPort(Fixture, Hubs, MaxRequired, ECountryType::None, ExpectedPort, ExpectedMoney);
-		Test.TestTrue(TEXT("무역항끼리 값이 갈려야 최고값 선택을 가릴 수 있다"), ExpectedMoney > LowestMoney);
+		Test.TestTrue(TEXT("단일 미국 무역항의 미리보기는 양수"), ExpectedMoney > 0);
+		Test.TestEqual(TEXT("미국만 판매 후보로 평가"), ExpectedMoney, LowestMoney);
 
 		const TMap<FIntPoint, int64> StockBefore = SnapshotStock(Fixture);
 		ECountryType Port = ECountryType::None;
@@ -446,7 +577,8 @@ namespace OverseasActionsTests
 		ECountryType ExpectedPort = ECountryType::None;
 		int64 ExpectedMoney = 0;
 		PickExpectedPort(Fixture, Hubs, JustBelowTop, TopPort, ExpectedPort, ExpectedMoney);
-		Test.TestTrue(TEXT("1등이 잠겨도 고를 무역항이 남는다(DT 필요 시가총액 순서)"), ExpectedPort != ECountryType::None);
+		Test.TestEqual(TEXT("유일한 무역항이 잠기면 후보가 없다"), ExpectedPort, ECountryType::None);
+		Test.TestEqual(TEXT("잠긴 무역항 예상 금액은 0"), ExpectedMoney, int64(0));
 
 		ECountryType Port = ECountryType::None;
 		int64 Money = 0;
@@ -514,12 +646,36 @@ bool FCGROverseasActionsCountPendingTest::RunTest(const FString& Parameters)
 	return OverseasActionsTests::RunCountPending(*this);
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCGROverseasActionsCountPendingCountriesTest, "CGR.Overseas.Actions.CountPendingCountries",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FCGROverseasActionsCountPendingCountriesTest::RunTest(const FString& Parameters)
+{
+	return OverseasActionsTests::RunCountPendingCountries(*this);
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCGROverseasActionsProductionProgressTest, "CGR.Overseas.Actions.ProductionProgress",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FCGROverseasActionsProductionProgressTest::RunTest(const FString& Parameters)
+{
+	return OverseasActionsTests::RunProductionProgress(*this);
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCGROverseasActionsClaimAllZeroesPendingTest, "CGR.Overseas.Actions.ClaimAllZeroesPending",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
 
 bool FCGROverseasActionsClaimAllZeroesPendingTest::RunTest(const FString& Parameters)
 {
 	return OverseasActionsTests::RunClaimAllZeroesPending(*this);
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCGROverseasActionsMineNeverPendingTest, "CGR.Overseas.Actions.MineNeverPending",
+	EAutomationTestFlags::ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FCGROverseasActionsMineNeverPendingTest::RunTest(const FString& Parameters)
+{
+	return OverseasActionsTests::RunMineNeverPending(*this);
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCGROverseasActionsFactoryClaimsReportQualityBonusTest,
@@ -578,6 +734,17 @@ bool FCGRTradeRecipeSalePriceTest::RunTest(const FString& Parameters)
 	Fixture.Warehouse->AddProduct(ProductKey, 1, EQualityGrade::A, false);
 	TestEqual(TEXT("Warehouse valuation reads the same recipe sale price"), Fixture.Warehouse->GetTotalWarehouseValue(),
 		FMath::RoundToInt64(static_cast<double>(Recipe.BaseSalePrice) * GetQualityGradeRevenueMultiplier(EQualityGrade::A)));
+	const ECountryType RetiredCountryValue = static_cast<ECountryType>(11);
+	bool bRetiredCountryFound = false;
+	Fixture.Tables->GetCountryInfo(RetiredCountryValue, bRetiredCountryFound);
+	TestFalse(TEXT("Retired country value has no country row"), bRetiredCountryFound);
+	const int64 BeforeInvalidSale = Fixture.Resources->GetResourceAmount(EResourceType::Money);
+	TestEqual(TEXT("Retired country cannot be previewed"),
+		Fixture.Trade->PreviewSell(RetiredCountryValue, Industry, ProductIndex, 1).QuantitySold, int64(0));
+	TestEqual(TEXT("Retired country cannot be sold"),
+		Fixture.Trade->SellProduct(RetiredCountryValue, Industry, ProductIndex, 1).QuantitySold, int64(0));
+	TestEqual(TEXT("Rejected country preserves stock"), Fixture.Warehouse->GetProductAmount(ProductKey), int64(1));
+	TestEqual(TEXT("Rejected country preserves Money"), Fixture.Resources->GetResourceAmount(EResourceType::Money), BeforeInvalidSale);
 	const FSellResult Preview = Fixture.Trade->PreviewSell(ECountryType::USA, Industry, ProductIndex, 1);
 	const int64 BeforeMoney = Fixture.Resources->GetResourceAmount(EResourceType::Money);
 	const FSellResult Actual = Fixture.Trade->SellProduct(ECountryType::USA, Industry, ProductIndex, 1);
@@ -598,6 +765,56 @@ bool FCGRTradeRecipeSalePriceTest::RunTest(const FString& Parameters)
 		Fixture.Trade->SellProduct(ECountryType::USA, Industry, MissingIndex, 1).QuantitySold, int64(0));
 	TestEqual(TEXT("Failed sale preserves stock"), Fixture.Warehouse->GetProductAmount(MissingKey), int64(1));
 	TestEqual(TEXT("Failed sale preserves Money"), Fixture.Resources->GetResourceAmount(EResourceType::Money), MoneyBeforeFailure);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOverseasPortSaleEventsTest, "CGR.Overseas.Port.SaleEvents",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+bool FOverseasPortSaleEventsTest::RunTest(const FString& Parameters)
+{
+	using namespace OverseasActionsTests;
+	if (!IsIsolatedRun(*this)) { return true; }
+	FFixture Fixture;
+	if (!TestTrue(TEXT("fixture ready"), Fixture.IsReady())) { return false; }
+	UOverseasDioramaSubsystem* Diorama = Fixture.TestWorld->GetSubsystem<UOverseasDioramaSubsystem>();
+	if (!TestNotNull(TEXT("diorama subsystem"), Diorama)) { return false; }
+	Diorama->OnWorldBeginPlay(*Fixture.TestWorld);
+	for (const FIntPoint& Existing : Fixture.Warehouse->GetAllProductKeys())
+	{
+		Fixture.Warehouse->ConsumeProduct(Existing, Fixture.Warehouse->GetProductAmount(Existing), false);
+	}
+	const FIntPoint Product = MakeProductKey(ECompanyType::Electronics, 5);
+	Fixture.Warehouse->AddProduct(Product, 100, EQualityGrade::B, false);
+	Diorama->BeginLiveView(ECountryType::USA, FIntPoint(800, 600), EDioramaModule::Port);
+	AOverseasDioramaStage* Stage = Diorama->GetStageForTest();
+	if (!TestNotNull(TEXT("live port"), Stage)) { return false; }
+	TestEqual(TEXT("gathers actual warehouse"), Stage->GetBuiltSpec().Port.WarehouseQuantity, int64(100));
+	const int64 MoneyBefore = Fixture.Resources->GetResourceAmount(EResourceType::Money);
+	const FSellResult Sold = Fixture.Trade->SellProduct(ECountryType::USA, ECompanyType::Electronics, 5, 90);
+	TestEqual(TEXT("actual sale consumes immediately"), Fixture.Warehouse->GetProductAmount(Product), int64(10));
+	TestEqual(TEXT("animation does not delay payment"), Fixture.Resources->GetResourceAmount(EResourceType::Money) - MoneyBefore, Sold.MoneyGained);
+	TestTrue(TEXT("actual sale event starts loading"), Stage->IsPortSalePlaying());
+	Diorama->Tick(0.033f);
+	TestTrue(TEXT("preceding stock event cannot cancel loading"), Stage->IsPortSalePlaying());
+	TestEqual(TEXT("sale keeps the latest target stock"), Stage->GetBuiltSpec().Port.WarehouseQuantity, int64(10));
+	Fixture.Warehouse->AddProduct(Product, 40, EQualityGrade::B, false);
+	TestEqual(TEXT("real restock event reaches animation"), Stage->GetBuiltSpec().Port.WarehouseQuantity, int64(50));
+	Diorama->EndLiveView();
+	TestFalse(TEXT("close stops loading"), Stage->IsPortSalePlaying());
+	Diorama->BeginLiveView(ECountryType::USA, FIntPoint(800, 600), EDioramaModule::Port);
+	TestFalse(TEXT("reopen cannot replay sale"), Stage->IsPortSalePlaying());
+	Fixture.Trade->SellProduct(ECountryType::USA, ECompanyType::Electronics, 101, 1);
+	TestFalse(TEXT("failed sale cannot animate"), Stage->IsPortSalePlaying());
+	OverseasActions::SellAllAt(Fixture.Instance, ECountryType::USA);
+	TestTrue(TEXT("sell-all uses the same animation event"), Stage->IsPortSalePlaying());
+	for (int32 Frame = 0; Frame < 400; ++Frame)
+	{
+		Diorama->Tick(0.05f);
+		Stage->Tick(0.05f);
+	}
+	TestFalse(TEXT("sell-all finishes"), Stage->IsPortSalePlaying());
+	TestEqual(TEXT("all-sale ends at empty inventory"), Stage->GetBuiltSpec().Port.WarehouseQuantity, int64(0));
+	Diorama->EndLiveView();
 	return true;
 }
 

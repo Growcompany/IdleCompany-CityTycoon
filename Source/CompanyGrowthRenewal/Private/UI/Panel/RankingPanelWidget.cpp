@@ -7,7 +7,8 @@
 #include "UI/Ranking/RankingBuildingPreviewRenderer.h"
 #include "Manager/RankingManagerSubsystem.h"
 #include "Manager/TableManagerSubsystem.h"
-#include "Manager/PlayFabManagerSubsystem.h"
+#include "Manager/FirebaseAuthSubsystem.h"
+#include "Manager/GameClockSubsystem.h"
 #include "Manager/SaveLoadManager.h"
 #include "Manager/ResourceItemManager.h"
 #include "Enum/ResourceType.h"
@@ -25,6 +26,7 @@
 #include "Global/GlobalUtilFunctions.h"
 #include "Groups/CommonButtonGroupBase.h"
 #include "Manager/SoundManagerSubsystem.h"
+#include "Misc/DateTime.h"
 #include "TimerManager.h"
 #include "UI/UISoundTags.h"
 
@@ -90,6 +92,8 @@ void URankingPanelWidget::NativeConstruct()
 		ContentSwitcher->SetActiveWidgetIndex(0);
 		ContentSwitcher->SetClipping(EWidgetClipping::ClipToBounds);
 	}
+	// WBP 의 표기는 디자이너 미리보기용 예시 문구다 ― 보드가 오기 전엔 접는다
+	RefreshLeaderboardAge();
 	for (int32 TabIndex = 0; TabIndex < 2; ++TabIndex)
 	{
 		for (int32 Rank = 1; Rank <= 3; ++Rank)
@@ -140,7 +144,15 @@ void URankingPanelWidget::NativeDestruct()
 {
 	if (RankingMgr) RankingMgr->CancelPendingVisit();
 	ReleasePresentation();
-	if (TabButtonGroup) TabButtonGroup->OnSelectedButtonBaseChanged.RemoveAll(this);
+	if (TabButtonGroup)
+	{
+		TabButtonGroup->OnSelectedButtonBaseChanged.RemoveAll(this);
+		// 선택 필수인 채로 비우면 엔진이 남은 탭을 재선택한다(클릭음 또는 ensure)
+		TabButtonGroup->SetSelectionRequired(false);
+		// 재구성 때 새 그룹이 같은 탭을 받으므로 옛 그룹의 탭 바인딩을 끊는다
+		TabButtonGroup->RemoveAll();
+		TabButtonGroup = nullptr;
+	}
 	for (int32 TabIndex = 0; TabIndex < 2; ++TabIndex)
 	{
 		for (int32 Rank = 1; Rank <= 3; ++Rank)
@@ -165,11 +177,15 @@ void URankingPanelWidget::NativeOnActivated()
 	if (RankingMgr)
 	{
 		RankingMgr->OnLeaderboardLoaded.AddUObject(this, &URankingPanelWidget::HandleLeaderboardLoaded);
+		RankingMgr->OnOwnRankLoaded.AddUObject(this, &URankingPanelWidget::HandleOwnRankLoaded);
 		RankingMgr->OnCitySnapshotLoaded.AddUObject(this, &URankingPanelWidget::ApplyPodiumSnapshot);
 		RankingMgr->OnRankingError.AddUObject(this, &URankingPanelWidget::HandleRankingError);
+		RankingMgr->OnVisitPendingEnded.AddUObject(this, &URankingPanelWidget::HandleVisitPendingEnded);
 		RankingMgr->ForceUploadRevenueScore();
 	}
 	SwitchToTab(CurrentTabIndex);
+	// 보드는 15분마다 만들어진다 ― 열려 있는 동안 분 단위 경과만 다시 쓴다(NativeTick 없이)
+	if (GetWorld()) GetWorld()->GetTimerManager().SetTimer(LeaderboardAgeTimer, this, &URankingPanelWidget::RefreshLeaderboardAge, 60.f, true);
 }
 
 void URankingPanelWidget::NativeOnDeactivated()
@@ -186,13 +202,17 @@ void URankingPanelWidget::NativeOnDeactivated()
 void URankingPanelWidget::ReleasePresentation()
 {
 	bSessionActive = false;
+	bVisitBusy = false;
 	if (RankingMgr)
 	{
 		RankingMgr->OnLeaderboardLoaded.RemoveAll(this);
+		RankingMgr->OnOwnRankLoaded.RemoveAll(this);
 		RankingMgr->OnCitySnapshotLoaded.RemoveAll(this);
 		RankingMgr->OnRankingError.RemoveAll(this);
+		RankingMgr->OnVisitPendingEnded.RemoveAll(this);
 	}
 	if (GetWorld()) for (auto& Pair : SnapshotTimeouts) GetWorld()->GetTimerManager().ClearTimer(Pair.Value);
+	if (GetWorld()) GetWorld()->GetTimerManager().ClearTimer(LeaderboardAgeTimer);
 	SnapshotTimeouts.Reset(); RequestedSnapshotIds.Reset(); CompletedSnapshotIds.Reset(); SnapshotStatuses.Reset(); PreviewMaterials.Reset();
 	StopListLoadingPulse(ListLoadingTab);
 	if (RevenueLeaderboardScrollBox) RevenueLeaderboardScrollBox->ClearChildren();
@@ -202,6 +222,9 @@ void URankingPanelWidget::ReleasePresentation()
 		if (GetWorld()) GetWorld()->GetTimerManager().ClearTimer(LeaderboardTimeouts[TabIndex]);
 		PodiumEntries[TabIndex].Reset(); OwnPlayerIds[TabIndex].Reset();
 		ListEntryIdentities[TabIndex].Reset();
+		OwnCardEntries[TabIndex] = FRankingEntry();
+		bOwnRankRequested[TabIndex] = false; bOwnRankKnown[TabIndex] = false;
+		OwnServerRanks[TabIndex] = 0; OwnServerScores[TabIndex] = 0;
 		if (URankingEntryCardWidget* OwnCard = TabIndex == 0 ? MyRankingEntryCard.Get() : MyLevelRankingEntryCard.Get())
 		{
 			FRankingEntry EmptyEntry;
@@ -211,8 +234,12 @@ void URankingPanelWidget::ReleasePresentation()
 			OwnCard->SetVisitEnabled(false);
 		}
 		bTabLoaded[TabIndex] = false; bTabRequested[TabIndex] = false;
+		LeaderboardBuiltAt[TabIndex] = 0;
+		// 로딩/실패 잉크를 남긴 채 풀로 돌아가면 다음 NativeConstruct 가 그 색을 저작 기본 잉크로 잡는다
+		if (UTextBlock* Message = RankingPanelPresentation::MessageText(this, TabIndex)) Message->SetColorAndOpacity(ListMessageInkDefault);
 		RefreshPodium(TabIndex);
 	}
+	RefreshLeaderboardAge();
 	if (BuildingPreview) BuildingPreview->Release();
 	BuildingPreview = nullptr;
 }
@@ -252,12 +279,37 @@ void URankingPanelWidget::StopListLoadingPulse(int32 TabIndex)
 	if (GetWorld()) GetWorld()->GetTimerManager().ClearTimer(ListLoadingPulse);
 }
 
+FText URankingPanelWidget::FormatLeaderboardAge(int64 BuiltAtUnix, int64 NowUnix)
+{
+	if (BuiltAtUnix <= 0) return FText::GetEmpty();
+	// 서버와 기기 시계가 몇 초 어긋나 만든 시각이 미래로 와도 「방금」으로 본다
+	const int64 Minutes = FMath::Max<int64>(0, NowUnix - BuiltAtUnix) / 60;
+	if (Minutes < 1) return FText::FromString(TEXT("방금 기준"));
+	return FText::FromString(FString::Printf(TEXT("%s 전 기준"), *UGlobalUtilFunctions::FormatDurationKorean(static_cast<double>(Minutes * 60)).ToString()));
+}
+
+void URankingPanelWidget::RefreshLeaderboardAge()
+{
+	if (!LeaderboardAgeText) return;
+	FText Label;
+	if (bTabLoaded[CurrentTabIndex] && LeaderboardBuiltAt[CurrentTabIndex] > 0)
+	{
+		// 게임 인스턴스가 없는 시험 환경은 기기 UTC ― 표시 전용이라 시각 권위가 필요 없다
+		const UGameClockSubsystem* Clock = GetGameInstance() ? GetGameInstance()->GetSubsystem<UGameClockSubsystem>() : nullptr;
+		const int64 NowUnix = Clock ? Clock->GetServerNowUnix() : FDateTime::UtcNow().ToUnixTimestamp();
+		Label = FormatLeaderboardAge(LeaderboardBuiltAt[CurrentTabIndex], NowUnix);
+	}
+	LeaderboardAgeText->SetText(Label);
+	LeaderboardAgeText->SetVisibility(Label.IsEmpty() ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
+}
+
 
 void URankingPanelWidget::SwitchToTab(int32 TabIndex)
 {
 	if (TabIndex < 0 || TabIndex > 1) return;
 	CurrentTabIndex = TabIndex;
 	if (ContentSwitcher) ContentSwitcher->SetActiveWidgetIndex(TabIndex);
+	RefreshLeaderboardAge();
 	if (bSessionActive && RankingMgr && !bTabLoaded[TabIndex] && !bTabRequested[TabIndex])
 	{
 		bTabRequested[TabIndex] = true;
@@ -277,15 +329,17 @@ void URankingPanelWidget::HandleLeaderboardLoaded(int32 TabIndex, const TArray<F
 {
 	if (!bSessionActive || TabIndex < 0 || TabIndex > 1) return;
 	FRankingEntry OwnEntry;
-	if (UPlayFabManagerSubsystem* PlayFab = GetGameInstance()->GetSubsystem<UPlayFabManagerSubsystem>())
+	// 보드 행의 pid 와 표시 이름의 정본 = 인증 세션(서버 players.profile)
+	if (const UFirebaseAuthSubsystem* Auth = GetGameInstance()->GetSubsystem<UFirebaseAuthSubsystem>())
 	{
-		OwnEntry.PlayFabId = PlayFab->GetUserInfo().PlayFabId;
-		OwnEntry.DisplayName = PlayFab->GetUserInfo().DisplayName;
+		OwnEntry.Pid = Auth->GetPid();
+		OwnEntry.DisplayName = Auth->GetDisplayName();
 	}
 	bool bOwnScoreAvailable = false;
+	bool bOwnListed = false;
 	for (const FRankingEntry& Entry : Entries)
 	{
-		if (!OwnEntry.PlayFabId.IsEmpty() && Entry.PlayFabId == OwnEntry.PlayFabId) { OwnEntry = Entry; bOwnScoreAvailable = true; break; }
+		if (!OwnEntry.Pid.IsEmpty() && Entry.Pid == OwnEntry.Pid) { OwnEntry = Entry; bOwnScoreAvailable = true; bOwnListed = true; break; }
 	}
 	if (OwnEntry.DisplayName.IsEmpty()) OwnEntry.DisplayName = TEXT("나");
 	if (USaveLoadManager* SaveMgr = GetGameInstance()->GetSubsystem<USaveLoadManager>())
@@ -304,17 +358,50 @@ void URankingPanelWidget::HandleLeaderboardLoaded(int32 TabIndex, const TArray<F
 			bOwnScoreAvailable = true;
 		}
 	}
-	ApplyLeaderboard(TabIndex, Entries, OwnEntry, bOwnScoreAvailable);
+	OwnCardEntries[TabIndex] = OwnEntry;
+	ApplyLeaderboard(TabIndex, Entries, OwnEntry, bOwnScoreAvailable, RankingMgr ? RankingMgr->GetLeaderboardBuiltAt(TabIndex) : 0);
+	// 상위 100 스냅샷에 내가 없을 때만 실시간 순위를 묻는다 ― 그 전까지는 위 로컬 값이 카드를 채운다
+	if (!bOwnListed && !OwnEntry.Pid.IsEmpty())
+	{
+		if (bOwnRankKnown[TabIndex]) ApplyOwnServerRank(TabIndex);
+		else if (!bOwnRankRequested[TabIndex] && RankingMgr) { bOwnRankRequested[TabIndex] = true; RankingMgr->FetchOwnRank(TabIndex); }
+	}
 	RequestPodiumSnapshots(TabIndex);
 }
 
-void URankingPanelWidget::ApplyLeaderboard(int32 TabIndex, const TArray<FRankingEntry>& Entries, const FRankingEntry& OwnEntry, bool bOwnScoreAvailable)
+void URankingPanelWidget::HandleOwnRankLoaded(int32 TabIndex, bool bRanked, int32 Rank, int64 Score)
+{
+	if (!bSessionActive || TabIndex < 0 || TabIndex > 1 || !bOwnRankRequested[TabIndex]) return;
+	// 순위 없음(점수 0·이번 주 기록 없음) ― 카드는 로컬 폴백 그대로 둔다
+	if (!bRanked) return;
+	bOwnRankKnown[TabIndex] = true;
+	OwnServerRanks[TabIndex] = Rank;
+	OwnServerScores[TabIndex] = Score;
+	ApplyOwnServerRank(TabIndex);
+}
+
+void URankingPanelWidget::ApplyOwnServerRank(int32 TabIndex)
+{
+	FRankingEntry& OwnEntry = OwnCardEntries[TabIndex];
+	OwnEntry.Rank = OwnServerRanks[TabIndex];
+	OwnEntry.TotalRevenue = OwnServerScores[TabIndex];
+	if (URankingEntryCardWidget* OwnCard = TabIndex == 0 ? MyRankingEntryCard.Get() : MyLevelRankingEntryCard.Get())
+	{
+		OwnCard->SetEntryData(OwnEntry);
+		OwnCard->SetScoreAvailable(true);
+		OwnCard->SetVisitEnabled(false);
+	}
+}
+
+void URankingPanelWidget::ApplyLeaderboard(int32 TabIndex, const TArray<FRankingEntry>& Entries, const FRankingEntry& OwnEntry, bool bOwnScoreAvailable, int64 BuiltAtUnix)
 {
 	if (TabIndex < 0 || TabIndex > 1) return;
 	if (!TableMgr && GetGameInstance()) TableMgr = GetGameInstance()->GetSubsystem<UTableManagerSubsystem>();
 	if (GetWorld()) GetWorld()->GetTimerManager().ClearTimer(LeaderboardTimeouts[TabIndex]);
 	bTabRequested[TabIndex] = false;
-	bTabLoaded[TabIndex] = true; OwnPlayerIds[TabIndex] = OwnEntry.PlayFabId;
+	bTabLoaded[TabIndex] = true; OwnPlayerIds[TabIndex] = OwnEntry.Pid;
+	LeaderboardBuiltAt[TabIndex] = FMath::Max<int64>(0, BuiltAtUnix);
+	RefreshLeaderboardAge();
 	PodiumEntries[TabIndex].SetNum(3);
 	for (FRankingEntry& Entry : PodiumEntries[TabIndex]) Entry = FRankingEntry();
 	for (const FRankingEntry& Entry : Entries)
@@ -324,7 +411,7 @@ void URankingPanelWidget::ApplyLeaderboard(int32 TabIndex, const TArray<FRanking
 	RefreshPodium(TabIndex);
 	URankingEntryCardWidget* OwnCard = TabIndex == 0 ? MyRankingEntryCard.Get() : MyLevelRankingEntryCard.Get();
 	if (OwnCard) { OwnCard->SetEntryData(OwnEntry); OwnCard->SetScoreAvailable(bOwnScoreAvailable); OwnCard->SetVisitEnabled(false); }
-	PopulateScrollBox(TabIndex == 0 ? RevenueLeaderboardScrollBox.Get() : LevelLeaderboardScrollBox.Get(), Entries, OwnEntry.PlayFabId);
+	PopulateScrollBox(TabIndex == 0 ? RevenueLeaderboardScrollBox.Get() : LevelLeaderboardScrollBox.Get(), Entries, OwnEntry.Pid);
 	if (UTextBlock* EmptyText = Cast<UTextBlock>(GetWidgetFromName(FName(*FString::Printf(TEXT("RankingEmpty%d"), TabIndex)))))
 	{
 		StopListLoadingPulse(TabIndex);
@@ -341,7 +428,7 @@ void URankingPanelWidget::RefreshPodium(int32 TabIndex)
 	for (int32 Rank = 1; Rank <= 3; ++Rank)
 	{
 		const FRankingEntry* Entry = PodiumEntries[TabIndex].IsValidIndex(Rank - 1) ? &PodiumEntries[TabIndex][Rank - 1] : nullptr;
-		const bool bHasEntry = Entry && Entry->Rank == Rank && !Entry->PlayFabId.IsEmpty();
+		const bool bHasEntry = Entry && Entry->Rank == Rank && !Entry->Pid.IsEmpty();
 		auto SetText = [this, TabIndex, Rank](const TCHAR* Suffix, const FText& Value)
 		{
 			if (UTextBlock* Label = Cast<UTextBlock>(GetWidgetFromName(RankingPanelPresentation::WidgetName(TabIndex, Rank, Suffix)))) Label->SetText(Value);
@@ -349,11 +436,11 @@ void URankingPanelWidget::RefreshPodium(int32 TabIndex)
 		SetText(TEXT("Name"), bHasEntry ? FText::FromString(Entry->DisplayName) : FText::FromString(TEXT("순위 대기")));
 		SetText(TEXT("Level"), bHasEntry ? FText::FromString(FString::Printf(TEXT("Lv.%d"), Entry->HQLevel)) : FText::GetEmpty());
 		SetText(TEXT("Score"), bHasEntry ? UGlobalUtilFunctions::AbbreviateNumber(Entry->TotalRevenue, ENumberAbbrevStyle::Auto, ENumberRoundMode::Floor) : FText::GetEmpty());
-		UMaterialInstanceDynamic* Preview = bHasEntry ? PreviewMaterials.FindRef(Entry->PlayFabId) : nullptr;
+		UMaterialInstanceDynamic* Preview = bHasEntry ? PreviewMaterials.FindRef(Entry->Pid) : nullptr;
 		FText Status;
 		if (bHasEntry && !Preview)
 		{
-			const FText* CachedStatus = SnapshotStatuses.Find(Entry->PlayFabId);
+			const FText* CachedStatus = SnapshotStatuses.Find(Entry->Pid);
 			Status = CachedStatus ? *CachedStatus : FText::FromString(TEXT("건물 불러오는 중"));
 		}
 		SetText(TEXT("Status"), Status);
@@ -366,7 +453,7 @@ void URankingPanelWidget::RefreshPodium(int32 TabIndex)
 		}
 		if (UCommonButtonBase* Visit = Cast<UCommonButtonBase>(GetWidgetFromName(RankingPanelPresentation::WidgetName(TabIndex, Rank, TEXT("Visit")))))
 		{
-			Visit->SetIsEnabled(bHasEntry && Entry->PlayFabId != OwnPlayerIds[TabIndex]);
+			Visit->SetIsEnabled(bHasEntry && Entry->Pid != OwnPlayerIds[TabIndex] && !bVisitBusy);
 			Visit->SetVisibility(bHasEntry ? ESlateVisibility::Visible : ESlateVisibility::Hidden);
 		}
 	}
@@ -377,9 +464,9 @@ void URankingPanelWidget::RequestPodiumSnapshots(int32 TabIndex)
 	if (!bSessionActive || !RankingMgr || !GetWorld()) return;
 	for (const FRankingEntry& Entry : PodiumEntries[TabIndex])
 	{
-		if (Entry.PlayFabId.IsEmpty() || RequestedSnapshotIds.Contains(Entry.PlayFabId)) continue;
-		if (RequestedSnapshotIds.Num() >= 6) { SnapshotStatuses.Add(Entry.PlayFabId, FText::FromString(TEXT("다시 열면 표시합니다"))); continue; }
-		const FString PlayerId = Entry.PlayFabId;
+		if (Entry.Pid.IsEmpty() || RequestedSnapshotIds.Contains(Entry.Pid)) continue;
+		if (RequestedSnapshotIds.Num() >= 6) { SnapshotStatuses.Add(Entry.Pid, FText::FromString(TEXT("다시 열면 건물을 표시합니다"))); continue; }
+		const FString PlayerId = Entry.Pid;
 		RequestedSnapshotIds.Add(PlayerId);
 		FTimerHandle Timeout;
 		GetWorld()->GetTimerManager().SetTimer(Timeout, FTimerDelegate::CreateWeakLambda(this, [this, PlayerId]()
@@ -396,8 +483,8 @@ void URankingPanelWidget::RequestPodiumSnapshots(int32 TabIndex)
 
 void URankingPanelWidget::ApplyPodiumSnapshot(const FString& PlayerId, const FCitySnapshot& Snapshot)
 {
-	const bool bCurrent = PodiumEntries[0].ContainsByPredicate([&PlayerId](const FRankingEntry& Entry) { return Entry.PlayFabId == PlayerId; })
-		|| PodiumEntries[1].ContainsByPredicate([&PlayerId](const FRankingEntry& Entry) { return Entry.PlayFabId == PlayerId; });
+	const bool bCurrent = PodiumEntries[0].ContainsByPredicate([&PlayerId](const FRankingEntry& Entry) { return Entry.Pid == PlayerId; })
+		|| PodiumEntries[1].ContainsByPredicate([&PlayerId](const FRankingEntry& Entry) { return Entry.Pid == PlayerId; });
 	if (PlayerId.IsEmpty() || !bCurrent || CompletedSnapshotIds.Contains(PlayerId) || CompletedSnapshotIds.Num() >= 6) return;
 	CompletedSnapshotIds.Add(PlayerId);
 	if (FTimerHandle* Timeout = SnapshotTimeouts.Find(PlayerId))
@@ -417,7 +504,7 @@ void URankingPanelWidget::ApplyPodiumSnapshot(const FString& PlayerId, const FCi
 			Preview->SetScalarParameterValue(TEXT("OutlineThickness"), 0.f);
 			PreviewMaterials.Add(PlayerId, Preview); SnapshotStatuses.Remove(PlayerId);
 		}
-		else SnapshotStatuses.Add(PlayerId, FText::FromString(TEXT("건물 표시 준비 실패")));
+		else SnapshotStatuses.Add(PlayerId, FText::FromString(TEXT("건물을 표시할 수 없습니다")));
 	}
 	else SnapshotStatuses.Add(PlayerId, FText::FromString(TEXT("건물을 표시할 수 없습니다")));
 	RefreshPodium(0); RefreshPodium(1);
@@ -433,7 +520,7 @@ void URankingPanelWidget::FailLeaderboardRequest(int32 TabIndex)
 		StopListLoadingPulse(TabIndex);
 		EmptyText->SetColorAndOpacity(RankingPanelPresentation::FailedInk);
 		RankingPanelPresentation::SetEmptyGlyphVisible(this, TabIndex, false);
-		EmptyText->SetText(FText::FromString(TEXT("랭킹을 불러오지 못했습니다. 탭을 다시 누르면 재시도합니다")));
+		EmptyText->SetText(FText::FromString(TEXT("랭킹을 불러오지 못했습니다. 탭을 다시 누르면 재시도합니다.")));
 		EmptyText->SetVisibility(ESlateVisibility::HitTestInvisible);
 	}
 }
@@ -451,7 +538,30 @@ void URankingPanelWidget::HandleRankingError(const FString& ErrorMessage)
 
 void URankingPanelWidget::VisitEntry(const FRankingEntry& Entry, const FString& OwnPlayerId)
 {
-	if (bSessionActive && RankingMgr && !Entry.PlayFabId.IsEmpty() && Entry.PlayFabId != OwnPlayerId) RankingMgr->EnterVisitMode(Entry.PlayFabId, Entry.DisplayName);
+	if (!bSessionActive || bVisitBusy || !RankingMgr || Entry.Pid.IsEmpty() || Entry.Pid == OwnPlayerId) return;
+	RankingMgr->EnterVisitMode(Entry.Pid, Entry.DisplayName);
+	// 즉시 실패(오프라인·서버 미연결)면 대기가 시작되지 않는다 ― 그때는 버튼을 그대로 둔다
+	SetVisitBusy(RankingMgr->IsVisitPending());
+}
+
+void URankingPanelWidget::HandleVisitPendingEnded()
+{
+	SetVisitBusy(false);
+}
+
+void URankingPanelWidget::SetVisitBusy(bool bBusy)
+{
+	if (bVisitBusy == bBusy) return;
+	bVisitBusy = bBusy;
+	RefreshPodium(0); RefreshPodium(1);
+	for (UScrollBox* ScrollBox : {RevenueLeaderboardScrollBox.Get(), LevelLeaderboardScrollBox.Get()})
+	{
+		if (!ScrollBox) continue;
+		for (UWidget* Child : ScrollBox->GetAllChildren())
+		{
+			if (URankingEntryCardWidget* Card = Cast<URankingEntryCardWidget>(Child)) Card->SetVisitBusy(bBusy);
+		}
+	}
 }
 
 void URankingPanelWidget::PopulateScrollBox(UScrollBox* ScrollBox, const TArray<FRankingEntry>& Entries, const FString& OwnPlayerId)
@@ -464,7 +574,7 @@ void URankingPanelWidget::PopulateScrollBox(UScrollBox* ScrollBox, const TArray<
 	{
 		if (Entry.Rank <= 3) continue;
 		ListEntries.Add(&Entry);
-		Identities.Emplace(Entry.Rank, Entry.PlayFabId);
+		Identities.Emplace(Entry.Rank, Entry.Pid);
 	}
 	TArray<URankingEntryCardWidget*> ExistingCards;
 	for (UWidget* Child : ScrollBox->GetAllChildren())
@@ -477,7 +587,7 @@ void URankingPanelWidget::PopulateScrollBox(UScrollBox* ScrollBox, const TArray<
 		{
 			const FRankingEntry& Entry = *ListEntries[Index];
 			ExistingCards[Index]->SetEntryData(Entry);
-			ExistingCards[Index]->SetVisitEnabled(!Entry.PlayFabId.IsEmpty() && Entry.PlayFabId != OwnPlayerId);
+			ExistingCards[Index]->SetVisitEnabled(!Entry.Pid.IsEmpty() && Entry.Pid != OwnPlayerId);
 		}
 		return;
 	}
@@ -490,7 +600,8 @@ void URankingPanelWidget::PopulateScrollBox(UScrollBox* ScrollBox, const TArray<
 		const FRankingEntry& Entry = *ListEntry;
 		URankingEntryCardWidget* Card = CreateWidget<URankingEntryCardWidget>(this, CardClass);
 		if (!Card) continue;
-		Card->SetEntryData(Entry); Card->SetVisitEnabled(!Entry.PlayFabId.IsEmpty() && Entry.PlayFabId != OwnPlayerId);
+		Card->SetVisitBusy(bVisitBusy);
+		Card->SetEntryData(Entry); Card->SetVisitEnabled(!Entry.Pid.IsEmpty() && Entry.Pid != OwnPlayerId);
 		Card->OnEntryCardClicked.AddWeakLambda(this, [this, TabIndex](const FRankingEntry& ClickedEntry) { VisitEntry(ClickedEntry, OwnPlayerIds[TabIndex]); });
 		ScrollBox->AddChild(Card);
 		USpacer* Gap = NewObject<USpacer>(this); Gap->SetSize(FVector2D(1.f, 8.f)); ScrollBox->AddChild(Gap);

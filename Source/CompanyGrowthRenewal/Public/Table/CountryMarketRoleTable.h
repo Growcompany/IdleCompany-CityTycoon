@@ -12,7 +12,7 @@
  * 나라 × 산업 조합별 판매 시장 라벨 테이블.
  *
  * Row Name = "{Country}_{Industry}" (예: "Korea_Electronics", "USA_Automobile")
- * Country × Industry = 11 × 3 = 33행.
+ * Country × Industry = 10 × 3 = 30행.
  *
  * 판매 모달에서 "이 나라의 이 산업 시장은 어떤 성격인가" 한 줄 라벨 표시용.
  * 채광/생산 모달은 별도 컬럼(SpecialtyName 등) 사용 — 본 테이블은 판매 컨텍스트 전용.

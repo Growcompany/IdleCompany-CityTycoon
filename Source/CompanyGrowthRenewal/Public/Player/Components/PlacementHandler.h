@@ -4,6 +4,7 @@
 
 #include "CoreMinimal.h"
 #include "Containers/ArrayView.h"
+#include "UObject/ObjectKey.h"
 #include "Components/ActorComponent.h"
 #include "Table/InteractableInfo.h"
 #include "Table/DecorationCardTable.h"
@@ -57,6 +58,33 @@ struct FContactSnapResult
 {
 	float Delta[2] = { 0.f, 0.f };
 	bool bHasDelta[2] = { false, false };
+};
+
+// 지면 트레이스 1칸 메모. 같은 XY·씨드면 직전 결과를 재사용한다.
+// 바닥을 못 찾은 결과는 담지 않는다 — 지면 채널 활성·스트리밍이 늦은 경우 다음 호출에서 다시 잰다.
+struct FPlacementGroundTraceMemo
+{
+	FVector2D XY = FVector2D::ZeroVector;
+	float SeedZ = 0.f;
+	float GroundZ = 0.f;
+	bool bValid = false;
+};
+
+// 부지 점유 마커가 의존하는 입력. 이웃 건물 footprint 는 배치 중에 바뀌지 않으므로
+// 호버 부지·표면 높이·제외 대상·건물 수가 같으면 마커마다 도는 지면 트레이스를 다시 할 필요가 없다.
+struct FPlacementPlotMarkerInputs
+{
+	FName PlotId = NAME_None;
+	float SurfaceZ = 0.f;
+	FObjectKey ExcludedActor;
+	int32 BuildingCount = 0;
+	bool bHasValidPlotData = false;
+
+	bool operator==(const FPlacementPlotMarkerInputs& Other) const
+	{
+		return PlotId == Other.PlotId && SurfaceZ == Other.SurfaceZ && ExcludedActor == Other.ExcludedActor
+			&& BuildingCount == Other.BuildingCount && bHasValidPlotData == Other.bHasValidPlotData;
+	}
 };
 
 UCLASS(ClassGroup=(Custom), meta=(BlueprintSpawnableComponent))
@@ -255,8 +283,17 @@ private:
 	// DT BuildingCapacity 판정의 단일 런타임 진입점. 원래 부지로 이동 중이면 자기 자신을 count에서 제외한다.
 	bool HasCapacityForCurrentPlacement(FName PlotId) const;
 
-	UPROPERTY()
-	TObjectPtr<AStaticMeshActor> PlacementVisualizationActor = nullptr;
+	// 드래그 중 매 호출의 재계산을 입력 변화가 있을 때로 줄이는 캐시. 배치 세션이 끝나 프리뷰를 숨기면 비운다.
+	float TraceGroundZAtMemo(FPlacementGroundTraceMemo& Memo, const FVector2D& WorldXY, float SeedZ) const;
+	FPlacementGroundTraceMemo FootprintGroundMemo;
+	FPlacementGroundTraceMemo IndicatorGroundMemo;
+	FVector ShownFootprintLocation = FVector::ZeroVector;
+	FVector ShownFootprintScale = FVector::ZeroVector;
+	bool bPlotFootprintShown = false;
+	bool bShownFootprintValidColor = false;
+	FPlacementPlotMarkerInputs ShownMarkerInputs;
+	bool bPlotMarkersCached = false;
+	void ResetPlotFootprintPreviewCache();
 
 	UPROPERTY()
 	TObjectPtr<UEnhancedInputLocalPlayerSubsystem> InputSubsystem = nullptr; // Added UPROPERTY
@@ -338,13 +375,11 @@ private:
 	float WallDecorationRotationOffset = 0.f;
 
 private:
-	// NavMesh ������Ʈ ����
-	TSet<AActor*> PendingNavMeshUpdates;
-	FTimerHandle NavMeshUpdateTimer;
-
-private:
 	FVector OriginalBuildingPosition; // Cancel �� ������ ��ġ
+	FRotator OriginalBuildingRotation = FRotator::ZeroRotator;
 	FName OriginalBuildingPlotId = NAME_None;
+	// 배치 대상이 새로 띄운 미리보기가 아니라 옮기는 중인 실제 건물이다 — 정리 경로에서 파괴하지 말고 재배치를 취소해야 한다
+	bool bRelocatingExistingBuilding = false;
 
 public:	
 	// Sets default values for this component's properties
@@ -399,6 +434,8 @@ public:
 	void RotatePlacementEntity();
 
 	AInteractableBaseActor* GetPlacementTargetEntity() const { return PlacementTargetEntity; }
+	// 배치 대상이 옮기는 중인 실제 건물인가(새로 띄운 미리보기가 아니라)
+	bool IsRelocatingExistingBuilding() const { return bRelocatingExistingBuilding; }
 
 	// 업무공간 배치
 	void SetOfficeEditSession(bool bEnabled);
@@ -455,8 +492,8 @@ public:
 	float GetPlotSurfaceZ(FName PlotId, float FallbackZ, bool* bOutFound = nullptr) const;
 
 	// 오버레이 평면을 얹을 실제 바닥 Z 를 StreetSurface 채널 하향 트레이스로 잰다(씨드 Z 기준 위/아래 탐색).
-	// 채널이 무응답이면 SeedZ 를 그대로 돌려준다.
-	float TraceGroundZAt(const FVector2D& WorldXY, float SeedZ) const;
+	// 채널이 무응답이면 SeedZ 를 그대로 돌려주고 bOutHit 을 false 로 둔다.
+	float TraceGroundZAt(const FVector2D& WorldXY, float SeedZ, bool* bOutHit = nullptr) const;
 
 	// 바닥 탐색 범위 — 부지 액터 Z 가 사람 손배치라 바닥과 수 m 어긋날 수 있어 넉넉히 둔다.
 	static constexpr float GroundProbeUpCm = 2000.f;

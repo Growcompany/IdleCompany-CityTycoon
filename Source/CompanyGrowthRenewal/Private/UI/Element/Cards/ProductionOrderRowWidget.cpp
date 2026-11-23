@@ -44,7 +44,7 @@ void UProductionOrderRowWidget::HandleClicked()
 
 void UProductionOrderRowWidget::SetOrderData(const FProductionOrder& InOrder, int32 InMaxProducible,
 	EResourceType InBottleneck, bool bInSupplyBound, const FText& InProductInputName,
-	float InEffectiveTimePerUnitSec)
+	float InEffectiveTimePerUnitSec, const FText& InSpecialtyCountryName, UTexture2D* InSpecialtyFlag)
 {
 	CachedOrderID = InOrder.OrderID;
 
@@ -78,10 +78,16 @@ void UProductionOrderRowWidget::SetOrderData(const FProductionOrder& InOrder, in
 		GradeBorder->SetBrushColor(GetGradeColor(InOrder.Grade));
 	}
 
-	// 1개 시간은 고른 뒤 상세에서 보여 준다 ― 레일 줄은 등급·남은 수량만(spec §2.10)
-	(void)InEffectiveTimePerUnitSec;
 	CachedGrade = InOrder.Grade;
 	CachedRemaining = InOrder.RemainingQuantity;
+	CachedEffectiveTimePerUnitSec = InEffectiveTimePerUnitSec;
+	CachedSpecialtyCountryName = InSpecialtyCountryName;
+	bHasSpecialtyFlag = !InSpecialtyCountryName.IsEmpty() && InSpecialtyFlag != nullptr && SpecialtyFlagImage != nullptr;
+	if (SpecialtyFlagImage)
+	{
+		SpecialtyFlagImage->SetBrushFromTexture(nullptr);
+		if (bHasSpecialtyFlag) SpecialtyFlagImage->SetBrushFromTexture(InSpecialtyFlag, false);
+	}
 
 	UpdateCapacityHint(InMaxProducible, InBottleneck, bInSupplyBound, InProductInputName);
 	LoadCoverAsync(InOrder.CompanyType, InOrder.ProjectIndex);
@@ -102,9 +108,10 @@ void UProductionOrderRowWidget::ApplyMetaLine(int32 InMaxProducible, EResourceTy
 		return;
 	}
 	const UEnum* GradeEnum = StaticEnum<EQualityGrade>();
-	MetaText->SetText(FText::Format(NSLOCTEXT("ProductionOrderRow", "MetaGradeFmt", "{0} 등급 · 남은 {1}개"),
+	MetaText->SetText(FText::Format(NSLOCTEXT("ProductionOrderRow", "MetaGradeTimeFmt", "{0} · {1}개 · {2}/개"),
 		FText::FromString(GradeEnum ? GradeEnum->GetNameStringByValue(static_cast<int64>(CachedGrade)) : TEXT("?")),
-		FText::AsNumber(CachedRemaining)));
+		FText::AsNumber(CachedRemaining),
+		UGlobalUtilFunctions::FormatDurationKorean(CachedEffectiveTimePerUnitSec)));
 	MetaText->SetColorAndOpacity(MetaInk);
 }
 
@@ -112,6 +119,11 @@ void UProductionOrderRowWidget::UpdateCapacityHint(int32 InMaxProducible, EResou
 	bool bInSupplyBound, const FText& InProductInputName)
 {
 	ApplyMetaLine(InMaxProducible, InBottleneck, bInSupplyBound, InProductInputName);
+	if (SpecialtyFlagBox)
+	{
+		SpecialtyFlagBox->SetVisibility(bHasSpecialtyFlag && InMaxProducible > 0 && !bInSupplyBound
+			? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+	}
 	if (!HintText) return;
 
 	// 조사 폴백 "이(가)" 금지 — 조사가 필요 없는 어순으로 쓴다
@@ -146,8 +158,8 @@ void UProductionOrderRowWidget::UpdateCapacityHint(int32 InMaxProducible, EResou
 				? NSLOCTEXT("ProductionOrderRow", "PartWord", "부품")
 				: NSLOCTEXT("ProductionOrderRow", "MaterialWord", "재료");
 		}
-		HintText->SetText(FText::Format(
-			NSLOCTEXT("ProductionOrderRow", "BlockedFmt", "{0} 부족 ― 1개도 못 만듭니다"), Label));
+		// 둘째 줄이 이미 「재료 부족」이라 무엇이 모자란지만 ― 문장으로 쓰면 레일 글자 칸(약 280)을 넘는다
+		HintText->SetText(FText::Format(NSLOCTEXT("ProductionOrderRow", "BlockedFmt", "{0} 부족"), Label));
 	}
 	else if (bInSupplyBound)
 	{
@@ -161,22 +173,26 @@ void UProductionOrderRowWidget::UpdateCapacityHint(int32 InMaxProducible, EResou
 				NSLOCTEXT("ProductionOrderRow", "TightPlainFmt", "{0}개까지 만들 수 있습니다"),
 				FText::AsNumber(InMaxProducible)));
 		}
-		else if (bProductBound)
-		{
-			HintText->SetText(FText::Format(
-				NSLOCTEXT("ProductionOrderRow", "TightPartFmt", "부품으로 {0}개까지 ― 상한 {1}"),
-				FText::AsNumber(InMaxProducible), Label));
-		}
 		else
 		{
+			// 수를 앞에 둔다 ― 긴 재료·부품 이름이 말줄임에 걸려도 최대 수량은 남는다
 			HintText->SetText(FText::Format(
-				NSLOCTEXT("ProductionOrderRow", "TightFmt", "재료로 {0}개까지 ― 상한 {1}"),
+				NSLOCTEXT("ProductionOrderRow", "TightFmt", "최대 {0}개 · {1}"),
 				FText::AsNumber(InMaxProducible), Label));
 		}
 	}
 	else
 	{
-		HintText->SetVisibility(ESlateVisibility::Collapsed);
+		HintText->SetText(CachedSpecialtyCountryName.IsEmpty() ? FText::GetEmpty()
+			: FText::Format(NSLOCTEXT("ProductionOrderRow", "SpecialtyCountry", "특화 국가 {0}"), CachedSpecialtyCountryName));
+		HintText->SetColorAndOpacity(MetaInk);
+		HintText->SetVisibility(CachedSpecialtyCountryName.IsEmpty()
+			? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
+	}
+	if (HintRow)
+	{
+		HintRow->SetVisibility(HintText->GetVisibility() == ESlateVisibility::Collapsed
+			? ESlateVisibility::Collapsed : ESlateVisibility::SelfHitTestInvisible);
 	}
 }
 
@@ -209,7 +225,7 @@ void UProductionOrderRowWidget::LoadCoverAsync(ECompanyType CompanyType, int32 P
 	const TSoftObjectPtr<UTexture2D> SoftTex = Data.Icon;
 	if (UTexture2D* Already = SoftTex.Get())
 	{
-		CoverImage->SetBrushFromTexture(Already);
+		CoverImage->SetBrushFromTexture(Already, true);
 		return;
 	}
 
@@ -222,7 +238,7 @@ void UProductionOrderRowWidget::LoadCoverAsync(ECompanyType CompanyType, int32 P
 			{
 				if (UTexture2D* Tex = SoftTex.Get())
 				{
-					Strong->CoverImage->SetBrushFromTexture(Tex);
+					Strong->CoverImage->SetBrushFromTexture(Tex, true);
 				}
 			}
 		}));

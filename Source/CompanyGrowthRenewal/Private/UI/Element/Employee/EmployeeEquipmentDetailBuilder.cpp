@@ -289,7 +289,7 @@ void CGEquipmentDetail::ShowTransferConfirm(UGameInstance& GameInstance, int32 F
 	const FString From = Employees->GetEmployeeFullName(FromEmployeeId);
 	const FString To = Employees->GetEmployeeFullName(ToEmployeeId);
 	const FText Message = FText::Format(
-		LOCTEXT("TransferAsk", "{0} 끼고 있는 장비입니다.\n{1}에게 옮겨 장착할까요?\n{2}의 {3} 칸은 비게 됩니다."),
+		LOCTEXT("TransferAsk", "{0} 착용 중인 장비입니다.\n{1}에게 옮겨 장착할까요?\n{2}의 {3} 칸은 비게 됩니다."),
 		FText::FromString(KoreanJosa::Attach(From, TEXT("가"), TEXT("이"))), FText::FromString(To),
 		FText::FromString(From), Part->DisplayName);
 	if (UConfirmCancelWidget* Dialog = UIMgr->ShowConfirmDialog(LOCTEXT("TransferTitle", "장비 가져오기"), Message, OnConfirm))

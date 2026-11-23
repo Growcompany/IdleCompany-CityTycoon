@@ -6,7 +6,8 @@
 #include "Components/Overlay.h"
 #include "Components/OverlaySlot.h"
 #include "UI/Panel/EnhanceStarforceModalWidget.h"
-#include "UI/Panel/PotentialOddsWidget.h"
+#include "UI/Panel/ProbabilityInfo/ProbabilityInfoPanelWidget.h"
+#include "UI/Panel/ProbabilityInfo/ProbabilityInfoSpecBuilders.h"
 #include "Manager/MissionManagerSubsystem.h"
 #include "Manager/PanelIntroSubsystem.h"
 #include "UI/HUD/PanelIntroOverlayWidget.h"
@@ -276,10 +277,16 @@ void UEmployeeWindowWidget::NativeConstruct()
 			Btn->OnClicked().AddUObject(this, &UEmployeeWindowWidget::HandleStatInfoTapped, i);
 		}
 	}
-	UButtonWidget* StatPlusButtons[] = { StatPlusButton0, StatPlusButton1, StatPlusButton2, StatPlusButton3, StatPlusButton4, StatPlusButton5 };
-	for (int32 i = 0; i < UE_ARRAY_COUNT(StatPlusButtons); ++i)
+	for (int32 i = 0; i < NumEmployeeStats; ++i)
 	{
-		if (StatPlusButtons[i]) StatPlusButtons[i]->OnClicked().AddUObject(this, &ThisClass::HandleStatPlusClicked, i);
+		if (UButtonWidget* StatPlusButton = GetStatPlusButton(i))
+		{
+			// 소리는 포인트가 들어간 순간 창이 낸다 ― 마지막 SP 를 쓰면 버튼이 꺼져 뗄 때 클릭음이 안 난다
+			StatPlusButton->SetPlayClickSound(false);
+			StatPlusButton->OnPressed().AddUObject(this, &ThisClass::HandleStatPlusPressed, i);
+			StatPlusButton->OnReleased().AddUObject(this, &ThisClass::StopStatPlusHold);
+			StatPlusButton->OnClicked().AddUObject(this, &ThisClass::HandleStatPlusClicked, i);
+		}
 	}
 	if (UBorder* WorkPowerBorder = Cast<UBorder>(GetWidgetFromName(TEXT("OvrPill"))))
 	{
@@ -548,10 +555,15 @@ void UEmployeeWindowWidget::NativeDestruct()
 			Btn->OnClicked().RemoveAll(this);
 		}
 	}
-	UButtonWidget* StatPlusButtons[] = { StatPlusButton0, StatPlusButton1, StatPlusButton2, StatPlusButton3, StatPlusButton4, StatPlusButton5 };
-	for (UButtonWidget* StatPlusButton : StatPlusButtons)
+	StopStatPlusHold();
+	for (int32 i = 0; i < NumEmployeeStats; ++i)
 	{
-		if (StatPlusButton) StatPlusButton->OnClicked().RemoveAll(this);
+		if (UButtonWidget* StatPlusButton = GetStatPlusButton(i))
+		{
+			StatPlusButton->OnPressed().RemoveAll(this);
+			StatPlusButton->OnReleased().RemoveAll(this);
+			StatPlusButton->OnClicked().RemoveAll(this);
+		}
 	}
 	if (UBorder* WorkPowerBorder = Cast<UBorder>(GetWidgetFromName(TEXT("OvrPill"))))
 	{
@@ -969,6 +981,7 @@ void UEmployeeWindowWidget::NativeTick(const FGeometry& MyGeometry, float InDelt
 
 void UEmployeeWindowWidget::NativeOnDeactivated()
 {
+	StopStatPlusHold();
 	FinishPageTransition();
 	// 상점 복귀 상태와 별개로 숨겨진 잠재 영역의 응답 연출은 취소한다.
 	const bool bHasReturn = bPotentialReturningFromShop;
@@ -997,9 +1010,9 @@ void UEmployeeWindowWidget::NativeOnDeactivated()
 	}
 	OpenEnhanceModal.Reset();
 
-	if (UPotentialOddsWidget* Odds = OpenOddsPanel.Get())
+	if (UProbabilityInfoPanelWidget* Odds = OpenOddsPanel.Get())
 	{
-		Odds->RemoveFromParent();
+		Odds->Close();
 	}
 	OpenOddsPanel.Reset();
 
@@ -1186,6 +1199,10 @@ void UEmployeeWindowWidget::SetupRosterFilterCombo()
 		? EmployeeManager->GetCompanyTypeForBuilding(BuildingIndex) : ECompanyType::None;
 	UTableManagerSubsystem* TableMgr = GetGameInstance() ? GetGameInstance()->GetSubsystem<UTableManagerSubsystem>() : nullptr;
 
+	// 선택이 있는 콤보를 비우면 빈 선택이 방송된다 ― 핸들러가 필터를 「전체」로 되돌리고 로스터를 다시 쌓지 않게 막는다.
+	// 호출자가 이어서 RefreshRoster 를 부른다
+	TGuardValue<bool> FilterSetupGuard(bSettingUpRosterFilter, true);
+
 	// 재오픈 시 다른 회사일 수 있어 매번 재구성 — GetDepartmentDisplayName 은 매핑 없어도 DepartmentToString 폴백이라 항상 비지 않음
 	RosterFilterCombo->ClearOptions();
 	RosterFilterCombo->AddOption(TEXT("전체"));
@@ -1219,6 +1236,10 @@ void UEmployeeWindowWidget::OnRosterSortCycleClicked()
 
 void UEmployeeWindowWidget::OnRosterFilterChanged(FString SelectedItem, ESelectInfo::Type SelectionType)
 {
+	if (bSettingUpRosterFilter)
+	{
+		return;
+	}
 	const int32 Index = RosterFilterCombo ? RosterFilterCombo->GetSelectedIndex() : 0;
 	RosterFilterDiscipline = (Index <= 0) ? EProductionDiscipline::Count : static_cast<EProductionDiscipline>(Index - 1);
 	RefreshRoster();
@@ -1407,9 +1428,7 @@ void UEmployeeWindowWidget::RefreshHero()
 
 		if (UImage* ChipIcon = Cast<UImage>(GetWidgetFromName(TEXT("DeptChipIcon"))))
 		{
-			UTexture2D* DiscTex = DisciplineCard
-				? DisciplineCard->GetDisciplineIconTexture(GetDisciplineIconSlot(BestIdx, Employee->DisciplinePoints.Num()))
-				: nullptr;
+			UTexture2D* DiscTex = UGlobalUtilFunctions::GetDisciplineIcon(BestIdx, Employee ? Employee->DisciplinePoints.Num() : 0);
 			ChipIcon->SetBrushFromTexture(DiscTex);
 			ChipIcon->SetVisibility(DiscTex ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
 		}
@@ -1502,7 +1521,7 @@ void UEmployeeWindowWidget::UpdateHeroLiveView(FEmployeeInstance* Employee)
 		ReleaseHeroLiveView();
 		LiveViewWarmupElapsed = -1.f;
 		HeroPortraitImage->SetRenderOpacity(1.f);
-		UTexture2D* Portrait = UEmployeeRosterCardWidget::LoadPortraitTexture(Employee->EmployeeID, HeroPortraitSize);
+		UTexture2D* Portrait = UEmployeeRosterCardWidget::GetCachedPortrait(Employee->EmployeeID, HeroPortraitSize);
 		if (Portrait)
 		{
 			HeroPortraitImage->SetBrushFromTexture(Portrait);
@@ -1552,7 +1571,7 @@ void UEmployeeWindowWidget::UpdateHeroLiveView(FEmployeeInstance* Employee)
 		LiveViewEnhancementLevel = -1;
 		LiveViewWarmupElapsed = -1.f;
 		HeroPortraitImage->SetRenderOpacity(1.f);
-		UTexture2D* Portrait = UEmployeeRosterCardWidget::LoadPortraitTexture(Employee->EmployeeID, HeroPortraitSize);
+		UTexture2D* Portrait = UEmployeeRosterCardWidget::GetCachedPortrait(Employee->EmployeeID, HeroPortraitSize);
 		if (Portrait)
 		{
 			HeroPortraitImage->SetBrushFromTexture(Portrait);
@@ -1914,8 +1933,8 @@ void UEmployeeWindowWidget::UpdateSurfaceMaterialSizes()
 	static const FName WpxParam(TEXT("Wpx"));
 	static const FName HpxParam(TEXT("Hpx"));
 
-	// v2.7 다크 판/칩 SDF 키라인·면 (M_UI_Chip 계열). 헤더 멤버 추가 없이 이름 조회 + MID 파라미터
-	// 리드백(Wpx)으로 크기 변화 프레임만 재주입한다 (FilterChip 캐시 패턴의 무-헤더 확장, LC 전역 재정의 함정 회피).
+	// v2.7 다크 판/칩 SDF 키라인·면 (M_UI_Chip 계열). 위젯은 첫 호출에 이름으로 한 번 찾아 두고,
+	// MID 파라미터 리드백(Wpx)으로 크기 변화 프레임만 재주입한다.
 	struct FSdfSurface { const TCHAR* Name; float RadiusPx; bool bKeyline; };
 	static const FSdfSurface SdfSurfaces[] = {
 		{ TEXT("HeroPlateLine"),   20.f, true },
@@ -1924,6 +1943,15 @@ void UEmployeeWindowWidget::UpdateSurfaceMaterialSizes()
 		{ TEXT("RosterSortFace"),  14.f, false },   // 칩 면 — 크기만 (MI 베이크 색/반경 유지)
 		{ TEXT("RosterSortLine"),  14.f, false },   // 칩 키라인 — 크기만 (필터 칩과 동급 서브틀)
 	};
+	static_assert(UE_ARRAY_COUNT(SdfSurfaces) == NumSdfSurfaces, "SDF surface table and cache size differ");
+	if (!bSdfSurfaceImagesCached)
+	{
+		for (int32 Index = 0; Index < NumSdfSurfaces; ++Index)
+		{
+			SdfSurfaceImages[Index] = Cast<UImage>(GetWidgetFromName(SdfSurfaces[Index].Name));
+		}
+		bSdfSurfaceImagesCached = true;
+	}
 	static const FName RadiusParam(TEXT("RadiusPx"));
 	static const FName ThickParam(TEXT("ThickPx"));
 	static const FName BaseAParam(TEXT("BaseA"));
@@ -1931,9 +1959,10 @@ void UEmployeeWindowWidget::UpdateSurfaceMaterialSizes()
 	static const FName FadeStartParam(TEXT("FadeStartPx"));
 	static const FName FadeEndParam(TEXT("FadeEndPx"));
 	static const FName LineColParam(TEXT("LineCol"));
-	for (const FSdfSurface& Surface : SdfSurfaces)
+	for (int32 Index = 0; Index < NumSdfSurfaces; ++Index)
 	{
-		UImage* Image = Cast<UImage>(GetWidgetFromName(Surface.Name));
+		const FSdfSurface& Surface = SdfSurfaces[Index];
+		UImage* Image = SdfSurfaceImages[Index].Get();
 		if (!Image)
 		{
 			continue;
@@ -1948,7 +1977,7 @@ void UEmployeeWindowWidget::UpdateSurfaceMaterialSizes()
 		{
 			continue;
 		}
-		// MID 의 현재 Wpx 를 읽어 크기 변화가 있을 때만 주입 (헤더 캐시 멤버 없이 멱등).
+		// MID 의 현재 Wpx 를 읽어 크기 변화가 있을 때만 주입 (멱등).
 		if (FMath::IsNearlyEqual(MID->K2_GetScalarParameterValue(WpxParam), LocalSize.X, 0.5f))
 		{
 			continue;
@@ -2060,7 +2089,7 @@ FEventReply UEmployeeWindowWidget::HandleWorkPowerTapped(FGeometry MyGeometry, c
 	}
 
 	Description += FString::Printf(TEXT("\n\n업무력 = 최고 직능 %s %d"), *BestName.ToString(), BestPoints);
-	Description += TEXT("\nPitch 카드의 팀 점수는 팀 전체의 값입니다.");
+	Description += TEXT("\n기획 보드 카드의 팀 점수는 팀 전체의 값입니다.");
 
 	if (!ActiveStatTooltip)
 	{
@@ -2100,7 +2129,7 @@ void UEmployeeWindowWidget::RefreshWallet()
 
 	if (WalletMoneyChip)
 	{
-		WalletMoneyChip->SetValue(ResourceMgr->GetResourceAmount(EResourceType::Money));
+		WalletMoneyChip->SetOwnedValue(ResourceMgr->GetResourceAmount(EResourceType::Money));
 	}
 }
 
@@ -2289,39 +2318,36 @@ void UEmployeeWindowWidget::HandleFireConfirmed(int32 EmployeeID)
 
 void UEmployeeWindowWidget::OpenOddsTable(int32 EmployeeID)
 {
-	FEmployeeInstance* Employee = EmployeeManager ? EmployeeManager->FindEmployee(EmployeeID) : nullptr;
+	const FEmployeeInstance* Employee = EmployeeManager ? EmployeeManager->FindEmployee(EmployeeID) : nullptr;
 	if (!Employee)
 	{
 		return;
 	}
 
-	UTableManagerSubsystem* TableMgr = GetGameInstance()->GetSubsystem<UTableManagerSubsystem>();
-	if (!TableMgr)
-	{
-		return;
-	}
-
-	TSubclassOf<UUserWidget> Cls = TableMgr->GetWidgetClass(EWidgetType::PotentialOddsPanel);
-	if (!Cls)
-	{
-		UE_LOG(LogTemp, Warning, TEXT("[EmployeeWindow] PotentialOddsPanel 클래스 미등록 — DT_WidgetClass 확인"));
-		return;
-	}
-
 	// 연타 시 딤이 겹치지 않도록 열려 있는 확률표를 걷고 새로 연다.
-	if (UPotentialOddsWidget* Prev = OpenOddsPanel.Get())
+	if (UProbabilityInfoPanelWidget* Prev = OpenOddsPanel.Get())
 	{
-		Prev->RemoveFromParent();
-		OpenOddsPanel.Reset();
+		Prev->Close();
 	}
+	OpenOddsPanel.Reset();
 
+	const EItemType SelectedCard = PotentialWorkspace ? PotentialWorkspace->GetSelectedCard() : EItemType::BusinessCardPaper;
 	// 강화 모달과 동일 — 뷰포트 오버레이. ⚠ ActivateWidget 금지(입력컨피그 잔류로 게임 입력 영구 차단)
-	// CreateWidget<T> 는 타입 불일치 시 assert 즉사 — Cast 로 완만히 실패시킨다 (2026-08-06 LC 크래시)
-	if (UPotentialOddsWidget* Panel = Cast<UPotentialOddsWidget>(CreateWidget(GetOwningPlayer(), Cls.Get())))
+	UProbabilityInfoPanelWidget* Panel = UProbabilityInfoPanelWidget::Open(GetOwningPlayer(),
+		ProbabilityInfoSpec::BuildPotential(this, *Employee, SelectedCard), 120);
+	if (!Panel)
 	{
-		Panel->AddToViewport(120);
-		OpenOddsPanel = Panel;
+		return;
 	}
+	OpenOddsPanel = Panel;
+	// X·딤으로 스스로 닫혀도 객체는 GC 전까지 살아 있다 ― 비워 두지 않으면 다음 뒤로가기가 이미 닫힌 창에 먹힌다
+	Panel->OnClosed.AddWeakLambda(this, [this, Panel]()
+	{
+		if (OpenOddsPanel.Get() == Panel)
+		{
+			OpenOddsPanel.Reset();
+		}
+	});
 }
 
 void UEmployeeWindowWidget::OnCloseDelegate()
@@ -2402,10 +2428,77 @@ void UEmployeeWindowWidget::HandleResourceChanged(EResourceType Type, int64 NewV
 	RefreshWallet();
 }
 
+UButtonWidget* UEmployeeWindowWidget::GetStatPlusButton(int32 StatIndex) const
+{
+	UButtonWidget* const StatPlusButtons[NumEmployeeStats] = { StatPlusButton0, StatPlusButton1, StatPlusButton2,
+		StatPlusButton3, StatPlusButton4, StatPlusButton5 };
+	return StatIndex >= 0 && StatIndex < NumEmployeeStats ? StatPlusButtons[StatIndex] : nullptr;
+}
+
+bool UEmployeeWindowWidget::TryAllocateSelectedStatPoint(int32 StatIndex)
+{
+	if (!EmployeeManager || StatIndex < 0 || StatIndex >= NumEmployeeStats) return false;
+	const FEmployeeInstance* Employee = GetSelectedEmployee();
+	if (!Employee || !EmployeeManager->AllocateStatPoint(Employee->EmployeeID, static_cast<EEmployeeStatIndex>(StatIndex)))
+	{
+		return false;
+	}
+	UButtonWidget* StatPlusButton = GetStatPlusButton(StatIndex);
+	if (USoundManagerSubsystem* SoundMgr = StatPlusButton ? GetGameInstance()->GetSubsystem<USoundManagerSubsystem>() : nullptr)
+	{
+		SoundMgr->PlayUISound(StatPlusButton->GetClickSoundTag());
+	}
+	return true;
+}
+
+void UEmployeeWindowWidget::HandleStatPlusPressed(int32 StatIndex)
+{
+	// 누름은 홀드 대기만 건다 ― 투자는 0.3초 뒤 홀드 틱이나 버튼 위에서 뗀 클릭이 한다
+	StopStatPlusHold();
+	bStatHoldFired = false;
+	UWorld* HoldWorld = GetWorld();
+	if (!HoldWorld) return;
+	const UMissionManagerSubsystem* Missions = GetGameInstance()->GetSubsystem<UMissionManagerSubsystem>();
+	HeldStatIndex = StatIndex;
+	HeldStatEmployeeID = SelectedEmployeeID;
+	// 누른 순간의 튜토리얼 단계 ― 홀드 투자가 단계를 넘기면 다음 단계까지 밀고 가지 않는다
+	StatHoldMissionID = Missions ? Missions->GetActiveMissionID() : NAME_None;
+	HoldWorld->GetTimerManager().SetTimer(StatPlusHoldTimer, this, &ThisClass::OnStatPlusHoldTick,
+		StatHoldRepeatInterval, true, StatHoldInitialDelay);
+}
+
 void UEmployeeWindowWidget::HandleStatPlusClicked(int32 StatIndex)
 {
-	if (!EmployeeManager || StatIndex < 0 || StatIndex >= static_cast<int32>(EEmployeeStatIndex::Count)) return;
-	const FEmployeeInstance* Employee = GetSelectedEmployee();
-	if (!Employee) return;
-	EmployeeManager->AllocateStatPoint(Employee->EmployeeID, static_cast<EEmployeeStatIndex>(StatIndex));
+	// 손 뗌(OnReleased)이 클릭보다 먼저 와서 홀드는 이미 멈춰 있다. 홀드가 터진 누름의 클릭은 투자하지 않는다
+	const bool bConsumedByHold = bStatHoldFired;
+	bStatHoldFired = false;
+	if (!bConsumedByHold)
+	{
+		TryAllocateSelectedStatPoint(StatIndex);
+	}
+}
+
+void UEmployeeWindowWidget::StopStatPlusHold()
+{
+	HeldStatIndex = INDEX_NONE;
+	HeldStatEmployeeID = INDEX_NONE;
+	StatHoldMissionID = NAME_None;
+	if (UWorld* World = GetWorld())
+	{
+		World->GetTimerManager().ClearTimer(StatPlusHoldTimer);
+	}
+}
+
+void UEmployeeWindowWidget::OnStatPlusHoldTick()
+{
+	bStatHoldFired = true;
+	const UMissionManagerSubsystem* Missions = GetGameInstance()->GetSubsystem<UMissionManagerSubsystem>();
+	const auto MissionMoved = [this, Missions]() { return Missions && Missions->GetActiveMissionID() != StatHoldMissionID; };
+	const UButtonWidget* HeldButton = GetStatPlusButton(HeldStatIndex);
+	// 놓침 대비 ― 손 뗌 이벤트가 안 와도 버튼이 더는 눌려 있지 않으면 멈춘다
+	if (!IsActivated() || !HeldButton || !HeldButton->IsPressed() || HeldStatEmployeeID != SelectedEmployeeID
+		|| MissionMoved() || !TryAllocateSelectedStatPoint(HeldStatIndex) || MissionMoved())
+	{
+		StopStatPlusHold();
+	}
 }

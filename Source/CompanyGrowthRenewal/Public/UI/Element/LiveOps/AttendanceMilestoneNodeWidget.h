@@ -23,7 +23,7 @@ enum class EAttendanceNodeState : uint8
  * 출석 진행 막대 위 특별 보상 원판 1개. 판 3벌 · 선물 2벌 · 「N일」 라벨은 WBP 가 저작하고
  * C++ 은 상태로 한 벌씩 켜고 라벨 글자·잉크만 고른다. 위치(막대 눈금)는 패널이 정한다.
  */
-UCLASS()
+UCLASS(meta=(DisableNativeTick))
 class COMPANYGROWTHRENEWAL_API UAttendanceMilestoneNodeWidget : public UCommonUserWidget
 {
 	GENERATED_BODY()

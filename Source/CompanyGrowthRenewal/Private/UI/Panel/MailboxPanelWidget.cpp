@@ -3,6 +3,13 @@
 #include "UI/Panel/MailboxPanelWidget.h"
 
 #include "CommonTextBlock.h"
+#include "Blueprint/WidgetLayoutLibrary.h"
+#include "Blueprint/GameViewportSubsystem.h"
+#include "Manager/TableManagerSubsystem.h"
+#include "Manager/UIManagerSubsystem.h"
+#include "UI/UIBase.h"
+#include "Enum/WidgetType.h"
+#include "UI/Element/Common/GestureHintWidget.h"
 #include "Components/ListView.h"
 #include "Manager/GameClockSubsystem.h"
 #include "Manager/MailboxSubsystem.h"
@@ -27,6 +34,7 @@ void UMailboxPanelWidget::NativeConstruct()
 
 void UMailboxPanelWidget::NativeDestruct()
 {
+	ClearLaunchGiftGuide();
 	if (ClaimAllButton)
 	{
 		ClaimAllButton->OnClicked().RemoveAll(this);
@@ -53,6 +61,7 @@ void UMailboxPanelWidget::NativeOnActivated()
 
 void UMailboxPanelWidget::NativeOnDeactivated()
 {
+	ClearLaunchGiftGuide();
 	if (UMailboxSubsystem* Mailbox = GetMailbox())
 	{
 		Mailbox->OnMailboxChanged.RemoveAll(this);
@@ -83,7 +92,16 @@ void UMailboxPanelWidget::RefreshAll()
 
 	TArray<FMailEntry> Entries = Mailbox->GetMails();
 	// 최근 받은 우편이 위 (원장은 도착 순으로 쌓는다)
-	Entries.Sort([](const FMailEntry& A, const FMailEntry& B) { return A.ReceivedUnix > B.ReceivedUnix; });
+	Entries.Sort([this](const FMailEntry& A, const FMailEntry& B)
+	{
+		if (bGuideLaunchGift && (A.SourceKey == TEXT("GM_Launch")) != (B.SourceKey == TEXT("GM_Launch")))
+			return A.SourceKey == TEXT("GM_Launch");
+		return A.ReceivedUnix > B.ReceivedUnix;
+	});
+	if (bGuideLaunchGift && !Entries.ContainsByPredicate([](const FMailEntry& Mail) { return Mail.SourceKey == TEXT("GM_Launch"); }))
+	{
+		ClearLaunchGiftGuide();
+	}
 
 	UGameInstance* GameInst = GetGameInstance();
 	const UGameClockSubsystem* Clock = GameInst ? GameInst->GetSubsystem<UGameClockSubsystem>() : nullptr;
@@ -115,7 +133,8 @@ void UMailboxPanelWidget::RefreshAll()
 		Items[Index]->Entry = Entries[Index];
 		Items[Index]->NowUnix = NowUnix;
 		Items[Index]->bServerTimeValid = bServerTimeValid;
-		Items[Index]->bExpanded = ExpandedIds.Contains(Entries[Index].Id);
+		Items[Index]->bExpanded = ExpandedIds.Contains(Entries[Index].Id)
+			|| (bGuideLaunchGift && Entries[Index].SourceKey == TEXT("GM_Launch"));
 		LiveIds.Add(Entries[Index].Id);
 	}
 	// 수령·만료로 사라진 우편의 상태는 들고 있지 않는다
@@ -140,6 +159,67 @@ void UMailboxPanelWidget::RefreshAll()
 	{
 		ClaimAllButton->SetIsEnabled(Unclaimed > 0 && bServerTimeValid);
 	}
+}
+
+void UMailboxPanelWidget::GuideLaunchGift()
+{
+	ClearLaunchGiftGuide();
+	bGuideLaunchGift = true;
+	RefreshAll();
+	if (!bGuideLaunchGift) return;
+	if (MailList) MailList->ScrollToTop();
+	UTableManagerSubsystem* Tables = GetGameInstance()->GetSubsystem<UTableManagerSubsystem>();
+	const TSubclassOf<UUserWidget> HintClass = Tables ? Tables->GetWidgetClass(EWidgetType::GestureHint) : nullptr;
+	LaunchGiftHint = HintClass ? CreateWidget<UGestureHintWidget>(GetOwningPlayer(), HintClass) : nullptr;
+	if (!LaunchGiftHint)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[Mailbox] 선물 안내 GestureHint 클래스가 없습니다"));
+		return;
+	}
+	LaunchGiftHint->SetGesture(EGestureHintKind::Tap);
+	LaunchGiftHint->SetLabel(FText::GetEmpty());
+	LaunchGiftHint->SetVisibility(ESlateVisibility::Collapsed);
+	LaunchGiftHint->AddToViewport(9000);
+	LaunchGiftHint->SetAlignmentInViewport(FVector2D(0.5f, 0.5f));
+	LaunchGiftHint->SetDesiredSizeInViewport(FVector2D(UGestureHintWidget::BoxSize, UGestureHintWidget::BoxSize));
+}
+
+void UMailboxPanelWidget::ClearLaunchGiftGuide()
+{
+	bGuideLaunchGift = false;
+	if (LaunchGiftHint) LaunchGiftHint->RemoveFromParent();
+	LaunchGiftHint = nullptr;
+}
+
+void UMailboxPanelWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTime)
+{
+	Super::NativeTick(MyGeometry, InDeltaTime);
+	if (!LaunchGiftHint) return;
+	UUIManagerSubsystem* UIMgr = GetGameInstance()->GetSubsystem<UUIManagerSubsystem>();
+	const UUIBase* Base = UIMgr ? UIMgr->GetUIBase() : nullptr;
+	const bool bShowHint = IsActivated() && !IsCloseRequested() && ClaimAllButton && ClaimAllButton->GetIsEnabled()
+		&& Base && Base->GetActivePromptWidget() == this && !UIMgr->IsRewardToastShown();
+	const FGeometry TargetGeometry = ClaimAllButton ? ClaimAllButton->GetCachedGeometry() : FGeometry();
+	if (!bShowHint || TargetGeometry.GetLocalSize().IsNearlyZero())
+	{
+		LaunchGiftHint->SetVisibility(ESlateVisibility::Collapsed);
+		return;
+	}
+	const FVector2D AbsoluteCenter = TargetGeometry.LocalToAbsolute(TargetGeometry.GetLocalSize() * 0.5f);
+	const FGeometry ViewportGeometry = UWidgetLayoutLibrary::GetViewportWidgetGeometry(this);
+	const FVector2D HintPosition = ViewportGeometry.AbsoluteToLocal(AbsoluteCenter);
+	// 뷰포트 슬롯은 같은 값을 다시 써도 레이아웃을 무효화한다 — 자리가 그대로면 쓰지 않는다.
+	const UGameViewportSubsystem* ViewportSubsystem = UGameViewportSubsystem::Get(GetWorld());
+	const FGameViewportWidgetSlot HintSlot = ViewportSubsystem
+		? ViewportSubsystem->GetWidgetSlot(LaunchGiftHint) : FGameViewportWidgetSlot();
+	const bool bSamePosition = ViewportSubsystem && HintSlot.Anchors == FAnchors(0.f, 0.f)
+		&& HintSlot.Offsets.Left == static_cast<float>(HintPosition.X)
+		&& HintSlot.Offsets.Top == static_cast<float>(HintPosition.Y);
+	if (!bSamePosition)
+	{
+		LaunchGiftHint->SetPositionInViewport(HintPosition, false);
+	}
+	LaunchGiftHint->SetVisibility(ESlateVisibility::HitTestInvisible);
 }
 
 void UMailboxPanelWidget::HandleMailboxChanged()

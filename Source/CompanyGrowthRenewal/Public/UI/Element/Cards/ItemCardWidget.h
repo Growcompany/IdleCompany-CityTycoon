@@ -78,6 +78,9 @@ public:
 	UFUNCTION(BlueprintPure, Category = "ItemCard")
 	FLinearColor GetIconTint() const;
 
+	// 아이콘 그림만 숨기거나 다시 보인다(카드 배경·테두리는 그대로) — 보일 그림이 없을 때 이전 그림이 남지 않게
+	void SetIconVisible(bool bVisible);
+
 	FOnItemCardClicked OnItemCardClicked;
 
 protected:
@@ -130,6 +133,8 @@ private:
 	bool bInsufficient = false;
 	bool bSelected = false;
 	bool bWarnedIconFitSlot = false;
+	// SetIconVisible(false) 직전의 아이콘 가시성 — 다시 보일 때 저작값으로 되돌린다
+	ESlateVisibility ShownIconVisibility = ESlateVisibility::HitTestInvisible;
 
 	// Outline 우선순위: bInsufficient(빨강) > bSelected(흰/선택색) > Collapsed
 	void RefreshOutline();

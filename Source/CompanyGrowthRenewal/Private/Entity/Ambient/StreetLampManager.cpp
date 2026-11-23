@@ -1,6 +1,7 @@
 // Fill out your copyright notice in the Description page of Project Settings.
 
 #include "Entity/Ambient/StreetLampManager.h"
+#include "Entity/Ambient/NightLightSwitchSubsystem.h"
 
 #include "Components/SceneComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
@@ -51,12 +52,14 @@ void AStreetLampManager::BeginPlay()
 		const int32 Set = Clock->GetSunSetTime().ToSeconds();
 		bGlowVisible = (Cur >= Set) || (Cur < Rise);
 	}
+	UNightLightSwitchSubsystem::RegisterOwner(this, true, [this]() { ApplyNightVisibility(UNightLightSwitchSubsystem::IsLitFor(this, CachedTimeCycle.Get())); });
 
 	BuildStreetLamps();
 }
 
 void AStreetLampManager::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+	UNightLightSwitchSubsystem::UnregisterOwner(this);
 	GetWorldTimerManager().ClearTimer(RetryTimer);
 	if (ATimeCycleManager* Clock = CachedTimeCycle.Get())
 	{
@@ -85,6 +88,7 @@ void AStreetLampManager::ApplyNightVisibility(bool bNight)
 
 void AStreetLampManager::HandleVisualTimeChanged()
 {
+	if (UNightLightSwitchSubsystem::Defer(this)) { return; }
 	if (const ATimeCycleManager* Clock = CachedTimeCycle.Get())
 	{
 		ApplyNightVisibility(Clock->IsVisualNight());

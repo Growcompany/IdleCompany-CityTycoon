@@ -38,7 +38,7 @@ namespace GachaRevealCardLayout
 {
 	enum class ECardPart : uint8 { Face, Back, BackHot, Badge, New, Up };
 
-	// 구운 그림 = 묶음의 가장 큰 화면 크기. 같은 묶음 안 작은 카드는 위젯이 통째로 줄인다(굽기 규칙 _rules._card)
+	// 구운 표면의 기준 크기. 호스트 슬롯에 맞춰 카드 전체를 같은 비율로 조절한다.
 	FVector2D DesignSize(EGachaCardSize Size);
 	const TCHAR* ClassSuffix(EGachaCardSize Size);
 	bool UsesSingleRules(EGachaCardSize Size); // CSS .sz1
@@ -52,15 +52,16 @@ namespace GachaRevealCardLayout
 	// 꼬리표 요소 상자 크기(같은 _content 의 w,h)
 	FVector2D TagSize(ECardPart Part, EGachaCardSize Size);
 
-	FGachaRevealRect IconBox(EGachaCardSize Size);
+	// 10회 스킨은 구슬이 그림 칸을 꽉 채우고 효과 줄이 없어 칸을 따로 둔다
+	FGachaRevealRect IconBox(EGachaCardSize Size, EGachaRevealKind Kind = EGachaRevealKind::Equipment);
 	// object-fit: contain
 	FGachaRevealRect FitContain(const FGachaRevealRect& Box, const FVector2D& TextureSize);
 
 	// 글자 크기(px) 비율 = 시안 calc(var(--w)*k). UMG pt = px × PxToPt
 	constexpr float PxToPt = 0.75f;
-	constexpr float NameRatio = 0.1f;
-	constexpr float ValueRatio = 0.085f;
-	constexpr float ValueRatioThirty = 0.095f;
+	constexpr float NameRatio = 0.108f;
+	constexpr float ValueRatio = 0.093f;
+	constexpr float ValueRatioThirty = 0.105f;
 	constexpr float DupRatio = 0.085f;
 	constexpr float FooterLineHeight = 1.25f;
 	// 슬레이트 한 줄 상자 = hhea ascent+descent (메모리 reference_mockup_px_to_ue_pt)

@@ -31,6 +31,7 @@ public:
 
 	// 매 틱 위치 추적용 — 이 배지가 대표하는 부지(InGameLayer 가 재투영). 부지 소멸 시 null.
 	ACityPlotActor* GetPlot() const { return Plot.Get(); }
+	UWidget* GetBadgeButtonWidget() const;
 
 protected:
 	virtual void NativeConstruct() override;

@@ -12,6 +12,8 @@
 #include "Data/CloudEconomyData.h"
 #include "Dom/JsonObject.h"
 #include "Utils/GachaBatchMath.h"
+#include "Utils/GachaOddsMath.h"
+#include "Table/GachaOddsTable.h"
 
 namespace
 {
@@ -134,139 +136,114 @@ int32 UBuildingSkinManagerSubsystem::GetPullsSinceLegendary(bool bAdvanced) cons
 		: Inventory.GachaData.NormalPity.PullsSinceLastLegendary;
 }
 
-ELootBoxRarity UBuildingSkinManagerSubsystem::RollGachaRarity(bool bAdvanced, bool& bOutPityGuaranteed)
+const FGachaPityRuleRow* UBuildingSkinManagerSubsystem::GetPityRule() const
+{
+	UTableManagerSubsystem* TMgr = GetTableManager();
+	if (!TMgr)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[BuildingSkinManager] TableManager 없음 ― 스킨 천장 규칙을 읽지 못했습니다"));
+		return nullptr;
+	}
+	return TMgr->FindGachaPityRule(GachaOddsRows::PitySkin);
+}
+
+const FGachaRarityOddsRow* UBuildingSkinManagerSubsystem::FindBaseOddsRow(bool bAdvanced) const
+{
+	UTableManagerSubsystem* TMgr = GetTableManager();
+	if (!TMgr)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[BuildingSkinManager] TableManager 없음 ― 스킨 확률표가 비어 있습니다"));
+		return nullptr;
+	}
+	return TMgr->FindGachaRarityOdds(bAdvanced ? GachaOddsRows::SkinAdvanced : GachaOddsRows::SkinNormal);
+}
+
+TArray<FGachaRarityChance> UBuildingSkinManagerSubsystem::BuildNextPullTable(bool bAdvanced, int32 PullSinceEpic, int32 PullSinceLegendary) const
+{
+	const FGachaRarityOddsRow* BaseRow = FindBaseOddsRow(bAdvanced);
+	const FGachaPityRuleRow* PityRule = GetPityRule();
+	if (!BaseRow || !PityRule)
+	{
+		return TArray<FGachaRarityChance>();
+	}
+	return GachaOddsMath::BuildEpicPityNextTable(*BaseRow, *PityRule, PullSinceEpic, PullSinceLegendary);
+}
+
+bool UBuildingSkinManagerSubsystem::RollGachaRarity(bool bAdvanced, ELootBoxRarity& OutRarity, bool& bOutPityGuaranteed)
 {
 	FBuildingSkinPityData& Pity = bAdvanced ? Inventory.GachaData.AdvancedPity : Inventory.GachaData.NormalPity;
-	Pity.IncrementPull();
+	const FBuildingSkinPityData PityBefore = Pity;
 	bOutPityGuaranteed = false;
 
-	// 1) 대천장 — Legendary 확정
-	if (Pity.PullsSinceLastLegendary >= FBuildingSkinPityData::GrandPity)
+	Pity.IncrementPull();
+	const TArray<FGachaRarityChance> Table = BuildNextPullTable(bAdvanced, Pity.PullsSinceLastEpic, Pity.PullsSinceLastLegendary);
+	const FGachaPityRuleRow* PityRule = GetPityRule();
+	if (Table.Num() == 0 || !PityRule)
 	{
-		bOutPityGuaranteed = true;
+		Pity = PityBefore;
+		UE_LOG(LogTemp, Warning, TEXT("[BuildingSkinManager] 스킨 확률표·천장 규칙이 없어 뽑기를 멈춥니다 - bAdvanced=%d (DT_GachaRarityOdds / DT_GachaPityRule 확인)"),
+			bAdvanced ? 1 : 0);
+		return false;
+	}
+
+	bOutPityGuaranteed = GachaOddsMath::IsEpicPityGuaranteed(*PityRule, Pity.PullsSinceLastEpic, Pity.PullsSinceLastLegendary);
+	OutRarity = GachaOddsMath::RollFromTable(Table, FMath::FRand());
+	if (OutRarity == ELootBoxRarity::Legendary)
+	{
 		Pity.OnLegendaryObtained();
-		return ELootBoxRarity::Legendary;
 	}
-
-	// 2) 하드 천장 — Epic 이상 확정
-	if (Pity.PullsSinceLastEpic >= FBuildingSkinPityData::HardPity)
-	{
-		bOutPityGuaranteed = true;
-		const float Roll = FMath::FRand();
-		const float LegendaryProb = bAdvanced ? 0.03f : 0.01f;
-		if (Roll < LegendaryProb)
-		{
-			Pity.OnLegendaryObtained();
-			return ELootBoxRarity::Legendary;
-		}
-		Pity.OnEpicObtained();
-		return ELootBoxRarity::Epic;
-	}
-
-	// 3) 기본 확률표 + 소프트 천장 Epic 가산 (특성과 동일 split)
-	// 일반: C45/U30/R18/E6/L1, 고급: U30/R50/E17/L3
-	float CommonProb = bAdvanced ? 0.00f : 0.45f;
-	float UnusualProb = 0.30f;
-	float RareProb = bAdvanced ? 0.50f : 0.18f;
-	float EpicProb = bAdvanced ? 0.17f : 0.06f;
-	float LegendaryProb = bAdvanced ? 0.03f : 0.01f;
-
-	if (Pity.PullsSinceLastEpic >= FBuildingSkinPityData::SoftPityStart)
-	{
-		const int32 OverPulls = Pity.PullsSinceLastEpic - FBuildingSkinPityData::SoftPityStart;
-		const float Bonus = (OverPulls + 1) * FBuildingSkinPityData::SoftPityBonusPerPull;
-		EpicProb += Bonus;
-		float Remaining = Bonus;
-		const float CommonCut = FMath::Min(Remaining, CommonProb);
-		CommonProb -= CommonCut;
-		Remaining -= CommonCut;
-		if (Remaining > 0.0f)
-		{
-			const float UnusualCut = FMath::Min(Remaining, UnusualProb);
-			UnusualProb -= UnusualCut;
-			Remaining -= UnusualCut;
-		}
-		if (Remaining > 0.0f)
-		{
-			const float RareCut = FMath::Min(Remaining, RareProb);
-			RareProb -= RareCut;
-		}
-	}
-
-	const float Roll = FMath::FRand();
-	float Cumulative = 0.0f;
-
-	Cumulative += CommonProb;
-	if (Roll < Cumulative) { return ELootBoxRarity::Common; }
-
-	Cumulative += UnusualProb;
-	if (Roll < Cumulative) { return ELootBoxRarity::Unusual; }
-
-	Cumulative += RareProb;
-	if (Roll < Cumulative) { return ELootBoxRarity::Rare; }
-
-	Cumulative += EpicProb;
-	if (Roll < Cumulative)
+	else if (OutRarity == ELootBoxRarity::Epic)
 	{
 		Pity.OnEpicObtained();
-		return ELootBoxRarity::Epic;
 	}
-
-	Pity.OnLegendaryObtained();
-	return ELootBoxRarity::Legendary;
+	return true;
 }
 
 TArray<FGachaRarityChance> UBuildingSkinManagerSubsystem::GetSkinProbabilityTableForUI(bool bAdvanced) const
 {
-	auto Make = [](ELootBoxRarity R, float P) { FGachaRarityChance C; C.Rarity = R; C.Percent = P; return C; };
-	TArray<FGachaRarityChance> Rows;
-	if (bAdvanced)
-	{
-		Rows.Add(Make(ELootBoxRarity::Unusual,   30.f));
-		Rows.Add(Make(ELootBoxRarity::Rare,      50.f));
-		Rows.Add(Make(ELootBoxRarity::Epic,      17.f));
-		Rows.Add(Make(ELootBoxRarity::Legendary,  3.f));
-	}
-	else
-	{
-		Rows.Add(Make(ELootBoxRarity::Common,    45.f));
-		Rows.Add(Make(ELootBoxRarity::Unusual,   30.f));
-		Rows.Add(Make(ELootBoxRarity::Rare,      18.f));
-		Rows.Add(Make(ELootBoxRarity::Epic,       6.f));
-		Rows.Add(Make(ELootBoxRarity::Legendary,  1.f));
-	}
-	return Rows;
+	const FGachaRarityOddsRow* BaseRow = FindBaseOddsRow(bAdvanced);
+	return BaseRow ? GachaOddsMath::ToChanceArray(*BaseRow) : TArray<FGachaRarityChance>();
 }
 
-int32 UBuildingSkinManagerSubsystem::PickUnownedSkinOfRarity(ELootBoxRarity Rarity) const
+TArray<FGachaRarityChance> UBuildingSkinManagerSubsystem::GetSkinNextPullTableForUI(bool bAdvanced) const
 {
-	UTableManagerSubsystem* TMgr = GetTableManager();
-	if (!TMgr) { return INDEX_NONE; }
-
-	TArray<FBuildingSkinData> Candidates = TMgr->GetBuildingSkinsByRarity(Rarity);
-	TArray<int32> Unowned;
-	for (const FBuildingSkinData& S : Candidates)
-	{
-		if (S.Rarity == ELootBoxRarity::Mythic) { continue; } // Mythic 제외(특성과 동일)
-		if (S.SkinID == BaseSkinID) { continue; }             // 기본 스킨 제외
-		if (!IsSkinOwned(S.SkinID)) { Unowned.Add(S.SkinID); }
-	}
-
-	if (Unowned.Num() == 0) { return INDEX_NONE; } // 등급 전부 보유
-	return Unowned[FMath::RandRange(0, Unowned.Num() - 1)];
+	return BuildNextPullTable(bAdvanced, GetPullsSinceEpic(bAdvanced) + 1, GetPullsSinceLegendary(bAdvanced) + 1);
 }
 
-int32 UBuildingSkinManagerSubsystem::PickAnySkinOfRarity(ELootBoxRarity Rarity) const
+TArray<FBuildingSkinData> UBuildingSkinManagerSubsystem::GetGachaPoolSkins(ELootBoxRarity Rarity) const
 {
 	UTableManagerSubsystem* TMgr = GetTableManager();
-	if (!TMgr) { return INDEX_NONE; }
+	if (!TMgr) { return {}; }
 
 	TArray<FBuildingSkinData> Candidates = TMgr->GetBuildingSkinsByRarity(Rarity);
 	Candidates.RemoveAll([](const FBuildingSkinData& S)
 	{
 		return S.Rarity == ELootBoxRarity::Mythic || S.SkinID == BaseSkinID;
 	});
+	return Candidates;
+}
 
+TArray<FBuildingSkinData> UBuildingSkinManagerSubsystem::GetGachaPickCandidates(ELootBoxRarity Rarity, bool& bOutAllOwned) const
+{
+	const TArray<FBuildingSkinData> Pool = GetGachaPoolSkins(Rarity);
+	TArray<FBuildingSkinData> Unowned = Pool.FilterByPredicate([this](const FBuildingSkinData& S) { return !IsSkinOwned(S.SkinID); });
+	bOutAllOwned = Unowned.IsEmpty();
+	return bOutAllOwned ? Pool : Unowned;
+}
+
+int32 UBuildingSkinManagerSubsystem::PickUnownedSkinOfRarity(ELootBoxRarity Rarity) const
+{
+	bool bAllOwned = false;
+	const TArray<FBuildingSkinData> Candidates = GetGachaPickCandidates(Rarity, bAllOwned);
+	if (bAllOwned || Candidates.Num() == 0) { return INDEX_NONE; } // 등급 전부 보유
+	return Candidates[FMath::RandRange(0, Candidates.Num() - 1)].SkinID;
+}
+
+int32 UBuildingSkinManagerSubsystem::PickAnySkinOfRarity(ELootBoxRarity Rarity) const
+{
+	// 전부 보유일 때만 불린다 ― 그때 후보는 등급 전체
+	bool bAllOwned = false;
+	const TArray<FBuildingSkinData> Candidates = GetGachaPickCandidates(Rarity, bAllOwned);
 	if (Candidates.Num() == 0) { return INDEX_NONE; }
 	return Candidates[FMath::RandRange(0, Candidates.Num() - 1)].SkinID;
 }
@@ -284,9 +261,21 @@ int32 UBuildingSkinManagerSubsystem::GetDuplicateMileage(ELootBoxRarity Rarity)
 	}
 }
 
+bool UBuildingSkinManagerSubsystem::HasPullOddsData(bool bAdvanced) const
+{
+	if (GetSkinNextPullTableForUI(bAdvanced).Num() > 0 && GetPityRule())
+	{
+		return true;
+	}
+	UE_LOG(LogTemp, Warning, TEXT("[BuildingSkinManager] 뽑기 거부 - 스킨 확률표·천장 규칙 없음(DT_GachaRarityOdds / DT_GachaPityRule), 티켓을 쓰지 않습니다. bAdvanced=%d"),
+		bAdvanced ? 1 : 0);
+	return false;
+}
+
 bool UBuildingSkinManagerSubsystem::ExecuteGachaPull(bool bAdvanced, FBuildingSkinGachaResult& OutResult)
 {
 	if (!CanExecuteGachaPull(bAdvanced)) { return false; }
+	if (!HasPullOddsData(bAdvanced)) { return false; }
 
 	UItemInventoryManager* IIM = GetItemInventoryManager();
 	// 티켓 리터럴과 SpendItem 은 이 본문에 남긴다 — export_catalog.py 가 consumeRules.json 의 items/maxPerOp 를 여기서 파싱한다
@@ -307,8 +296,23 @@ bool UBuildingSkinManagerSubsystem::ApplyLocalPullEffect(bool bAdvanced, bool bR
 	FBuildingSkinPityData& PityRef = bAdvanced ? Inventory.GachaData.AdvancedPity : Inventory.GachaData.NormalPity;
 	const FBuildingSkinPityData PitySnapshot = PityRef;
 
+	// 서버가 소모한 티켓은 클라가 되돌리지 않는다 — 다음 /player/state 가 지우는 유령 수량이고 소모품 자체 지급이다
+	auto RefundTicket = [this, bAdvanced, bRefundTicketOnPoolEmpty]()
+	{
+		if (!bRefundTicketOnPoolEmpty) { return; }
+		if (UItemInventoryManager* IIM = GetItemInventoryManager())
+		{
+			IIM->AddItem(GetTicketType(bAdvanced), 1, false);
+		}
+	};
+
 	bool bPityGuaranteed = false;
-	const ELootBoxRarity Rarity = RollGachaRarity(bAdvanced, bPityGuaranteed);
+	ELootBoxRarity Rarity = ELootBoxRarity::Common;
+	if (!RollGachaRarity(bAdvanced, Rarity, bPityGuaranteed))
+	{
+		RefundTicket();
+		return false;
+	}
 
 	bool bDuplicate = false;
 	int32 MileageGain = 0;
@@ -323,14 +327,7 @@ bool UBuildingSkinManagerSubsystem::ApplyLocalPullEffect(bool bAdvanced, bool bR
 			// 등급 풀 자체가 비어있음(데이터 오류) — 천장 롤백
 			UE_LOG(LogTemp, Error, TEXT("[BuildingSkinManager] 등급 %d 의 스킨 풀이 비어있음 — 롤백"), static_cast<int32>(Rarity));
 			PityRef = PitySnapshot;
-			// 서버가 소모한 티켓은 클라가 되돌리지 않는다 — 다음 /player/state 가 지우는 유령 수량이고 소모품 자체 지급이다
-			if (bRefundTicketOnPoolEmpty)
-			{
-				if (UItemInventoryManager* IIM = GetItemInventoryManager())
-				{
-					IIM->AddItem(GetTicketType(bAdvanced), 1, false);
-				}
-			}
+			RefundTicket();
 			return false;
 		}
 		bDuplicate = true;
@@ -343,13 +340,13 @@ bool UBuildingSkinManagerSubsystem::ApplyLocalPullEffect(bool bAdvanced, bool bR
 	}
 
 	Inventory.GachaData.TotalPullsAllTime++;
-	// 풀당 기본 마일리지 1 (특성과 동일). 스킨 마일리지는 로컬 권위 — 서버 wallet.mileage 는 채용 풀이다
-	AddMileagePoints(1);
+	// 뽑기당 기본 마일리지(특성과 같은 규칙 열). 스킨 마일리지는 로컬 권위 — 서버 wallet.mileage 는 채용 풀이다
+	const FGachaPityRuleRow* PityRule = GetPityRule();
+	AddMileagePoints(PityRule ? PityRule->MileagePerPull : 0);
 
 	OutResult.ResultSkinID = SkinID;
 	OutResult.Rarity = Rarity;
 	OutResult.bWasPityGuaranteed = bPityGuaranteed;
-	OutResult.bFromMileageBox = false;
 	OutResult.bDuplicate = bDuplicate;
 	OutResult.MileageGained = bDuplicate ? MileageGain : 0;
 
@@ -411,6 +408,13 @@ void UBuildingSkinManagerSubsystem::RequestGachaPull(bool bAdvanced, int32 Reque
 	{
 		UE_LOG(LogTemp, Warning, TEXT("[BuildingSkinManager] 스킨 뽑기 거절 - 1/10/30 회만 허용. Requested=%d Advanced=%d"),
 			RequestedCount, bAdvanced ? 1 : 0);
+		Done.ExecuteIfBound(false, TArray<FBuildingSkinGachaResult>());
+		return;
+	}
+
+	// 서버가 티켓을 소모한 뒤에는 되돌릴 길이 없다 ― 요청 전에 거절한다
+	if (!HasPullOddsData(bAdvanced))
+	{
 		Done.ExecuteIfBound(false, TArray<FBuildingSkinGachaResult>());
 		return;
 	}
@@ -519,43 +523,6 @@ void UBuildingSkinManagerSubsystem::AddMileagePoints(int32 Amount)
 {
 	if (Amount <= 0) { return; }
 	Inventory.GachaData.MileagePoints += Amount;
-}
-
-bool UBuildingSkinManagerSubsystem::ExchangeMileageBox(bool bLegendaryBox, int32 SelectedSkinID, FBuildingSkinGachaResult& OutResult)
-{
-	const int32 RequiredCost = bLegendaryBox
-		? FGachaSkinData::MileageLegendaryBox
-		: FGachaSkinData::MileageEpicBox;
-
-	if (Inventory.GachaData.MileagePoints < RequiredCost) { return false; }
-	if (SelectedSkinID <= 0) { return false; }
-
-	UTableManagerSubsystem* TMgr = GetTableManager();
-	if (!TMgr) { return false; }
-
-	bool bOk = false;
-	const FBuildingSkinData Row = TMgr->GetBuildingSkinData(SelectedSkinID, bOk);
-	if (!bOk) { return false; }
-
-	const ELootBoxRarity Expected = bLegendaryBox ? ELootBoxRarity::Legendary : ELootBoxRarity::Epic;
-	if (Row.Rarity != Expected) { return false; }
-
-	// 이미 보유한 스킨이면 거부 — 스킨은 중복 불가(GrantSkin no-op)라 마일리지만 날아감
-	if (IsSkinOwned(SelectedSkinID)) { return false; }
-
-	Inventory.GachaData.MileagePoints -= RequiredCost;
-	GrantSkin(SelectedSkinID);
-
-	OutResult.ResultSkinID = SelectedSkinID;
-	OutResult.Rarity = Expected;
-	OutResult.bWasPityGuaranteed = false;
-	OutResult.bFromMileageBox = true;
-	OutResult.bDuplicate = false;
-	OutResult.MileageGained = 0;
-
-	OnSkinGachaCompleted.Broadcast(OutResult);
-	SaveGameData();
-	return true;
 }
 
 void UBuildingSkinManagerSubsystem::SaveGameData()

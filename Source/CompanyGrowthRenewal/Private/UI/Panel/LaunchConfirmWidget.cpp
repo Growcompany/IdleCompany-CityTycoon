@@ -3,9 +3,7 @@
 #include "CommonTextBlock.h"
 #include "UI/Element/Common/QualityGradeMedalUtils.h"
 #include "UI/Element/Common/ConfirmCancelWidget.h"
-#include "UI/Element/Common/StatRowWidget.h"
 #include "UI/Element/Common/DisciplineBarWidget.h"
-#include "UI/Element/Office/ReviewCardWidget.h"
 #include "UI/Element/Cards/ItemCardSlotWidget.h"
 #include "UI/Element/Buttons/ButtonWidget.h"
 #include "UI/Element/Common/ResourceWidget.h"
@@ -16,6 +14,7 @@
 #include "Manager/SoundManagerSubsystem.h"
 #include "Manager/MissionManagerSubsystem.h"
 #include "Manager/LaunchReactionSubsystem.h"
+#include "Manager/UIManagerSubsystem.h"
 #include "Table/ProjectDataTable.h"
 #include "Table/ResourceInfo.h"
 #include "Table/ShopItemTable.h"
@@ -42,6 +41,9 @@
 #include "Global/GlobalUtilFunctions.h"
 #include "Manager/SettingsManagerSubsystem.h"
 #include "Utils/FWidgetAnimationUtils.h"
+#include "Components/AudioComponent.h"
+#include "Kismet/GameplayStatics.h"
+#include "Sound/SoundBase.h"
 
 namespace
 {
@@ -55,6 +57,22 @@ namespace
 			FText::AsNumber(static_cast<double>(Amount), &NumberOptions));
 	}
 
+	FText FormatOperationTime(float Seconds)
+	{
+		const int32 TotalSeconds = FMath::FloorToInt(Seconds);
+		const int32 Minutes = TotalSeconds / 60;
+		if (Minutes >= 60)
+		{
+			return FText::FromString(FString::Printf(TEXT("%d시간 %d분"), Minutes / 60, Minutes % 60));
+		}
+		return Minutes > 0
+			? FText::FromString(FString::Printf(TEXT("%d분 %d초"), Minutes, TotalSeconds % 60))
+			: FText::FromString(FString::Printf(TEXT("%d초"), TotalSeconds));
+	}
+
+	// 최소 기준 미달 분야 — 개발 중 스트립·이전 결과 행과 같은 과락 레드
+	const FLinearColor LaunchShortfallColor(.9f, .25f, .2f, 1.f);
+
 	// 리빌 펀치 진폭 — S등급만 상향 (클라이맥스 강조)
 	constexpr float RevealPopScale = 1.16f;
 	constexpr float RevealPopScaleGrand = 1.24f;
@@ -62,8 +80,12 @@ namespace
 	// 슬라이드인 시작 오프셋 (좌 → 우)
 	constexpr float RevealSlideOffsetX = -46.0f;
 
+	// 제조 결과는 이 열이 결과 스크롤의 마지막 줄 ― 결과판 안 줄이 약 14 아래에 그려져 여백 없이는 스크롤 경계에 잘린다(FailFooter 와 같은 값)
+	constexpr float ManufacturingResultBottomRoom = 18.f;
+
 	// 사운드 스팸 게이트 — 이 간격 안에 겹치는 리빌 사운드는 버린다
 	constexpr float RevealSoundMinInterval = 0.09f;
+	constexpr float ResultTitleAudioSyncPoint = .10f;
 
 	constexpr float LaunchCelebrationDuration = 1.08f;
 	constexpr float LaunchCelebrationFlareAttack = .08f;
@@ -153,7 +175,7 @@ namespace
 		if (Glow)
 		{
 			const UCanvasPanelSlot* GlowSlot = Cast<UCanvasPanelSlot>(Glow->Slot);
-			const float GlowBase = GlowSlot ? FMath::Max(1.f, GlowSlot->GetSize().X) : Size;
+			const float GlowBase = static_cast<float>(GlowSlot ? FMath::Max(1.f, GlowSlot->GetSize().X) : Size);
 			DriveStrikeGlow(Glow, Center, Size / GlowBase, Size / GlowBase, Alpha * .6f);
 		}
 		for (int32 Index = 0; Index < Blades.Num(); ++Index)
@@ -163,6 +185,18 @@ namespace
 			DriveStrikeBlade(Blades[Index].Get(), Center + FVector2D(FMath::Cos(Angle), FMath::Sin(Angle)) * Length,
 				Angle, Length, Size * .075f, Alpha);
 		}
+	}
+
+	// 실패음은 연출 시계와 맞물리지 않는 단발이라 건너뛰기(SkipRevealQueue)로는 끊지 않는다 —
+	// 창이 닫히거나 다음 결과를 띄울 때만 멈춘다
+	void StopFailureAudio(TWeakObjectPtr<UAudioComponent>& Audio)
+	{
+		if (UAudioComponent* Component = Audio.Get())
+		{
+			Component->Stop();
+			Component->DestroyComponent();
+		}
+		Audio.Reset();
 	}
 
 }
@@ -215,6 +249,10 @@ void ULaunchConfirmWidget::NativeConstruct()
 
 void ULaunchConfirmWidget::NativeDestruct()
 {
+	ResetDiscardConfirmation();
+	StopResultTitleSound();
+	StopFailureAudio(ResultFailureAudio);
+	StopResultCountAudio();
 	ResetResultEntry();
 	SkipRevealQueue();
 	UpdateLaunchCelebration(-1.f);
@@ -263,6 +301,10 @@ void ULaunchConfirmWidget::ResetResultEntry()
 
 void ULaunchConfirmWidget::NativeOnDeactivated()
 {
+	ResetDiscardConfirmation();
+	StopResultTitleSound();
+	StopFailureAudio(ResultFailureAudio);
+	StopResultCountAudio();
 	ResetResultEntry();
 	SkipRevealQueue();
 	UpdateLaunchCelebration(-1.f);
@@ -287,11 +329,13 @@ UWidget* ULaunchConfirmWidget::GetDiscardButtonWidget() const
 
 bool ULaunchConfirmWidget::NativeOnHandleBackAction()
 {
-	if (!CGBackNav::IsTopWindow(*this))
+	if (!CGBackNav::IsTopWindow(*this)) return CGBackNav::ForwardToTopWindow(*this);
+	// 여기 취소는 완성한 게임을 버린다 ― 튜토리얼이 [출시하기]만 열어 둔 동안 뒤로가기로 새면 안 된다. 뒤로가기와 같은 일을 하는 버튼으로 판정한다
+	const UWidget* BackControl = bFailurePhase ? GetDiscardButtonWidget() : static_cast<const UWidget*>(CloseButton);
+	if (!CGBackNav::IsCloseBlockedByGuide(*this, BackControl))
 	{
-		return false;
+		OnCloseBtnClicked();
 	}
-	OnDialogCancelled();
 	return true;
 }
 
@@ -300,11 +344,18 @@ UWidget* ULaunchConfirmWidget::NativeGetDesiredFocusTarget() const
 	return !bFailurePhase && GetConfirmButtonWidget() ? GetConfirmButtonWidget() : Super::NativeGetDesiredFocusTarget();
 }
 
-void ULaunchConfirmWidget::SetManufacturingHidden(UWidget* Widget)
+void ULaunchConfirmWidget::HideForVariant(UWidget* Widget)
 {
 	if (!Widget) return;
-	ManufacturingHiddenWidgets.Emplace(TWeakObjectPtr<UWidget>(Widget), Widget->GetVisibility());
+	VariantHiddenWidgets.Emplace(TWeakObjectPtr<UWidget>(Widget), Widget->GetVisibility());
 	Widget->SetVisibility(ESlateVisibility::Collapsed);
+}
+
+void ULaunchConfirmWidget::ShowForVariant(UWidget* Widget)
+{
+	if (!Widget) return;
+	VariantShownWidgets.Emplace(Widget);
+	Widget->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
 }
 
 void ULaunchConfirmWidget::CaptureManufacturingBox(USizeBox* Box)
@@ -340,16 +391,16 @@ void ULaunchConfirmWidget::ApplyManufacturingResultLayout()
 	ProjectBox->SetWidthOverride(800.f);
 	ResultBox->ClearHeightOverride();
 	ProjectSlot->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
-	ProjectSlot->SetPadding(FMargin(0.f));
+	ProjectSlot->SetPadding(FMargin(0.f, 0.f, 0.f, ManufacturingResultBottomRoom));
 	ProjectSlot->SetHorizontalAlignment(HAlign_Center);
 
-	for (UWidget* TextHost : { GetWidgetFromName(TEXT("LaunchNameMax")), static_cast<UWidget*>(Text_ManufacturingResearchHint) })
+	for (UWidget* TextHost : { GetWidgetFromName(TEXT("LaunchNameMax")), static_cast<UWidget*>(Text_ResultHint) })
 	{
 		if (UVerticalBoxSlot* TextSlot = TextHost ? Cast<UVerticalBoxSlot>(TextHost->Slot) : nullptr)
 		{
 			ManufacturingTextSlotAlignments.Emplace(TWeakObjectPtr<UVerticalBoxSlot>(TextSlot),
 				static_cast<uint8>(TextSlot->GetHorizontalAlignment()));
-			TextSlot->SetHorizontalAlignment(TextHost == Text_ManufacturingResearchHint ? HAlign_Fill : HAlign_Center);
+			TextSlot->SetHorizontalAlignment(TextHost == Text_ResultHint ? HAlign_Fill : HAlign_Center);
 		}
 	}
 }
@@ -386,34 +437,64 @@ void ULaunchConfirmWidget::RestoreManufacturingResultLayout()
 	ManufacturingTextSlotAlignments.Reset();
 }
 
-void ULaunchConfirmWidget::RestoreManufacturingResultVisuals()
+void ULaunchConfirmWidget::RestoreVariantVisuals()
 {
 	RestoreManufacturingResultLayout();
-	for (const TPair<TWeakObjectPtr<UWidget>, ESlateVisibility>& Saved : ManufacturingHiddenWidgets)
+	RestoreFailurePresentation();
+	for (const TWeakObjectPtr<UWidget>& Shown : VariantShownWidgets)
+	{
+		if (UWidget* Widget = Shown.Get()) Widget->SetVisibility(ESlateVisibility::Collapsed);
+	}
+	VariantShownWidgets.Reset();
+	for (const TPair<TWeakObjectPtr<UWidget>, ESlateVisibility>& Saved : VariantHiddenWidgets)
 	{
 		if (UWidget* Widget = Saved.Key.Get()) Widget->SetVisibility(Saved.Value);
 	}
-	ManufacturingHiddenWidgets.Reset();
+	VariantHiddenWidgets.Reset();
 	if (bHasOriginalLaunchCompletionTitle && Text_LaunchCompletionTitle)
 	{
 		Text_LaunchCompletionTitle->SetText(OriginalLaunchCompletionTitle);
 	}
 	bHasOriginalLaunchCompletionTitle = false;
-	if (Text_ManufacturingResearchHint) Text_ManufacturingResearchHint->SetVisibility(ESlateVisibility::Collapsed);
+	if (bHasOriginalFailTitle && Text_FailTitle)
+	{
+		Text_FailTitle->SetText(OriginalFailTitle);
+	}
+	bHasOriginalFailTitle = false;
+	if (Text_ResultHint) Text_ResultHint->SetVisibility(ESlateVisibility::Collapsed);
 	bManufacturingResearchResult = false;
+	bFailurePhase = false;
 }
 
 void ULaunchConfirmWidget::SetManufacturingResearchResult(ECompanyType CompanyType, int32 ProjectIndex)
 {
+	ShowManufacturingResearchOutcome(CompanyType, ProjectIndex, nullptr, nullptr);
+}
+
+void ULaunchConfirmWidget::SetManufacturingResearchFailure(ECompanyType CompanyType, int32 ProjectIndex,
+	const TArray<float>& Scores, const TArray<float>& Targets)
+{
+	ShowManufacturingResearchOutcome(CompanyType, ProjectIndex, &Scores, &Targets);
+}
+
+void ULaunchConfirmWidget::ShowManufacturingResearchOutcome(ECompanyType CompanyType, int32 ProjectIndex,
+	const TArray<float>* FailedScores, const TArray<float>* Targets)
+{
+	const bool bFailed = FailedScores && Targets;
+	ResetDiscardConfirmation();
+	StopFailureAudio(ResultFailureAudio);
 	SkipRevealQueue();
-	RestoreManufacturingResultVisuals();
+	StopResultCountAudio();
+	ResultTitleSound = nullptr;
+	RestoreVariantVisuals();
 	if (UMissionManagerSubsystem* MissionMgr = GetGameInstance() ? GetGameInstance()->GetSubsystem<UMissionManagerSubsystem>() : nullptr)
 	{
 		MissionMgr->UnregisterLaunchConfirm(this);
 	}
 	bManufacturingResearchResult = true;
 	bManufacturingResultAnswered = false;
-	bFailurePhase = false;
+	// 실패는 축하 빛·제목 타격을 끄고, 뒤로가기는 [닫기]가 받는다.
+	bFailurePhase = bFailed;
 	RevealQueue.Reset();
 	RevealBars.Reset();
 	RevealBarStarts.Reset();
@@ -428,7 +509,9 @@ void ULaunchConfirmWidget::SetManufacturingResearchResult(ECompanyType CompanyTy
 		ConfirmCancelWidget->SetConfirmOnly(false);
 		ConfirmCancelWidget->SetCancelOnly(false);
 		ConfirmCancelWidget->SetTitle(NSLOCTEXT("LaunchConfirm", "ManufacturingResearchResult", "제품 개발 결과"));
-		ConfirmCancelWidget->SetConfirmButtonText(NSLOCTEXT("LaunchConfirm", "ManufacturingQuantityAction", "수량 확보하기"));
+		ConfirmCancelWidget->SetConfirmButtonText(bFailed
+			? NSLOCTEXT("LaunchConfirm", "ManufacturingRetryAction", "다시 개발")
+			: NSLOCTEXT("LaunchConfirm", "ManufacturingQuantityAction", "수량 확보하기"));
 		ConfirmCancelWidget->SetCancelButtonText(NSLOCTEXT("LaunchConfirm", "ManufacturingDismiss", "닫기"));
 	}
 	SetConfirmInteractionEnabled(true);
@@ -445,59 +528,114 @@ void ULaunchConfirmWidget::SetManufacturingResearchResult(ECompanyType CompanyTy
 		Image_ProjectCover->SetBrushFromTexture(Icon, true);
 		Image_ProjectCover->SetVisibility(Icon ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
 	}
-	if (Text_ManufacturingResearchHint)
+	if (Text_ResultHint)
 	{
-		Text_ManufacturingResearchHint->SetText(NSLOCTEXT("LaunchConfirm", "ManufacturingQuantityHint", "이제 이 제품의 생산 수량을 확보할 수 있습니다"));
-		Text_ManufacturingResearchHint->SetVisibility(ESlateVisibility::HitTestInvisible);
+		TArray<FString> ShortNames;
+		for (int32 Field = 0; bFailed && Field < 3; ++Field)
+		{
+			const float Score = FailedScores->IsValidIndex(Field) ? (*FailedScores)[Field] : 0.f;
+			const float Target = Targets->IsValidIndex(Field) ? (*Targets)[Field] : 0.f;
+			if (Score + KINDA_SMALL_NUMBER >= Target) continue;
+			// 개발 줄 막대 이름과 같은 DT_DisciplineDisplay 출처
+			const FText Name = TableMgr ? TableMgr->GetDisciplineDisplayName(CompanyType, Field) : FText::GetEmpty();
+			if (!Name.IsEmpty()) ShortNames.Add(Name.ToString());
+		}
+		Text_ResultHint->SetText(!bFailed
+			? NSLOCTEXT("LaunchConfirm", "ManufacturingQuantityHint", "이제 이 제품의 생산 수량을 확보할 수 있습니다")
+			: ShortNames.IsEmpty()
+				? NSLOCTEXT("LaunchConfirm", "ManufacturingFailHint", "목표 점수에 못 미쳤습니다. 직원을 키운 뒤 다시 개발할 수 있습니다")
+				: FText::Format(NSLOCTEXT("LaunchConfirm", "ManufacturingFailHintNamed", "{0} 점수가 목표에 못 미쳤습니다. 직원을 키운 뒤 다시 개발할 수 있습니다"),
+					FText::FromString(FString::Join(ShortNames, TEXT(" · ")))));
+		Text_ResultHint->SetVisibility(ESlateVisibility::HitTestInvisible);
 	}
 	else
 	{
-		UE_LOG(LogTemp, Warning, TEXT("[LaunchConfirm] UI_LaunchConfirmPanel needs Text_ManufacturingResearchHint for the manufacturing result."));
+		UE_LOG(LogTemp, Warning, TEXT("[LaunchConfirm] UI_LaunchConfirmPanel needs Text_ResultHint for the manufacturing result."));
 	}
 
-	if (Text_LaunchCompletionTitle)
+	if (bFailed && Text_FailTitle)
+	{
+		// 프로젝트 실패와 같은 자리의 실패 제목을 쓰고, 표지는 같은 비율로 어둡게 한다.
+		HideForVariant(Text_LaunchCompletionTitle);
+		ShowForVariant(Text_FailTitle);
+		OriginalFailTitle = Text_FailTitle->GetText();
+		bHasOriginalFailTitle = true;
+		Text_FailTitle->SetText(NSLOCTEXT("LaunchConfirm", "ManufacturingResearchFailed", "제품 개발 실패"));
+		if (Image_ProjectCover)
+		{
+			CoverBaseTint = Image_ProjectCover->GetColorAndOpacity();
+			bCoverTintCaptured = true;
+			Image_ProjectCover->SetColorAndOpacity(CoverBaseTint * FLinearColor(.42f, .42f, .42f, 1.f));
+		}
+	}
+	else if (Text_LaunchCompletionTitle)
 	{
 		OriginalLaunchCompletionTitle = Text_LaunchCompletionTitle->GetText();
 		bHasOriginalLaunchCompletionTitle = true;
-		Text_LaunchCompletionTitle->SetText(NSLOCTEXT("LaunchConfirm", "ManufacturingResearchSuccess", "제품 개발 성공!"));
+		Text_LaunchCompletionTitle->SetText(bFailed
+			? NSLOCTEXT("LaunchConfirm", "ManufacturingResearchFailed", "제품 개발 실패")
+			: NSLOCTEXT("LaunchConfirm", "ManufacturingResearchSuccess", "제품 개발 성공!"));
 	}
 	else
 	{
 		UE_LOG(LogTemp, Warning, TEXT("[LaunchConfirm] UI_LaunchConfirmPanel needs Text_LaunchCompletionTitle for the manufacturing result."));
 	}
-	SetManufacturingHidden(GetWidgetFromName(TEXT("LaunchGradeColumn")));
-	SetManufacturingHidden(LaunchGradeStamp);
-	SetManufacturingHidden(Text_Experience);
-	SetManufacturingHidden(GetWidgetFromName(TEXT("StepWell")));
-	SetManufacturingHidden(GetWidgetFromName(TEXT("LaunchFinanceWidth")));
-	SetManufacturingHidden(GetWidgetFromName(TEXT("LaunchFinanceColumn")));
-	SetManufacturingHidden(GetWidgetFromName(TEXT("LaunchIncomeHost")));
-	SetManufacturingHidden(GetWidgetFromName(TEXT("LaunchLootHost")));
-	SetManufacturingHidden(LaunchLootPanel);
-	SetManufacturingHidden(GetWidgetFromName(TEXT("LaunchReviewIdentityRow")));
+	HideForVariant(GetWidgetFromName(TEXT("LaunchGradeColumn")));
+	HideForVariant(LaunchGradeStamp);
+	HideForVariant(Text_Experience);
+	HideForVariant(GetWidgetFromName(TEXT("StepWell")));
+	HideForVariant(GetWidgetFromName(TEXT("LaunchFinanceWidth")));
+	HideForVariant(GetWidgetFromName(TEXT("LaunchFinanceColumn")));
+	HideForVariant(GetWidgetFromName(TEXT("LaunchIncomeHost")));
+	HideForVariant(GetWidgetFromName(TEXT("LaunchLootHost")));
+	HideForVariant(LaunchLootPanel);
+	HideForVariant(GetWidgetFromName(TEXT("LaunchReviewIdentityRow")));
 	ApplyManufacturingResultLayout();
 
 	BeginResultEntry();
+	if (!bFailed) PrepareResultTitleSound();
 	if (UGameInstance* GI = GetGameInstance())
 	{
-		if (USoundManagerSubsystem* SoundMgr = GI->GetSubsystem<USoundManagerSubsystem>()) SoundMgr->PlaySound(FName("Event_Launch"));
+		USoundManagerSubsystem* SoundMgr = GI->GetSubsystem<USoundManagerSubsystem>();
+		if (SoundMgr && bFailed)
+		{
+			bool bFailureSoundFound = false;
+			const FGameSFXTable SoundData = SoundMgr->GetGameSFXData(FName(TEXT("Dev_ResultFailure")), bFailureSoundFound);
+			if (bFailureSoundFound && !SoundData.Sound.IsNull())
+			{
+				ResultFailureAudio = SoundMgr->PlayActionSound(FName(TEXT("Dev_ResultFailure")));
+			}
+		}
+		else if (SoundMgr && !HasPreparedResultTitleSound())
+		{
+			SoundMgr->PlaySound(FName("Event_Launch"));
+		}
 	}
 	RevealClock = 0.f;
 	RevealEndTime = LaunchCelebrationDuration;
 	LastRevealSoundClock = -10.f;
 	QueueReveal(LaunchCompletionHeader, 0.f, true);
 	QueueReveal(LaunchCoverSurface, .12f, true);
-	QueueReveal(Text_ProjectName, .28f, false, FName("Event_ScoreSweep"));
-	QueueReveal(Text_ManufacturingResearchHint, .38f);
-	bRevealActive = RevealQueue.Num() > 0 || LaunchFlare || LaunchSpark1 || LaunchSpark2;
+	QueueReveal(Text_ProjectName, .28f, false, bFailed ? NAME_None : FName("Event_ScoreSweep"));
+	QueueReveal(Text_ResultHint, .38f);
+	if (HasPreparedResultTitleSound() && !USettingsManagerSubsystem::IsReduceMotion(this)) StrikeTime = 0.f;
+	bRevealActive = RevealQueue.Num() > 0 || LaunchFlare || LaunchSpark1 || LaunchSpark2 || HasPreparedResultTitleSound();
 	if (USettingsManagerSubsystem::IsReduceMotion(this)) SkipRevealQueue();
+	bResultTitleSoundPending = HasPreparedResultTitleSound();
 }
 
 void ULaunchConfirmWidget::SetPreviewData(const FStageProgressData& StageData, int32 ProjectNumber)
 {
+	ResetDiscardConfirmation();
+	StopFailureAudio(ResultFailureAudio);
 	SkipRevealQueue();
-	RestoreManufacturingResultVisuals();
+	StopResultCountAudio();
+	ResultTitleSound = nullptr;
+	RestoreVariantVisuals();
 	bManufacturingResultAnswered = false;
+	// 수준 미달 = 출시 경로를 아예 열지 않는다 — 같은 결과 페이지를 보류 변형으로 연다
+	UOfficeStageProgressManager* StageMgr = GetWorld() ? GetWorld()->GetSubsystem<UOfficeStageProgressManager>() : nullptr;
+	bFailurePhase = StageMgr && StageMgr->IsLaunchBlocked();
 	// 풀 재진입이나 성공→실패 전환 시 이전 리빌 시계와 장식을 먼저 비운다.
 	bRevealActive = false;
 	RevealQueue.Reset();
@@ -516,6 +654,7 @@ void ULaunchConfirmWidget::SetPreviewData(const FStageProgressData& StageData, i
 	}
 	BeginResultEntry();
 	UGameInstance* GI = GetWorld() ? GetWorld()->GetGameInstance() : nullptr;
+	if (!bFailurePhase) PrepareResultTitleSound();
 
 	// 프로젝트 이름
 	if (Text_ProjectName)
@@ -568,6 +707,7 @@ void ULaunchConfirmWidget::SetPreviewData(const FStageProgressData& StageData, i
 		for (int32 SlotIdx = 0; SlotIdx < UE_ARRAY_COUNT(DiscBars); ++SlotIdx)
 		{
 			if (!DiscBars[SlotIdx]) { continue; }
+			DiscBars[SlotIdx]->SetDisciplineSlot(SlotIdx, GetDisciplineCountForCompany(Industry));
 
 			// 라벨 SOT = DT_DisciplineDisplay — 매니저 스텝 표시명과 같은 출처(패키지 빌드 안전)
 			const FText Name = DiscTableMgr
@@ -578,9 +718,19 @@ void ULaunchConfirmWidget::SetPreviewData(const FStageProgressData& StageData, i
 
 			if (Found)
 			{
-				// 채움색 = 직능 슬롯 위치색 (orb·플로팅 텍스트와 단일 출처 GetStepColor)
+				// 채움색 = 직능 슬롯 위치색 (orb·플로팅 텍스트와 단일 출처 GetStepColor). 보류의 미달 칸만 과락 레드
+				const bool bShort = bFailurePhase && !Found->HasPassedMinimum();
 				DiscBars[SlotIdx]->SetInfo(Name, Found->AcquiredScore, Found->TargetScore,
-					UGlobalUtilFunctions::GetStepColor(SlotIdx + 1));
+					bShort ? LaunchShortfallColor : UGlobalUtilFunctions::GetStepColor(SlotIdx + 1));
+				if (bShort)
+				{
+					DiscBars[SlotIdx]->SetShortfall(FMath::CeilToInt(Found->MinimumScore) - FMath::FloorToInt(Found->AcquiredScore),
+						LaunchShortfallColor);
+				}
+				else if (bFailurePhase)
+				{
+					DiscBars[SlotIdx]->SetPassedFooter();
+				}
 			}
 			else
 			{
@@ -595,26 +745,7 @@ void ULaunchConfirmWidget::SetPreviewData(const FStageProgressData& StageData, i
 
 		if (Text_OperationTime)
 		{
-			int32 TotalSeconds = FMath::FloorToInt(OperationSeconds);
-			int32 Minutes = TotalSeconds / 60;
-			int32 Seconds = TotalSeconds % 60;
-
-			FString TimeStr;
-			if (Minutes >= 60)
-			{
-				int32 Hours = Minutes / 60;
-				int32 Mins = Minutes % 60;
-				TimeStr = FString::Printf(TEXT("%d시간 %d분"), Hours, Mins);
-			}
-			else if (Minutes > 0)
-			{
-				TimeStr = FString::Printf(TEXT("%d분 %d초"), Minutes, Seconds);
-			}
-			else
-			{
-				TimeStr = FString::Printf(TEXT("%d초"), Seconds);
-			}
-			Text_OperationTime->SetText(FText::FromString(TimeStr));
+			Text_OperationTime->SetText(FormatOperationTime(OperationSeconds));
 		}
 
 		// 곱셈 연출은 실제 운영 피크에서 품질 배율만 제외한 전망값을 시작점으로 쓴다.
@@ -670,18 +801,27 @@ void ULaunchConfirmWidget::SetPreviewData(const FStageProgressData& StageData, i
 		ConfirmCancelWidget->RestoreDefaultTexts();
 	}
 
-	// 수준 미달 = 출시 경로를 아예 열지 않는다 — 미리보기를 건너뛰고 실패 페이지로 직행
-	UOfficeStageProgressManager* StageMgr = GetWorld() ? GetWorld()->GetSubsystem<UOfficeStageProgressManager>() : nullptr;
-	bFailurePhase = StageMgr && StageMgr->IsLaunchBlocked();
 	if (UMissionManagerSubsystem* MissionMgr = GetGameInstance() ? GetGameInstance()->GetSubsystem<UMissionManagerSubsystem>() : nullptr)
 	{
 		MissionMgr->RegisterLaunchConfirm(this);
 	}
 	if (!bFailurePhase)
 	{
-		if (USoundManagerSubsystem* SoundMgr = GI ? GI->GetSubsystem<USoundManagerSubsystem>() : nullptr)
+		if (!HasPreparedResultTitleSound())
 		{
-			SoundMgr->PlaySound(FName("Event_Launch"));
+			if (USoundManagerSubsystem* SoundMgr = GI ? GI->GetSubsystem<USoundManagerSubsystem>() : nullptr)
+			{
+				SoundMgr->PlaySound(FName("Event_Launch"));
+			}
+		}
+	}
+	else if (USoundManagerSubsystem* SoundMgr = GI ? GI->GetSubsystem<USoundManagerSubsystem>() : nullptr)
+	{
+		bool bFound = false;
+		const FGameSFXTable SoundData = SoundMgr->GetGameSFXData(FName(TEXT("Dev_ResultFailure")), bFound);
+		if (bFound && !SoundData.Sound.IsNull())
+		{
+			ResultFailureAudio = SoundMgr->PlayActionSound(FName(TEXT("Dev_ResultFailure")));
 		}
 	}
 	if (Text_Experience)
@@ -696,11 +836,7 @@ void ULaunchConfirmWidget::SetPreviewData(const FStageProgressData& StageData, i
 	}
 	if (bFailurePhase)
 	{
-		if (ContentSwitcher)
-		{
-			ContentSwitcher->SetActiveWidgetIndex(FailurePageIndex);
-		}
-		FillFailureSection(StageData);
+		ApplyFailurePresentation(StageData);
 	}
 	else
 	{
@@ -708,6 +844,7 @@ void ULaunchConfirmWidget::SetPreviewData(const FStageProgressData& StageData, i
 		if (CloseButton) { CloseButton->SetVisibility(ESlateVisibility::Collapsed); }
 		FillLaunchLootSection(StageData);
 		QueueRevenueReveal(PendingTotalRevenue);
+		bResultTitleSoundPending = HasPreparedResultTitleSound();
 	}
 }
 
@@ -779,7 +916,7 @@ void ULaunchConfirmWidget::FillLaunchLootSection(const FStageProgressData& Stage
 void ULaunchConfirmWidget::UpdateLaunchCelebration(float Time)
 {
 	const FWidgetTransform Identity(FVector2D::ZeroVector, FVector2D(1.f, 1.f), FVector2D::ZeroVector, 0.f);
-	if (Time < 0.f || Time >= LaunchCelebrationDuration)
+	if (bFailurePhase || Time < 0.f || Time >= LaunchCelebrationDuration)
 	{
 		for (UImage* Effect : { LaunchFlare, LaunchSpark1, LaunchSpark2 })
 		{
@@ -878,7 +1015,6 @@ void ULaunchConfirmWidget::TickGradeStamp(float DeltaTime)
 	const float SinceContact = MotionTime - Fall;
 	if (PreviousMotion < Fall && SinceContact >= 0.f)
 	{
-		PlayRevealSound(FName("Event_LootPop"), .9f, true);
 		// 착지 순간 배지 중심에서 충격을 터뜨린다. 배지는 이때 저작 위치에 있다.
 		if (LaunchStampFx)
 		{
@@ -992,16 +1128,21 @@ void ULaunchConfirmWidget::TickStrikeFx(float DeltaTime)
 	const FVector2D Center = StageGeometry.AbsoluteToLocal(
 		TitleGeometry.LocalToAbsolute(TitleGeometry.GetLocalSize() * .5f));
 
-	StrikeTime += FMath::Max(0.f, DeltaTime);
+	if (HasPreparedResultTitleSound()) StrikeTime = RevealClock;
+	else StrikeTime += FMath::Max(0.f, DeltaTime);
 	const float Time = StrikeTime;
 	const float Intensity = StrikeFx.Intensity;
+	// 찌르기 마지막 도착과 파편 시작을 제목 강조 시각에 모은다.
+	const float ThrustTravel = HasPreparedResultTitleSound() ? FMath::Max(.01f, ResultTitleSyncTime - .012f * 3.f) : StrikeThrustTravel;
+	const float ThrustStart = 0.f;
+	const float BurstStart = HasPreparedResultTitleSound() ? ResultTitleSyncTime : StrikeThrustTravel;
 
 	// 칼끝 여러 줄이 바깥에서 제목으로 가속하며 꽂히고, 닿으면 짧아지며 사라진다
 	for (int32 Index = 0; Index < ThrustBlades.Num(); ++Index)
 	{
 		const float Radians = FMath::DegreesToRadians(StrikeThrustAngles[Index]);
 		const FVector2D Direction(FMath::Cos(Radians), FMath::Sin(Radians) * StrikeVerticalSquash);
-		const float Phase = (Time - .012f * (Index % 4)) / StrikeThrustTravel;
+		const float Phase = (Time - ThrustStart - .012f * (Index % 4)) / ThrustTravel;
 		if (Phase < 0.f)
 		{
 			DriveStrikeBlade(ThrustBlades[Index].Get(), Center, 0.f, 1.f, 1.f, 0.f);
@@ -1017,21 +1158,26 @@ void ULaunchConfirmWidget::TickStrikeFx(float DeltaTime)
 			FMath::Atan2(-Direction.Y, -Direction.X), Length, 26.f, Alpha * Intensity);
 	}
 
-	DriveStrikeFlash(TitleFlashBlades, TitleGlow.Get(), Center, (Time - StrikeThrustTravel) / .22f, 300.f, 640.f, 0.f, Intensity);
+	// 번쩍임의 밝기 정점이 제목 정착 시각에 닿도록 시작 시각을 역산한다.
+	const float TitleFlashStart = HasPreparedResultTitleSound() ? ResultTitleSyncTime - .15f * .22f : StrikeThrustTravel;
+	DriveStrikeFlash(TitleFlashBlades, TitleGlow.Get(), Center, (Time - TitleFlashStart) / .22f, 300.f, 640.f, 0.f, Intensity);
 
 	// 닿는 순간 짧은 칼끝이 바깥으로 튀어 나간다
 	for (int32 Index = 0; Index < BurstBlades.Num(); ++Index)
 	{
 		const float Radians = FMath::DegreesToRadians(StrikeBurstAngles[Index]);
 		const FVector2D Direction(FMath::Cos(Radians), FMath::Sin(Radians) * StrikeVerticalSquash);
-		const float Phase = (Time - StrikeThrustTravel - Index * .006f) / .2f;
+		const float Phase = (Time - BurstStart - Index * .006f) / .2f;
 		const bool bLive = Phase >= 0.f && Phase <= 1.f;
 		const float Clamped = FMath::Clamp(Phase, 0.f, 1.f);
 		DriveStrikeBlade(BurstBlades[Index].Get(), Center + Direction * FMath::Lerp(180.f, 600.f, StrikeEaseOutCubic(Clamped)),
 			FMath::Atan2(Direction.Y, Direction.X), FMath::Lerp(240.f, 60.f, Clamped), 16.f, bLive ? (1.f - Clamped) * Intensity : 0.f);
 	}
 
-	if (Time >= StrikeDuration)
+	const float EndTime = HasPreparedResultTitleSound()
+		? FMath::Max3(StrikeDuration, TitleFlashStart + .22f, BurstStart + .2f + (StrikeBurstCount - 1) * .006f)
+		: StrikeDuration;
+	if (Time >= EndTime)
 	{
 		// 제목 쪽 층만 거둔다 — 도장 충격은 자기 시계로 따로 끝난다
 		for (const TArray<TWeakObjectPtr<UImage>>* Group : { &ThrustBlades, &BurstBlades, &TitleFlashBlades })
@@ -1064,7 +1210,7 @@ void ULaunchConfirmWidget::TickImpactFx(float DeltaTime)
 	if (UImage* Ring = ImpactRing.Get())
 	{
 		const UCanvasPanelSlot* RingSlot = Cast<UCanvasPanelSlot>(Ring->Slot);
-		const float MaxRadius = RingSlot ? RingSlot->GetSize().X * .5f : 172.f;
+		const float MaxRadius = static_cast<float>(RingSlot ? RingSlot->GetSize().X * .5f : 172.f);
 		const float Radius = FMath::Lerp(60.f, 172.f, Spread);
 		DriveStrikeGlow(Ring, ImpactCenter, Radius / MaxRadius, Radius * .9f / MaxRadius, (1.f - Phase) * .9f * Intensity);
 	}
@@ -1123,7 +1269,7 @@ void ULaunchConfirmWidget::DriveMultiplyFx(float SinceMultiply)
 		const FGeometry& StampGeometry = LaunchGradeStamp->GetCachedGeometry();
 		const FVector2D From = FxGeometry.AbsoluteToLocal(StampGeometry.LocalToAbsolute(StampGeometry.GetLocalSize() * .5f));
 		const FVector2D Delta = ChipAt - From;
-		const float Distance = Delta.Size();
+		const float Distance = static_cast<float>(Delta.Size());
 		if (Distance > 1.f)
 		{
 			const FVector2D Direction = Delta / Distance;
@@ -1193,6 +1339,11 @@ bool ULaunchConfirmWidget::TickRevealBars(float Clock)
 
 void ULaunchConfirmWidget::QueueRevenueReveal(int64 TotalRevenue)
 {
+	PrepareResultCountAudio(ScoreCountAudio, FName(TEXT("Dev_ResultScoreCount")));
+	PrepareResultCountAudio(MoneyCountAudio, FName(TEXT("Dev_ResultMoneyCount")));
+	bMoneyBasePhaseStarted = false;
+	bMoneyFinalPhaseStarted = false;
+	PreviousDisplayedRevenue = 0;
 	// 큐/시계/탭 스킵이 NativeTick 에 이미 물려 있다 — 상태만 되감아 재사용한다.
 	RevealQueue.Reset();
 	RevealClock = 0.0f;
@@ -1211,7 +1362,7 @@ void ULaunchConfirmWidget::QueueRevenueReveal(int64 TotalRevenue)
 			LaunchLootRow->GetChildrenCount(), .62f, .12f, .9f, .10f);
 		for (int32 Index = 0; Index < CardTimes.Num(); ++Index)
 		{
-			QueueReveal(LaunchLootRow->GetChildAt(Index), CardTimes[Index], true, FName("Event_LootPop"),
+			QueueReveal(LaunchLootRow->GetChildAt(Index), CardTimes[Index], true, NAME_None,
 				false, 0.f, .65f, true);
 		}
 	}
@@ -1221,7 +1372,8 @@ void ULaunchConfirmWidget::QueueRevenueReveal(int64 TotalRevenue)
 	const float StartAt = 0.12f;
 	if (RevTotalBlock)
 	{
-		QueueReveal(RevTotalBlock, StartAt, false, FName("Event_ScoreSweep"));
+		QueueReveal(RevTotalBlock, StartAt, false,
+			MoneyCountAudio.Sound && TotalRevenue > 0 ? NAME_None : FName(TEXT("Event_ScoreSweep")));
 	}
 	if (Text_TotalRevenue && TotalRevenue > 0)
 	{
@@ -1258,131 +1410,182 @@ void ULaunchConfirmWidget::QueueRevenueReveal(int64 TotalRevenue)
 	// QueueReveal 이 총액 블록을 opacity 0 으로 눕혀놨으므로, 이 줄이 없으면 NativeTick 이 조기반환해 영영 안 깨운다.
 	// 카운트업 대상(Text_TotalRevenue)은 큐에 안 들어가므로 별도 조건 — RevTotalBlock 미배치 시에도 총액은 굴러야 한다.
 	bRevealActive = RevealQueue.Num() > 0 || RevenueCountStartAt >= 0.0f || RevealBars.Num() > 0
-		|| LaunchFlare || LaunchSpark1 || LaunchSpark2;
+		|| LaunchFlare || LaunchSpark1 || LaunchSpark2 || HasPreparedResultTitleSound();
 	if (USettingsManagerSubsystem::IsReduceMotion(this)) SkipRevealQueue();
 }
 
-void ULaunchConfirmWidget::FillFailureSection(const FStageProgressData& StageData)
+void ULaunchConfirmWidget::ApplyFailurePresentation(const FStageProgressData& StageData)
 {
-	// 사내 테스트 리포트 — 미달 분야만 게이지 행으로. 채움 = 획득/목표,
-	// 최소선 마커는 WBP 고정 50%(MinimumScore = TargetScore×0.5 계약 — 출시실패 시스템 §1).
-	UStatRowWidget* FailRows[6] = { FailStatRow1, FailStatRow2, FailStatRow3, FailStatRow4, FailStatRow5, FailStatRow6 };
+	// 성공 결과와 같은 자리·같은 판을 쓰고, 등급·수익·보상만 보류 정보로 바꾼다.
+	if (ContentSwitcher) { ContentSwitcher->SetActiveWidgetIndex(0); }
+	if (CloseButton) { CloseButton->SetVisibility(ESlateVisibility::Collapsed); }
+
+	HideForVariant(Text_LaunchCompletionTitle);
+	HideForVariant(LaunchGradeStamp);
+	HideForVariant(GetWidgetFromName(TEXT("RevWell")));
+	HideForVariant(GetWidgetFromName(TEXT("LaunchIncomeHost")));
+	HideForVariant(GetWidgetFromName(TEXT("LaunchLootHost")));
+	for (UWidget* Part : { static_cast<UWidget*>(Text_FailTitle), FailCoverLabel, static_cast<UWidget*>(Text_ResultHint),
+		FailInfoColumn, FailFooter })
+	{
+		if (!Part)
+		{
+			UE_LOG(LogTemp, Warning, TEXT("[LaunchConfirm] UI_LaunchConfirmPanel 의 출시 보류 부품이 비었습니다 ― Tools/LaunchFailure/author.py 저작 필요"));
+			continue;
+		}
+		ShowForVariant(Part);
+	}
+
+	if (Image_ProjectCover)
+	{
+		CoverBaseTint = Image_ProjectCover->GetColorAndOpacity();
+		bCoverTintCaptured = true;
+		Image_ProjectCover->SetColorAndOpacity(CoverBaseTint * FLinearColor(.42f, .42f, .42f, 1.f));
+	}
+
+	UGameInstance* GI = GetGameInstance();
+	UTableManagerSubsystem* TableMgr = GI ? GI->GetSubsystem<UTableManagerSubsystem>() : nullptr;
+
 	TArray<FString> ShortNames;
-	int32 RowIdx = 0;
-	for (const FStepRoundData& S : StageData.Steps)
+	for (const FStepRoundData& Step : StageData.Steps)
 	{
-		if (S.DisciplineSlot == INDEX_NONE || S.HasPassedMinimum())
-		{
-			continue;
-		}
-		// UI 표기는 "분야" — 코드/기획 용어인 직능(EProductionDiscipline)을 그대로 노출하지 않는다
-		const FString DisciplineName = S.StepName.IsEmpty() ? TEXT("분야") : S.StepName;
-		ShortNames.Add(DisciplineName);
-		if (RowIdx < 6 && FailRows[RowIdx])
-		{
-			FailRows[RowIdx]->SetVisibility(ESlateVisibility::HitTestInvisible);
-			// SetCurrentProgress 가 StatValueText 를 "획득/목표"로 덮으므로 바 먼저, 표기("획득 / 최소")는 나중
-			FailRows[RowIdx]->SetCurrentProgress(S.AcquiredScore, S.TargetScore);
-			FailRows[RowIdx]->SetStatInfo(DisciplineName, FString::Printf(TEXT("%d / %d"),
-				FMath::FloorToInt(S.AcquiredScore), FMath::CeilToInt(S.MinimumScore)));
-			// SetStatIcon 이 IconTexture 까지 갱신해서 늦은 ApplyIconProperties 가 도로 접지 않는다
-			FailRows[RowIdx]->SetStatIcon(UGlobalUtilFunctions::GetDisciplineIcon(S.DisciplineSlot));
-			++RowIdx;
-		}
+		if (Step.DisciplineSlot == INDEX_NONE || Step.HasPassedMinimum()) { continue; }
+		// UI 표기는 "분야" — 막대 이름과 같은 DT_DisciplineDisplay 출처
+		const FText Name = TableMgr ? TableMgr->GetDisciplineDisplayName(StageData.CompanyType, Step.DisciplineSlot) : FText::GetEmpty();
+		ShortNames.Add(Name.IsEmpty() ? Step.StepName : Name.ToString());
 	}
-	for (int32 Index = RowIdx; Index < 6; ++Index)
+	if (Text_ResultHint)
 	{
-		if (FailRows[Index]) { FailRows[Index]->SetVisibility(ESlateVisibility::Collapsed); }
-	}
-
-	if (Text_FailSummary)
-	{
-		Text_FailSummary->SetText(FText::FromString(
-			FString::Printf(TEXT("%s 분야가 최소 기준에 미치지 못했습니다 ― 추가 개발로 보완할 수 있습니다."),
-				*FString::Join(ShortNames, TEXT(" · ")))));
-	}
-
-	// 테스터 의견 2장 — 실패 페이지의 서사(출시 전이라 외부 반응 금지). Worst 컨텍스트 행이 우선 후보.
-	UGameInstance* TokenGI = GetGameInstance();
-	UTableManagerSubsystem* TokenTableMgr = TokenGI ? TokenGI->GetSubsystem<UTableManagerSubsystem>() : nullptr;
-	FReviewTokenValues TesterTokens;
-	TSet<FName> TesterContexts;
-	ULaunchReactionSubsystem::BuildReviewTokens(StageData, TokenTableMgr, TesterTokens, TesterContexts);
-	TArray<FText> TesterNicks, TesterComments;
-	if (TokenTableMgr)
-	{
-		TokenTableMgr->GetReviewComments(FName(TEXT("Tester")), StageData.CompanyType, FName(TEXT("Fail")),
-			TesterContexts, 2, TesterTokens, TesterNicks, TesterComments);
-	}
-	UReviewCardWidget* TesterCards[2] = { TesterCard1, TesterCard2 };
-	for (int32 Index = 0; Index < 2; ++Index)
-	{
-		UReviewCardWidget* Card = TesterCards[Index];
-		if (!Card) { continue; }
-		if (!TesterNicks.IsValidIndex(Index))
-		{
-			Card->SetVisibility(ESlateVisibility::Collapsed);
-			continue;
-		}
-		Card->SetVisibility(ESlateVisibility::HitTestInvisible);
-		Card->SetSnsData(TesterNicks[Index], TesterComments[Index]);   // 사내 직함 — @ 접두사 없음
+		Text_ResultHint->SetText(ShortNames.Num() <= 2
+			? FText::Format(NSLOCTEXT("LaunchConfirm", "FailHintNamed", "{0} 분야가 최소 기준에 못 미쳤습니다"),
+				FText::FromString(FString::Join(ShortNames, TEXT(" · "))))
+			: FText::Format(NSLOCTEXT("LaunchConfirm", "FailHintCount", "{0}개 분야가 최소 기준에 못 미쳤습니다"),
+				FText::AsNumber(ShortNames.Num())));
 	}
 
 	UOfficeStageProgressManager* StageMgr = GetWorld() ? GetWorld()->GetSubsystem<UOfficeStageProgressManager>() : nullptr;
 	const int32 Cost = StageMgr ? StageMgr->GetRetryDiamondCost() : 0;
 	const bool bRetryLeft = StageMgr && StageMgr->CanRetryDevelopment();
+	UResourceItemManager* ResMgr = GI ? GI->GetSubsystem<UResourceItemManager>() : nullptr;
+	const int64 Owned = ResMgr ? ResMgr->GetResourceAmount(EResourceType::Diamond) : 0;
+	const bool bCanAfford = Owned >= Cost;
 
-	bool bCanAfford = false;
-	if (UGameInstance* GI = GetGameInstance())
+	if (Text_FailRetryTime)
 	{
-		if (UResourceItemManager* ResMgr = GI->GetSubsystem<UResourceItemManager>())
-		{
-			bCanAfford = ResMgr->HasResource(EResourceType::Diamond, Cost);
-		}
+		Text_FailRetryTime->SetText(FText::Format(NSLOCTEXT("LaunchConfirm", "FailRetryTime", "원래의 {0}%"),
+			FText::AsNumber(FMath::RoundToInt(GetDefault<UOfficeLaunchFailureSettings>()->RetryDurationRatio * 100.f))));
+	}
+	if (Text_FailChances)
+	{
+		Text_FailChances->SetText(bRetryLeft
+			? NSLOCTEXT("LaunchConfirm", "FailChanceLeft", "1번")
+			: NSLOCTEXT("LaunchConfirm", "FailChanceUsed", "없음"));
 	}
 
-	if (RetryCostChip)
+	// 테스터 의견 1줄 — 가장 낮은 분야를 짚는 Worst 문구가 우선 후보(출시 전이라 외부 반응은 쓰지 않는다)
+	FReviewTokenValues TesterTokens;
+	TSet<FName> TesterContexts;
+	ULaunchReactionSubsystem::BuildReviewTokens(StageData, TableMgr, TesterTokens, TesterContexts);
+	TArray<FText> TesterNicks, TesterComments;
+	if (TableMgr)
 	{
-		RetryCostChip->SetVisibility(bRetryLeft ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
-		RetryCostChip->SetResourceType(EResourceType::Diamond);
-		RetryCostChip->SetValue(Cost);
-		RetryCostChip->SetCanAfford(bCanAfford);
+		TableMgr->GetReviewComments(FName(TEXT("Tester")), StageData.CompanyType, FName(TEXT("Fail")),
+			TesterContexts, 1, TesterTokens, TesterNicks, TesterComments);
+	}
+	const bool bHasQuote = TesterNicks.Num() > 0 && TesterComments.Num() > 0;
+	if (FailQuoteBox) { FailQuoteBox->SetVisibility(bHasQuote ? ESlateVisibility::SelfHitTestInvisible : ESlateVisibility::Collapsed); }
+	if (bHasQuote)
+	{
+		if (Text_FailQuoteRole) { Text_FailQuoteRole->SetText(TesterNicks[0]); }
+		if (Text_FailQuote) { Text_FailQuote->SetText(TesterComments[0]); }
+	}
+
+	if (Text_FailNote)
+	{
+		const float Earned = StageData.EarnedExperience;
+		const bool bEarned = FMath::IsFinite(Earned) && Earned > 0.f;
+		Text_FailNote->SetVisibility(bEarned ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+		if (bEarned)
+		{
+			FNumberFormattingOptions NumberOptions;
+			NumberOptions.SetMaximumFractionalDigits(Earned < .01f ? 6 : 2);
+			Text_FailNote->SetText(FText::Format(
+				NSLOCTEXT("LaunchConfirm", "FailKeepsExperience", "이번 개발로 얻은 직원 경험치 +{0}은 폐기해도 남습니다."),
+				FText::AsNumber(static_cast<double>(Earned), &NumberOptions)));
+		}
+	}
+	if (Text_FailReason)
+	{
+		// 추가 개발이 막힌 이유를 버튼 대신 말한다 — 말없이 사라지는 버튼은 고장처럼 보인다
+		const FText Reason = !bRetryLeft
+			? NSLOCTEXT("LaunchConfirm", "FailRetryUsed", "추가 개발은 프로젝트마다 1번입니다. 이번 프로젝트는 이미 사용했습니다.")
+			: !bCanAfford
+				? FText::Format(NSLOCTEXT("LaunchConfirm", "FailRetryShort", "다이아가 {0}개 부족합니다 (보유 {1})"),
+					FText::AsNumber(Cost - Owned), FText::AsNumber(Owned))
+				: FText::GetEmpty();
+		Text_FailReason->SetText(Reason);
+		Text_FailReason->SetVisibility(Reason.IsEmpty() ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
 	}
 
 	if (ConfirmCancelWidget)
 	{
-		// 실패 페이지는 자체 타이틀(FailTitle)을 가지므로 프레임 제목을 비운다 —
-		// 제목을 갈아끼우지 않는 이유: TitleText 가 이 WBP 에서 Collapsed 로 baked 됐을 수 있고,
-		// 그러면 SetTitle 은 가시성을 못 바꿔 타이틀이 통째로 사라진다. 비우기는 어느 쪽이든 안전하다.
 		ConfirmCancelWidget->SetTitle(FText::GetEmpty());
+		// 프레임의 두 버튼을 재해석 — 확인 = 추가 개발, 취소 = 폐기. 이미 썼으면 폐기만 남는다
+		ConfirmCancelWidget->SetConfirmButtonText(NSLOCTEXT("LaunchConfirm", "FailRetry", "추가 개발"));
+		ConfirmCancelWidget->SetCancelButtonText(NSLOCTEXT("LaunchConfirm", "FailDiscard", "폐기"));
+		ConfirmCancelWidget->SetCancelOnly(!bRetryLeft);
 
-		// 프레임의 두 버튼을 재해석 — 확인 = 추가 개발, 취소 = 폐기
-		ConfirmCancelWidget->SetConfirmButtonText(FText::FromString(TEXT("추가 개발")));
-		ConfirmCancelWidget->SetCancelButtonText(FText::FromString(TEXT("폐기")));
-		// 컨티뉴를 이미 썼거나 다이아가 모자라면 남는 출구는 폐기뿐
-		ConfirmCancelWidget->SetCancelOnly(!bRetryLeft || !bCanAfford);
+		// 가격은 버튼 안 오른쪽 — 프레임 WBP 가 버튼 위에 겹쳐 둔 다이아 칩(이름 계약). 라벨은 가운데 그대로, 칩 폭으로 겹침을 피한다
+		UResourceWidget* CostChip = Cast<UResourceWidget>(ConfirmCancelWidget->GetWidgetFromName(TEXT("RetryCostChip")));
+		UWidget* CostHost = ConfirmCancelWidget->GetWidgetFromName(TEXT("RetryCostHost"));
+		if (CostChip && CostHost && bRetryLeft)
+		{
+			CostChip->SetResourceType(EResourceType::Diamond);
+			CostChip->SetValue(Cost);
+			CostChip->SetCanAfford(bCanAfford);
+			CostHost->SetVisibility(ESlateVisibility::HitTestInvisible);
+		}
+		if (UButtonWidget* Retry = Cast<UButtonWidget>(GetConfirmButtonWidget()))
+		{
+			// 부족해도 버튼은 남긴다 — 누르면 흔들림과 재화 부족 안내(ButtonWidget 공용 거절 경로)
+			if (bCanAfford) { Retry->ClearRejectReason(); }
+			else { Retry->SetRejectInsufficient(EResourceType::Diamond, Cost); }
+		}
 	}
 
-	// 실패·추가 개발에도 현재 프로젝트에서 실제 적립한 총량을 보여 준다.
-	if (Text_FailXp)
+	RevealClock = 0.f;
+	RevealEndTime = 0.f;
+	LastRevealSoundClock = -10.f;
+	QueueReveal(LaunchCompletionHeader, 0.f, true);
+	QueueReveal(LaunchCoverSurface, .10f, true);
+	QueueReveal(Text_ProjectName, .20f);
+	QueueReveal(Text_ResultHint, .28f);
+	QueueReveal(GetWidgetFromName(TEXT("StepWell")), .36f);
+	QueueReveal(FailInfoColumn, .44f);
+	QueueReveal(FailFooter, .52f);
+	bRevealActive = RevealQueue.Num() > 0;
+	if (USettingsManagerSubsystem::IsReduceMotion(this)) { SkipRevealQueue(); }
+}
+
+void ULaunchConfirmWidget::RestoreFailurePresentation()
+{
+	if (bCoverTintCaptured && Image_ProjectCover)
 	{
-		const float Earned = StageData.EarnedExperience;
-		if (!FMath::IsFinite(Earned) || Earned <= 0.0f)
+		Image_ProjectCover->SetColorAndOpacity(CoverBaseTint);
+	}
+	bCoverTintCaptured = false;
+	if (ConfirmCancelWidget)
+	{
+		if (UWidget* CostHost = ConfirmCancelWidget->GetWidgetFromName(TEXT("RetryCostHost")))
 		{
-			// 지급이 없었으면 성장을 말할 근거가 없다 — "+0" 을 남기느니 줄을 접는다
-			Text_FailXp->SetVisibility(ESlateVisibility::Collapsed);
-		}
-		else
-		{
-			Text_FailXp->SetText(FormatEarnedExperience(Earned));
-			Text_FailXp->SetVisibility(ESlateVisibility::HitTestInvisible);
+			CostHost->SetVisibility(ESlateVisibility::Collapsed);
 		}
 	}
-	else if (!bFailXpWarned)
+	if (UButtonWidget* Retry = Cast<UButtonWidget>(GetConfirmButtonWidget()))
 	{
-		bFailXpWarned = true;
-		UE_LOG(LogTemp, Warning, TEXT("[LaunchConfirm] Text_FailXp 미바인딩 ― pb_failxp.py 실행 필요"));
+		Retry->ClearRejectReason();
 	}
+	if (FailQuoteBox) { FailQuoteBox->SetVisibility(ESlateVisibility::SelfHitTestInvisible); }
 }
 
 void ULaunchConfirmWidget::UpdateStampMaterialSize()
@@ -1484,6 +1687,187 @@ void ULaunchConfirmWidget::QueueReveal(UWidget* Widget, float StartAt, bool bPop
 	RevealEndTime = FMath::Max(RevealEndTime, StartAt + Item.Duration);
 }
 
+void ULaunchConfirmWidget::PrepareResultTitleSound()
+{
+	StopResultTitleSound();
+	ResultTitleSound = nullptr;
+	if (!LaunchCompletionHeader) return;
+	USoundManagerSubsystem* SoundMgr = GetGameInstance() ? GetGameInstance()->GetSubsystem<USoundManagerSubsystem>() : nullptr;
+	if (!SoundMgr) return;
+	bool bFound = false;
+	const FGameSFXTable SoundData = SoundMgr->GetGameSFXData(FName(TEXT("Dev_ResultTitle")), bFound);
+	if (!bFound || SoundData.Sound.IsNull()) return;
+	if (!FMath::IsFinite(SoundData.PitchMultiplier) || SoundData.PitchMultiplier <= 0.f)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[LaunchConfirm] Dev_ResultTitle has invalid pitch: %f"), SoundData.PitchMultiplier);
+		return;
+	}
+	ResultTitleSound = SoundData.Sound.LoadSynchronous();
+	if (!ResultTitleSound)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[LaunchConfirm] Dev_ResultTitle sound failed to load."));
+		return;
+	}
+	ResultTitleVolume = SoundData.VolumeMultiplier;
+	ResultTitlePitch = SoundData.PitchMultiplier;
+	ResultTitleSyncTime = ResultTitleAudioSyncPoint / ResultTitlePitch;
+}
+
+void ULaunchConfirmWidget::StopResultTitleSound()
+{
+	bResultTitleSoundPending = false;
+	ResultTitleFinalVolume = -1.f;
+	if (ResultTitleAudio)
+	{
+		ResultTitleAudio->Stop();
+		ResultTitleAudio->DestroyComponent();
+		ResultTitleAudio = nullptr;
+	}
+}
+
+bool ULaunchConfirmWidget::StartResultTitleSound()
+{
+	bResultTitleSoundPending = false;
+	if (!ResultTitleSound || !GetWorld()) return false;
+	USoundManagerSubsystem* SoundMgr = GetGameInstance() ? GetGameInstance()->GetSubsystem<USoundManagerSubsystem>() : nullptr;
+	if (!SoundMgr) return false;
+	ResultTitleFinalVolume = SoundMgr->GetFinalVolume(ESoundCategory::SFX, ResultTitleVolume);
+	ResultTitleAudio = UGameplayStatics::SpawnSound2D(this, ResultTitleSound,
+		ResultTitleFinalVolume, ResultTitlePitch,
+		0.f, nullptr, false, false);
+	if (!ResultTitleAudio)
+	{
+		ResultTitleFinalVolume = -1.f;
+		ResultTitleSound = nullptr;
+		SoundMgr->PlaySound(FName(TEXT("Event_Launch")));
+	}
+	return ResultTitleAudio != nullptr;
+}
+
+void ULaunchConfirmWidget::PrepareResultCountAudio(FResultCountAudio& Audio, FName SoundKey)
+{
+	StopResultCountAudio(Audio);
+	Audio.Sound = nullptr;
+	Audio.bStarted = false;
+	USoundManagerSubsystem* SoundMgr = GetGameInstance() ? GetGameInstance()->GetSubsystem<USoundManagerSubsystem>() : nullptr;
+	if (!SoundMgr) return;
+	bool bFound = false;
+	const FGameSFXTable SoundData = SoundMgr->GetGameSFXData(SoundKey, bFound);
+	if (!bFound || SoundData.Sound.IsNull()) return;
+	if (!FMath::IsFinite(SoundData.PitchMultiplier) || SoundData.PitchMultiplier <= 0.f)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[LaunchConfirm] %s has invalid pitch: %f"), *SoundKey.ToString(), SoundData.PitchMultiplier);
+		return;
+	}
+	Audio.Sound = SoundData.Sound.LoadSynchronous();
+	if (!Audio.Sound)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[LaunchConfirm] %s sound failed to load."), *SoundKey.ToString());
+		return;
+	}
+	Audio.Volume = SoundData.VolumeMultiplier;
+	Audio.Pitch = SoundData.PitchMultiplier;
+}
+
+void ULaunchConfirmWidget::StartResultCountAudio(FResultCountAudio& Audio)
+{
+	if (Audio.bStarted || !Audio.Sound || !GetWorld()) return;
+	Audio.bStarted = true;
+	USoundManagerSubsystem* SoundMgr = GetGameInstance() ? GetGameInstance()->GetSubsystem<USoundManagerSubsystem>() : nullptr;
+	if (!SoundMgr) return;
+	Audio.FinalVolume = SoundMgr->GetFinalVolume(ESoundCategory::SFX, Audio.Volume);
+	Audio.Component = UGameplayStatics::SpawnSound2D(this, Audio.Sound, Audio.FinalVolume, Audio.Pitch,
+		0.f, nullptr, false, false);
+	if (!Audio.Component)
+	{
+		Audio.FinalVolume = -1.f;
+		UE_LOG(LogTemp, Warning, TEXT("[LaunchConfirm] result count sound failed to spawn."));
+	}
+}
+
+void ULaunchConfirmWidget::StopResultCountAudio(FResultCountAudio& Audio)
+{
+	Audio.FinalVolume = -1.f;
+	if (Audio.Component)
+	{
+		Audio.Component->Stop();
+		Audio.Component->DestroyComponent();
+		Audio.Component = nullptr;
+	}
+}
+
+void ULaunchConfirmWidget::UpdateResultCountAudio(FResultCountAudio& Audio, bool bPaused)
+{
+	if (!Audio.Component) return;
+	Audio.Component->SetPaused(bPaused);
+	if (USoundManagerSubsystem* SoundMgr = GetGameInstance() ? GetGameInstance()->GetSubsystem<USoundManagerSubsystem>() : nullptr)
+	{
+		const float FinalVolume = SoundMgr->GetFinalVolume(ESoundCategory::SFX, Audio.Volume);
+		if (!FMath::IsNearlyEqual(Audio.FinalVolume, FinalVolume))
+		{
+			Audio.Component->SetVolumeMultiplier(FinalVolume);
+			Audio.FinalVolume = FinalVolume;
+		}
+	}
+}
+
+void ULaunchConfirmWidget::StopResultCountAudio()
+{
+	StopResultCountAudio(ScoreCountAudio);
+	StopResultCountAudio(MoneyCountAudio);
+}
+
+void ULaunchConfirmWidget::UpdateCountPhases(int64 DisplayedRevenue)
+{
+	if (USettingsManagerSubsystem::IsReduceMotion(this))
+	{
+		StopResultCountAudio();
+		PreviousDisplayedRevenue = DisplayedRevenue;
+		return;
+	}
+	float LastPositiveBarEnd = -1.f;
+	bool bShownPercentPositive = false;
+	for (int32 Index = 0; Index < RevealBars.Num(); ++Index)
+	{
+		const UDisciplineBarWidget* DiscBar = RevealBars[Index].Get();
+		if (!DiscBar) continue;
+		const float Ratio = DiscBar->GetAchievedRatio();
+		if (!FMath::IsFinite(Ratio) || FMath::FloorToInt(Ratio * 100.f) <= 0) continue;
+		const float Start = RevealBarStarts[Index];
+		LastPositiveBarEnd = FMath::Max(LastPositiveBarEnd, Start + LaunchBarRevealTime);
+		const float Shown = Ratio * StrikeEaseOutCubic((RevealClock - Start) / LaunchBarRevealTime);
+		bShownPercentPositive |= FMath::FloorToInt(Shown * 100.f) > 0;
+	}
+	if (bShownPercentPositive && RevealClock < LastPositiveBarEnd) StartResultCountAudio(ScoreCountAudio);
+	else if (LastPositiveBarEnd >= 0.f && RevealClock >= LastPositiveBarEnd) StopResultCountAudio(ScoreCountAudio);
+	if (!Text_TotalRevenue || RevenueCountStartAt < 0.f || RevenueCountTarget <= 0) return;
+	const bool bDisplayedValueIncreased = DisplayedRevenue > PreviousDisplayedRevenue;
+	const float BaseEnd = RevenueCountStartAt + LaunchRevenueBaseCountTime;
+	if (!bMoneyBasePhaseStarted && RevealClock >= RevenueCountStartAt && RevealClock < BaseEnd && bDisplayedValueIncreased)
+	{
+		bMoneyBasePhaseStarted = true;
+		if (RevenueBaseTarget > 0 && RevealClock < BaseEnd && DisplayedRevenue < RevenueBaseTarget)
+			StartResultCountAudio(MoneyCountAudio);
+	}
+	const float FinalStart = RevenueMultiplyAt + LaunchMultiplyDelay;
+	const float FinalEnd = FinalStart + LaunchRevenueMultiplyCountTime;
+	if (RevealClock < FinalStart && (RevealClock >= BaseEnd || DisplayedRevenue >= RevenueBaseTarget))
+		StopResultCountAudio(MoneyCountAudio);
+	if (RevealClock >= FinalStart && !bMoneyFinalPhaseStarted)
+		StopResultCountAudio(MoneyCountAudio);
+	if (!bMoneyFinalPhaseStarted && RevealClock >= FinalStart && bDisplayedValueIncreased)
+	{
+		bMoneyFinalPhaseStarted = true;
+		StopResultCountAudio(MoneyCountAudio);
+		MoneyCountAudio.bStarted = false;
+		if (RevenueCountTarget > RevenueBaseTarget && RevealClock < FinalEnd && DisplayedRevenue < RevenueCountTarget)
+			StartResultCountAudio(MoneyCountAudio);
+	}
+	if (RevealClock >= FinalEnd || (bMoneyFinalPhaseStarted && DisplayedRevenue >= RevenueCountTarget))
+		StopResultCountAudio(MoneyCountAudio);
+	PreviousDisplayedRevenue = DisplayedRevenue;
+}
+
 void ULaunchConfirmWidget::PlayRevealSound(FName SoundKey, float VolumeScale, bool bForce)
 {
 	if (SoundKey.IsNone()) { return; }
@@ -1510,6 +1894,8 @@ void ULaunchConfirmWidget::SetConfirmInteractionEnabled(bool bEnable)
 
 void ULaunchConfirmWidget::SkipRevealQueue()
 {
+	StopResultTitleSound();
+	StopResultCountAudio();
 	ResetGradeStamp();
 	ResetStrikeFx();
 	if (!bRevealActive) { return; }
@@ -1557,6 +1943,32 @@ FReply ULaunchConfirmWidget::NativeOnMouseButtonDown(const FGeometry& InGeometry
 void ULaunchConfirmWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTime)
 {
 	Super::NativeTick(MyGeometry, InDeltaTime);
+	const UWorld* CurrentWorld = GetWorld();
+	const bool bPaused = CurrentWorld && CurrentWorld->IsPaused();
+	UpdateResultCountAudio(ScoreCountAudio, bPaused);
+	UpdateResultCountAudio(MoneyCountAudio, bPaused);
+	if (ResultTitleAudio)
+	{
+		ResultTitleAudio->SetPaused(CurrentWorld && CurrentWorld->IsPaused());
+		if (USoundManagerSubsystem* SoundMgr = GetGameInstance() ? GetGameInstance()->GetSubsystem<USoundManagerSubsystem>() : nullptr)
+		{
+			const float FinalVolume = SoundMgr->GetFinalVolume(ESoundCategory::SFX, ResultTitleVolume);
+			if (!FMath::IsNearlyEqual(ResultTitleFinalVolume, FinalVolume))
+			{
+				ResultTitleAudio->SetVolumeMultiplier(FinalVolume);
+				ResultTitleFinalVolume = FinalVolume;
+			}
+		}
+	}
+	bool bTitleSoundStarted = false;
+	if (bResultTitleSoundPending)
+	{
+		if (!CurrentWorld || CurrentWorld->IsPaused() || MyGeometry.GetLocalSize().X < 1.f
+			|| !LaunchCompletionHeader || LaunchCompletionHeader->GetCachedGeometry().GetLocalSize().X < 1.f
+			|| (StrikeTime >= 0.f && LaunchBackdropFx && LaunchBackdropFx->GetCachedGeometry().GetLocalSize().X < 1.f)
+			|| (EntrySurface.IsValid() && EntrySurface->GetCachedGeometry().GetLocalSize().X < 1.f)) return;
+	}
+	if (bPaused) return;
 	if (EntryElapsed < .2f)
 	{
 		EntryElapsed = USettingsManagerSubsystem::IsReduceMotion(this) ? .2f : FMath::Min(.2f, EntryElapsed + InDeltaTime);
@@ -1569,16 +1981,24 @@ void ULaunchConfirmWidget::NativeTick(const FGeometry& MyGeometry, float InDelta
 			Surface->SetRenderOpacity(EntryBaseOpacity * Ease);
 		}
 	}
+	if (bResultTitleSoundPending)
+	{
+		if (EntryElapsed <= 0.f) return;
+		bTitleSoundStarted = StartResultTitleSound();
+	}
+	const float VisualDelta = bTitleSoundStarted ? 0.f : InDeltaTime;
 	if (bRevealActive && USettingsManagerSubsystem::IsReduceMotion(this)) SkipRevealQueue();
-	TickGradeStamp(InDeltaTime);
-	TickStrikeFx(InDeltaTime);
-	TickImpactFx(InDeltaTime);
+	const bool bSyncTitle = HasPreparedResultTitleSound();
+	if (bRevealActive && bSyncTitle) RevealClock += VisualDelta;
+	TickGradeStamp(VisualDelta);
+	TickStrikeFx(VisualDelta);
+	TickImpactFx(VisualDelta);
+	if (bRevealActive && !bSyncTitle) RevealClock += VisualDelta;
 
 	// ⚠ 아래 리빌 조기반환보다 앞에 — 미리보기 페이지(리빌 비활성)에서도 스탬프 크기는 맞아야 한다
 	UpdateStampMaterialSize();
 
 	if (!bRevealActive) { return; }
-	RevealClock += InDeltaTime;
 	UpdateLaunchCelebration(RevealClock);
 
 	bool bAllDone = true;
@@ -1613,6 +2033,7 @@ void ULaunchConfirmWidget::NativeTick(const FGeometry& MyGeometry, float InDelta
 		if (Clamped < 1.0f) { bAllDone = false; }
 	}
 
+	int64 DisplayedRevenue = PreviousDisplayedRevenue;
 	// 예상 총수익: 0 → 기본 수익, 도장 착지에 배율을 곱해 → 총액
 	if (Text_TotalRevenue && RevenueCountStartAt >= 0.0f && RevenueCountTarget > 0)
 	{
@@ -1622,18 +2043,25 @@ void ULaunchConfirmWidget::NativeTick(const FGeometry& MyGeometry, float InDelta
 			? Base * StrikeEaseOutCubic((RevealClock - RevenueCountStartAt) / LaunchRevenueBaseCountTime)
 			: Base + (static_cast<double>(RevenueCountTarget) - Base)
 				* StrikeEaseOutCubic((Since - LaunchMultiplyDelay) / LaunchRevenueMultiplyCountTime);
-		Text_TotalRevenue->SetText(FText::AsNumber(static_cast<int64>(FMath::RoundToDouble(Value))));
+		DisplayedRevenue = static_cast<int64>(FMath::RoundToDouble(Value));
+		// 글자는 늘 직전 표시값(PreviousDisplayedRevenue, 리빌 시작 때 0 으로 함께 맞춤)을 보이고 있다 — 같은 값이면 포맷·레이아웃 무효화를 건너뛴다
+		if (DisplayedRevenue != PreviousDisplayedRevenue)
+		{
+			Text_TotalRevenue->SetText(FText::AsNumber(DisplayedRevenue));
+		}
 		DriveMultiplyFx(Since);
 		if (Since < LaunchRevenueMultiplyEnd) { bAllDone = false; }
 	}
 	if (TickRevealBars(RevealClock)) { bAllDone = false; }
-	if (RevealClock < LaunchCelebrationDuration && (LaunchFlare || LaunchSpark1 || LaunchSpark2))
+	UpdateCountPhases(DisplayedRevenue);
+	if (!bFailurePhase && RevealClock < LaunchCelebrationDuration && (LaunchFlare || LaunchSpark1 || LaunchSpark2))
 	{
 		bAllDone = false;
 	}
 
 	if (bAllDone)
 	{
+		StopResultCountAudio();
 		FinishRevenueFx();
 		UpdateLaunchCelebration(-1.f);
 		bRevealActive = false;
@@ -1651,6 +2079,8 @@ void ULaunchConfirmWidget::OnDialogConfirmed()
 		OnManufacturingResearchResultClosed.Broadcast(true);
 		return;
 	}
+	// 닫히는 전이 중에 들어온 두 번째 탭은 버린다 — 보류의 [추가 개발]이 두 번 나가면 둘째 요청이 중복으로 거절돼 실패 안내와 결과 창이 다시 뜬다
+	if (!IsActivated()) return;
 	// 실패 페이지에서는 확인 = [추가 개발]. 개발이 재개되므로 모달은 닫는다.
 	// ⚠ 닫기 먼저, broadcast 나중 — 핸들러가 다음 모달을 push 할 때 이 위젯이 스택 top 이어야 잔류/부활이 없다.
 	DeactivateWidget();
@@ -1673,11 +2103,66 @@ void ULaunchConfirmWidget::OnDialogCancelled()
 		OnManufacturingResearchResultClosed.Broadcast(false);
 		return;
 	}
+	// 닫히는 전이 중의 두 번째 [폐기] 탭이 폐기 처리를 한 번 더 부르지 않게
+	if (!IsActivated()) return;
 	OnLaunchCancelled.Broadcast();
 	DeactivateWidget();
 }
 
 void ULaunchConfirmWidget::OnCloseBtnClicked()
 {
-	OnDialogCancelled();
+	if (bManufacturingResearchResult)
+	{
+		OnDialogCancelled();
+		return;
+	}
+	if (!IsActivated()) return;
+	if (const UConfirmCancelWidget* ExistingDialog = DiscardConfirmDialog.Get())
+	{
+		if (ExistingDialog->IsInViewport()) return;
+	}
+	UUIManagerSubsystem* UI = GetGameInstance() ? GetGameInstance()->GetSubsystem<UUIManagerSubsystem>() : nullptr;
+	if (!UI)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[LaunchConfirm] Discard confirmation unavailable; result kept."));
+		return;
+	}
+
+	const uint32 RequestId = DiscardConfirmation.BeginRequest();
+	UConfirmCancelWidget* Dialog = UI->ShowConfirmDialog(
+		NSLOCTEXT("LaunchConfirm", "DiscardResultTitle", "결과 폐기"),
+		NSLOCTEXT("LaunchConfirm", "DiscardResultMessage", "결과를 폐기하면 되돌릴 수 없습니다.\n취소하면 결과 창으로 돌아갑니다."),
+		FSimpleDelegate::CreateWeakLambda(this, [this, RequestId]()
+		{
+			if (!DiscardConfirmation.Resolve(RequestId, true)) return;
+			DiscardConfirmDialog.Reset();
+			if (!IsActivated() || bManufacturingResearchResult) return;
+			UE_LOG(LogTemp, Log, TEXT("[LaunchConfirm] Discard confirmed."));
+			OnDialogCancelled();
+		}),
+		FSimpleDelegate::CreateWeakLambda(this, [this, RequestId]()
+		{
+			DiscardConfirmation.Resolve(RequestId, false);
+		}), EConfirmDialogIcon::Warning);
+	DiscardConfirmDialog = Dialog;
+	if (!Dialog)
+	{
+		DiscardConfirmation.Reset();
+		UE_LOG(LogTemp, Warning, TEXT("[LaunchConfirm] Discard confirmation failed; result kept."));
+		return;
+	}
+	Dialog->SetConfirmButtonText(NSLOCTEXT("LaunchConfirm", "ConfirmDiscardResult", "폐기"));
+	Dialog->SetCancelButtonText(NSLOCTEXT("LaunchConfirm", "CancelDiscardResult", "취소"));
+	UE_LOG(LogTemp, Log, TEXT("[LaunchConfirm] Discard confirmation shown."));
+}
+
+void ULaunchConfirmWidget::ResetDiscardConfirmation()
+{
+	DiscardConfirmation.Reset();
+	if (UConfirmCancelWidget* Dialog = DiscardConfirmDialog.Get())
+	{
+		// 공용 확인 창은 스택이 아닌 별도 뷰포트에 올라간다.
+		if (Dialog->IsInViewport()) Dialog->RemoveFromParent();
+	}
+	DiscardConfirmDialog.Reset();
 }

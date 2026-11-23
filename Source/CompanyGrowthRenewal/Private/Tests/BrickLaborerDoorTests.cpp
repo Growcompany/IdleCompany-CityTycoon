@@ -671,6 +671,11 @@ bool FCGRLaborerDoorActorTest::RunTest(const FString& Parameters)
 				+ DoorZeroTransform.GetUnitAxis(EAxis::X) * 140.f, 0.01));
 	}
 	Laborer->RequestRetireAfterCycle();
+	Laborer->CancelRetireRequest();
+	Laborer->Tick(24.f);
+	TestTrue(TEXT("A withdrawn retirement keeps the laborer working past the cycle boundary"),
+		IsValid(Laborer) && !Laborer->IsActorBeingDestroyed());
+	Laborer->RequestRetireAfterCycle();
 	Laborer->Tick(24.f);
 	TestTrue(TEXT("Retirement still occurs at the next cycle boundary"),
 		!IsValid(Laborer) || Laborer->IsActorBeingDestroyed());

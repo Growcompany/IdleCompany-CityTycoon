@@ -38,11 +38,18 @@ class COMPANYGROWTHRENEWAL_API UCGDevSettings : public UDeveloperSettings
 
 public:
 	UPROPERTY(EditAnywhere, config, Category = "백엔드",
-		meta = (DisplayName = "플레이 모드", ToolTip = "로컬은 PlayFab/Firebase 없이 세이브로 플레이합니다. 변경 후 게임을 다시 시작하세요. Shipping은 항상 서버를 사용합니다."))
+		meta = (DisplayName = "플레이 모드", ToolTip = "로컬은 서버 로그인 없이 세이브로 플레이합니다. 변경 후 게임을 다시 시작하세요. Shipping은 항상 서버를 사용합니다."))
 	ECGBackendMode BackendMode = ECGBackendMode::Local;
+
+	// 보상 지급 경로가 아직 서버에 기록되지 않아(설계 1-C 미구현) 서버 권위면 플레이로 얻은 아이템이 동기화 때 지워진다
+	UPROPERTY(EditAnywhere, config, Category = "백엔드",
+		meta = (DisplayName = "서버 모드에서도 재화는 기기 관리", ToolTip = "켜면 서버 모드여도 다이아·아이템·마일리지를 기기 세이브가 관리합니다(로그인·채팅·랭킹만 온라인). Shipping 은 항상 서버가 관리합니다."))
+	bool bLocalEconomyInServerMode = true;
 
 	static ECGBackendMode GetEffectiveBackendMode();
 	static bool IsOfflineMode();
+	// 재화·아이템의 권위가 서버인가 ― 오프라인이거나 개발 빌드의 기기 관리 스위치가 켜져 있으면 false
+	static bool IsServerEconomy();
 	static FString GetPortraitFolderName();
 
 	UPROPERTY(EditAnywhere, config, Category = "시작 모드")

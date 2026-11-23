@@ -73,7 +73,6 @@ protected:
 
 	UPROPERTY(VisibleAnywhere)
 	UBoxComponent* BoxComponent;
-	UMaterial* ShapeDrawMaterial = nullptr;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite)
 	UCurveFloat* Wooble_Curve; // timeline
@@ -155,13 +154,4 @@ public:
 
 	virtual void PlayWobble();
 	virtual void EndWooble();
-
-	/// Sort Temp
-	float DistSquared = 0.0f;
-	void CalcTemporaryDistanceFromLocation(FVector InLocation);
-
-	float GetDistSquared() const
-	{
-		return DistSquared;
-	}
 };

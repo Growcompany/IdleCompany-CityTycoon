@@ -90,10 +90,10 @@ bool FLoadingTipBandRenderTest::RunTest(const FString& Parameters)
 	TStrongObjectPtr<UFont> BodyFont(LoadNexon(false));
 	TStrongObjectPtr<UFont> LabelFont(LoadNexon(true));
 	TStrongObjectPtr<UTexture2D> BulbIcon(TSoftObjectPtr<UTexture2D>(FSoftObjectPath(
-		TEXT("/Game/CompanyGrowth/UI/Textures/UIIcon/TipBulb.TipBulb"))).LoadSynchronous());
+		TEXT("/Game/CompanyGrowth/UI/Textures/UIIcon/T_UIIcon_LoadingTipBulb.T_UIIcon_LoadingTipBulb"))).LoadSynchronous());
 	if (!BulbIcon.IsValid())
 	{
-		AddError(TEXT("TipBulb 로드 실패 ― Tools/LoadingTip/import_tip_bulb.py 를 먼저 돌릴 것"));
+		AddError(TEXT("전환 전용 전구 텍스처 로드 실패"));
 		return false;
 	}
 	if (!BodyFont.IsValid() || !LabelFont.IsValid())
@@ -122,11 +122,11 @@ bool FLoadingTipBandRenderTest::RunTest(const FString& Parameters)
 					Opaque += Probed.At(X, Y).A > 32 ? 1 : 0;
 				}
 			}
-			AddInfo(FString::Printf(TEXT("[격리] TipBulb 단독 SImage 렌더 불투명 %d px"), Opaque));
+			AddInfo(FString::Printf(TEXT("[격리] 전환 전구 단독 SImage 렌더 불투명 %d px"), Opaque));
 		}
 		else
 		{
-			AddInfo(TEXT("[격리] TipBulb 단독 렌더 자체가 실패"));
+			AddInfo(TEXT("[격리] 전환 전구 단독 렌더 자체가 실패"));
 		}
 	}
 
@@ -247,32 +247,18 @@ bool FLoadingTipBandRenderTest::RunTest(const FString& Parameters)
 		int32 InkTop = CanvasHeight;
 		int32 InkBottom = -1;
 		int32 InkCount = 0;
-		int32 WarmCount = 0;
-		int32 WarmLeft = Width;
-		int32 WarmRight = -1;
-		// 글자만의 좌단 ― 잉크 바운딩에는 전구가 섞여 있어 "전구가 글자 왼쪽"을 못 가린다
-		int32 TextLeft = Width;
+		TArray<int32> InkByColumn;
+		InkByColumn.SetNumZeroed(Width);
 		for (int32 Y = BandTop + 3; Y <= BandBottom - 3; ++Y)
 		{
 			for (int32 X = 0; X < Width; ++X)
 			{
 				const FColor C = Shot.At(X, Y);
-				// 전구는 와이프 패널의 주황 틴트라 글자(거의 흰색)와 색으로 갈린다
-				const bool bWarm = C.R > 190 && C.B + 60 < C.R;
-				if (bWarm)
-				{
-					++WarmCount;
-					WarmLeft = FMath::Min(WarmLeft, X);
-					WarmRight = FMath::Max(WarmRight, X);
-				}
-				// 밴드는 #090D14 대역이라 밝은 픽셀은 글자뿐이다 (헤어라인은 ±3px 로 제외)
+				// 헤어라인을 제외한 밝은 픽셀은 전구의 노란 유리·흰 소켓 또는 글자다.
 				if (FPixels::Luma(C) > 150)
 				{
 					++InkCount;
-					if (!bWarm)
-					{
-						TextLeft = FMath::Min(TextLeft, X);
-					}
+					++InkByColumn[X];
 					InkLeft = FMath::Min(InkLeft, X);
 					InkRight = FMath::Max(InkRight, X);
 					InkTop = FMath::Min(InkTop, Y);
@@ -286,12 +272,50 @@ bool FLoadingTipBandRenderTest::RunTest(const FString& Parameters)
 			continue;
 		}
 
-		// 전구를 안 그려도 글자만으로 위 단언들이 전부 통과한다 ― 존재를 따로 못 박는다
-		TestTrue(*FString::Printf(TEXT("%s: 전구 글리프가 그려짐 (warm %d px)"), *Label, WarmCount),
-			WarmCount > 300);
+		// 광선과 유리 사이의 짧은 빈 열은 같은 아이콘으로 묶고, 문구 앞 간격에서 분리한다.
+		int32 BulbRight = InkLeft;
+		int32 EmptyColumns = 0;
+		for (int32 X = InkLeft; X < Width && EmptyColumns < 8; ++X)
+		{
+			if (InkByColumn[X] > 0)
+			{
+				BulbRight = X + 1;
+				EmptyColumns = 0;
+			}
+			else
+			{
+				++EmptyColumns;
+			}
+		}
+		int32 TextLeft = BulbRight;
+		while (TextLeft < Width && InkByColumn[TextLeft] == 0)
+		{
+			++TextLeft;
+		}
+		int32 BulbCount = 0;
+		int32 YellowCount = 0;
+		int32 SocketWhiteCount = 0;
+		for (int32 Y = BandTop + 3; Y <= BandBottom - 3; ++Y)
+		{
+			for (int32 X = InkLeft; X < BulbRight; ++X)
+			{
+				const FColor C = Shot.At(X, Y);
+				BulbCount += FPixels::Luma(C) > 150 ? 1 : 0;
+				YellowCount += C.R > 190 && C.G > 130 && C.B < 120 && C.R > C.B + 60 ? 1 : 0;
+				SocketWhiteCount += C.R > 185 && C.G > 185 && C.B > 175
+					&& FMath::Abs(static_cast<int32>(C.R) - C.G) < 25
+					&& FMath::Abs(static_cast<int32>(C.G) - C.B) < 25 ? 1 : 0;
+			}
+		}
+		TestTrue(*FString::Printf(TEXT("%s: 전구가 그려짐 (%d bright px)"), *Label, BulbCount),
+			BulbCount > 300);
+		TestTrue(*FString::Printf(TEXT("%s: 노란 유리가 그려짐 (%d yellow px)"), *Label, YellowCount),
+			YellowCount > 200);
+		TestTrue(*FString::Printf(TEXT("%s: 흰 소켓이 보존됨 (%d white px)"), *Label, SocketWhiteCount),
+			SocketWhiteCount > 20);
 		TestTrue(*FString::Printf(TEXT("%s: 전구가 글자 왼쪽 (전구 %d~%d, 글자 %d~)"),
-			*Label, WarmLeft, WarmRight, TextLeft),
-			WarmRight > 0 && TextLeft < Width && WarmRight < TextLeft);
+			*Label, InkLeft, BulbRight - 1, TextLeft),
+			BulbRight > InkLeft && TextLeft < Width && TextLeft - BulbRight >= 8);
 
 		const int32 InkCenterX = (InkLeft + InkRight) / 2;
 		TestTrue(*FString::Printf(TEXT("%s: 글자가 가로 중앙 (중심 %d, 화면중앙 %d)"),
@@ -314,7 +338,7 @@ bool FLoadingTipBandRenderTest::RunTest(const FString& Parameters)
 			TEXT("%s: band y=%d~%d (%.4f~%.4f) ink x=%d~%d y=%d~%d count=%d bulb x=%d~%d(%d px)"),
 			*Label, BandTop, BandBottom, static_cast<float>(BandTop) / CanvasHeight,
 			BandBottomRatio, InkLeft, InkRight, InkTop, InkBottom, InkCount,
-			WarmLeft, WarmRight, WarmCount));
+			InkLeft, BulbRight - 1, BulbCount));
 	}
 
 	AddInfo(FString::Printf(TEXT("캡처 저장 위치: %s"), *OutDir));

@@ -12,6 +12,7 @@
 #include "Engine/EngineTypes.h"   
 #include "Player/MainMapPlayerController.h"
 #include "Player/Components/PlacementHandler.h"
+#include "Player/Components/InteractableInputHandler.h"
 #include "Util/CoordinateUtils.h"
 #include "Input/InputPriorities.h"
 #include "Office/OfficeRecruitmentFlowSubsystem.h"
@@ -54,9 +55,15 @@ namespace
         return BoundedLocation;
     }
 
-    bool IsRecruitmentInputBlocked(const UObject* Context)
+    bool IsCameraInputBlocked(const APlayerCamera* CameraPawn)
     {
-        const UWorld* InputWorld = Context ? Context->GetWorld() : nullptr;
+        if (CameraPawn && CameraPawn->InteractableInputHandler
+            && CameraPawn->InteractableInputHandler->IsFactoryCameraInputLocked())
+        {
+            return true;
+        }
+
+        const UWorld* InputWorld = CameraPawn ? CameraPawn->GetWorld() : nullptr;
         const UOfficeRecruitmentFlowSubsystem* RecruitmentFlow = InputWorld
             ? InputWorld->GetSubsystem<UOfficeRecruitmentFlowSubsystem>() : nullptr;
         return RecruitmentFlow && RecruitmentFlow->IsBusy();
@@ -360,7 +367,7 @@ void UMovementInputHandler::BeginPlay()
 void UMovementInputHandler::MoveTracking()
 {
     if (!Owner) { return; }
-    if (IsRecruitmentInputBlocked(this))
+    if (IsCameraInputBlocked(Owner))
     {
         StoredMove = FVector::ZeroVector;
         bWasSingleTouch = false;
@@ -477,55 +484,6 @@ void UMovementInputHandler::TrackMove()
     }
 }
 
-void UMovementInputHandler::GetEdgeMove(FVector& Direction, float& Strength)
-{
-    FVector2D ScreenPos;
-    FVector IntersectionPos;
-    CoordinateUtils::ProjectTouchToGroundPlane(ScreenPos, IntersectionPos);
-
-
-    FVector2D viewportCenter = CoordinateUtils::GetViewportCenter();
-
-    FVector temDirection;
-
-    CursorDistFromViewportCenter(ScreenPos - viewportCenter, temDirection, Strength);
-
-    Direction = Owner->GetActorTransform().TransformVectorNoScale(temDirection);
-}
-
-void UMovementInputHandler::CursorDistFromViewportCenter(FVector2D mousePosFromViewportCenter, FVector& Direction,
-    float& Strength) const
-{
-    FVector2D edgeDetectDistance = CoordinateUtils::GetViewportCenter();
-
-    switch (Owner->GetPlayerController()->GetCurrentInputType())
-    {
-    case EInputType::KeyMouse:
-        edgeDetectDistance.X -= EdgeMoveDistance;
-        edgeDetectDistance.Y -= EdgeMoveDistance;
-        break;
-    case EInputType::GamePad:
-        edgeDetectDistance.X -= EdgeMoveDistance * 2.f;
-        edgeDetectDistance.Y -= EdgeMoveDistance * 2.f;
-        break;
-    case EInputType::Touch:
-        edgeDetectDistance.X -= EdgeMoveDistance * 2.f;
-        edgeDetectDistance.Y -= EdgeMoveDistance * 2.f;
-        break;
-    }
-
-    FVector2D absPos = mousePosFromViewportCenter.GetAbs();
-    absPos -= edgeDetectDistance;
-    absPos = FVector2D::Max(absPos, FVector2D::ZeroVector);
-    absPos /= EdgeMoveDistance;
-
-    FVector2D signVec = FVector2D(FMath::Sign(mousePosFromViewportCenter.X) * absPos.X,
-        FMath::Sign(mousePosFromViewportCenter.Y) * absPos.Y * -1.f);
-    Direction = FVector(signVec.Y, signVec.X, 0.f);
-    Strength = 1.f;
-}
-
-
 void UMovementInputHandler::UpdateZoom()
 {
     SetZoomValue(ZoomValue + ZoomDirection * 0.01f);
@@ -618,7 +576,7 @@ void UMovementInputHandler::PositionCheck()
 
 void UMovementInputHandler::Move(const FInputActionValue& Value)
 {
-    if (IsRecruitmentInputBlocked(this)) return;
+    if (IsCameraInputBlocked(Owner)) return;
     Owner->StopCameraTransition();
 
     const FVector BoundaryOffset = CalculatePlanarBoundaryOffset(Owner->GetActorLocation());
@@ -656,7 +614,7 @@ void UMovementInputHandler::Move(const FInputActionValue& Value)
 
 void UMovementInputHandler::Zoom(const FInputActionValue& Value)
 {
-    if (IsRecruitmentInputBlocked(this)) return;
+    if (IsCameraInputBlocked(Owner)) return;
     Owner->StopCameraTransition();
 
     ZoomDirection = Value[0];
@@ -665,7 +623,7 @@ void UMovementInputHandler::Zoom(const FInputActionValue& Value)
 
 void UMovementInputHandler::Spin(const FInputActionValue& Value)
 {
-    if (IsRecruitmentInputBlocked(this)) return;
+    if (IsCameraInputBlocked(Owner)) return;
     Owner->StopCameraTransition();
 
     // 리그를 돌리면 화면(월드)은 반대로 보여 제스처와 어긋남 → yaw 부호 반전
@@ -681,7 +639,7 @@ bool UMovementInputHandler::GetTouchIntersection(FVector& OutIntersection) const
 
 void UMovementInputHandler::OnDragStarted(const FInputActionValue& Value)
 {
-    if (IsRecruitmentInputBlocked(this)) return;
+    if (IsCameraInputBlocked(Owner)) return;
     Owner->StopCameraTransition();
 
     UE_LOG(LogTemp, Log, TEXT("OnDragStarted"));
@@ -690,7 +648,12 @@ void UMovementInputHandler::OnDragStarted(const FInputActionValue& Value)
 
 void UMovementInputHandler::OnDragMove(const FInputActionValue& Value)
 {
-    if (IsRecruitmentInputBlocked(this)) return;
+    if (IsCameraInputBlocked(Owner))
+    {
+        StoredMove = FVector::ZeroVector;
+        bWasSingleTouch = false;
+        return;
+    }
     bool bSingle = CoordinateUtils::SingleTouchCheck();
 
     // 멀티터치(Zoom/Rotate) 상태에서 → 싱글터치로 바뀌면

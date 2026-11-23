@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "Engine/DataTable.h"
 #include "Enum/CompanyType.h"
+#include "Enum/CountryType.h"
 #include "Enum/RawMaterialType.h"
 #include "Enum/ResourceType.h"
 #include "ProductRecipeTable.generated.h"
@@ -45,7 +46,7 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Development")
 	float ResearchWorkSeconds = 0.0f;
 
-	// ──────────── 원자재 소모량 (10종) ────────────
+	// ──────────── 원자재 소모량 (9종) ────────────
 
 	// 철광석 (호주 주력)
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "RawMaterial")
@@ -75,10 +76,6 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "RawMaterial")
 	int32 Aluminum = 0;
 
-	// 목재 (캐나다 주력)
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "RawMaterial")
-	int32 Wood = 0;
-
 	// 금 (남아공 독점)
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "RawMaterial")
 	int32 GoldOre = 0;
@@ -92,6 +89,10 @@ public:
 	// 라인 제작 시간 (초, 중간재 가공 포함)
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Production")
 	float ProductionTimeSec = 30.0f;
+
+	// 이 국가에서 만들면 국가 표의 특화 생산 속도가 적용된다. None은 특화 없음.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Production")
+	ECountryType FactorySpecialtyCountry = ECountryType::None;
 
 	// 기본 시가총액 (판매 시 획득, 무역항 보너스/주문서 배율 적용 전)
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Production")
@@ -129,7 +130,6 @@ public:
 		case ERawMaterialType::Oil:        return Oil;
 		case ERawMaterialType::RareEarth:  return RareEarth;
 		case ERawMaterialType::Aluminum:   return Aluminum;
-		case ERawMaterialType::Wood:       return Wood;
 		case ERawMaterialType::Gold:       return GoldOre;
 		case ERawMaterialType::DiamondOre: return DiamondOre;
 		default: return 0;
@@ -138,7 +138,7 @@ public:
 
 	// 소모량 > 0 인 재료만 (EResourceType, 개당소요) 로 평탄화.
 	// 표시·상한계산·차감이 전부 같은 목록을 봐야 하므로 여기가 단일 출처 —
-	// 호출부에서 10종을 손으로 나열하면 원자재가 늘 때 조용히 어긋난다.
+	// 호출부에서 9종을 손으로 나열하면 원자재가 늘 때 조용히 어긋난다.
 	void CollectMaterials(TArray<TPair<EResourceType, int32>>& Out) const
 	{
 		Out.Reset();
@@ -153,7 +153,6 @@ public:
 		Push(EResourceType::Oil,        Oil);
 		Push(EResourceType::RareEarth,  RareEarth);
 		Push(EResourceType::Aluminum,   Aluminum);
-		Push(EResourceType::Wood,       Wood);
 		Push(EResourceType::Gold,       GoldOre);
 		Push(EResourceType::DiamondOre, DiamondOre);
 	}
@@ -164,7 +163,7 @@ public:
 		static const TArray<EResourceType> Types = {
 			EResourceType::IronOre, EResourceType::Copper, EResourceType::Silicon,
 			EResourceType::Lithium, EResourceType::Oil,    EResourceType::RareEarth,
-			EResourceType::Aluminum, EResourceType::Wood,  EResourceType::Gold,
+			EResourceType::Aluminum, EResourceType::Gold,
 			EResourceType::DiamondOre
 		};
 		return Types;
@@ -174,7 +173,7 @@ public:
 	int32 GetTotalMaterialAmount() const
 	{
 		return IronOre + Copper + Silicon + Lithium + Oil
-			+ RareEarth + Aluminum + Wood + GoldOre + DiamondOre;
+			+ RareEarth + Aluminum + GoldOre + DiamondOre;
 	}
 
 	// 사용하는 원자재 종류 수
@@ -188,7 +187,6 @@ public:
 		if (Oil > 0)        ++Count;
 		if (RareEarth > 0)  ++Count;
 		if (Aluminum > 0)   ++Count;
-		if (Wood > 0)       ++Count;
 		if (GoldOre > 0)    ++Count;
 		if (DiamondOre > 0) ++Count;
 		return Count;

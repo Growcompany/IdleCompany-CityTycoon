@@ -25,7 +25,7 @@ namespace GachaRevealBoxLayout
 // 뽑기 공개 상자 1개(WBP UIE_GachaRevealBox). 시안 상자를 구운 층 그림을 겹쳐 그린다.
 // desired 크기 = 행의 LayerSize ― 자동 크기 캔버스 슬롯에 정렬 = GetSeamPoint(Origin)/LayerSize 로 놓으면 위치가 상자 기준점이 되고,
 // 렌더 변형 축(위젯 자신의 피벗)도 SetBoxType 이 기준점으로 맞춘다
-UCLASS(Abstract)
+UCLASS(Abstract, meta=(DisableNativeTick))
 class COMPANYGROWTHRENEWAL_API UGachaRevealBoxWidget : public UCommonUserWidget
 {
 	GENERATED_BODY()

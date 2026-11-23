@@ -332,7 +332,6 @@ bool FEmployeeTrainingSaveTest::RunTest(const FString& Parameters)
     Employee.Experience = 1234.5;
     Employee.DisciplinePoints = {2, 5, 0, 0, 0, 1};
     TestTrue(TEXT("Spend employee XP before saving"), EmployeeTrainingRules::TryLevelUp(Employee));
-    Original.EmployeeList.Add(Employee);
     Original.OfficeDataMap.FindOrAdd(3).EmployeeList.Add(Employee);
     FEmployeeInstance Spent = Employee;
     Spent.EmployeeID = 8;
@@ -344,7 +343,6 @@ bool FEmployeeTrainingSaveTest::RunTest(const FString& Parameters)
     TStrongObjectPtr<USaveGame_GameData> RestoredSave(Cast<USaveGame_GameData>(UGameplayStatics::LoadGameFromMemory(Bytes)));
     if (!TestNotNull(TEXT("Deserialize real save format"), RestoredSave.Get())) return false;
     const FGameSaveData& Loaded = RestoredSave->GameData;
-    TestEqual(TEXT("Roster personal XP survives real save round trip"), Loaded.EmployeeList[0].Experience, 1084.5);
     const FEmployeeInstance& Restored = Loaded.OfficeDataMap.FindChecked(3).EmployeeList[0];
     TestEqual(TEXT("Personal XP restores with fractions"), Restored.Experience, 1084.5);
     const FIntProperty* StatPointsProperty = FindFProperty<FIntProperty>(

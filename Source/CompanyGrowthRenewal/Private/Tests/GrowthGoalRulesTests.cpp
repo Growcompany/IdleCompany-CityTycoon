@@ -252,8 +252,8 @@ bool FGrowthGoalRecommendationTest::RunTest(const FString& Parameters)
 		UnavailableSuccessor, LockedSuccessor, RepeatingSuccessor, DirectSuccessor};
 	TestEqual(TEXT("First claim follows its actionable direct one-time successor past ready repeat rewards"),
 		CGRGrowthRecommendation::SelectAfterClaim(AfterClaimEntries, TEXT("G32_CollectOre"), 0), DirectSuccessor.GoalID);
-	TestEqual(TEXT("Later repeat claims retain the normal ready-reward ordering"),
-		CGRGrowthRecommendation::SelectAfterClaim(AfterClaimEntries, TEXT("G32_CollectOre"), 1), ReadyBacklog.GoalID);
+	TestEqual(TEXT("Later repeat claims surface actionable milestones past ready repeat rewards"),
+		CGRGrowthRecommendation::SelectAfterClaim(AfterClaimEntries, TEXT("G32_CollectOre"), 1), UnrelatedMilestone.GoalID);
 	AfterClaimEntries.RemoveAt(5);
 	TestEqual(TEXT("An unavailable or locked successor falls back to the normal selection"),
 		CGRGrowthRecommendation::SelectAfterClaim(AfterClaimEntries, TEXT("G32_CollectOre"), 0), ReadyBacklog.GoalID);
@@ -261,6 +261,60 @@ bool FGrowthGoalRecommendationTest::RunTest(const FString& Parameters)
 	AfterClaimEntries.Add(DirectSuccessor);
 	TestEqual(TEXT("A direct successor already ready to claim still advances the chain"),
 		CGRGrowthRecommendation::SelectAfterClaim(AfterClaimEntries, TEXT("G32_CollectOre"), 0), DirectSuccessor.GoalID);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FGrowthGoalRepeatClaimMilestoneTest,
+	"CGR.GoalBoard.Growth.RepeatClaimMilestone", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FGrowthGoalRepeatClaimMilestoneTest::RunTest(const FString& Parameters)
+{
+	FGoalBoardEntry MineReward;
+	MineReward.GoalID = TEXT("G35_MineLoop");
+	MineReward.State = EGoalState::ReadyToClaim;
+	MineReward.Row.RepeatLimit = 0;
+	MineReward.Row.RecommendationPriority = 140;
+	MineReward.ClaimCount = 2;
+	FGoalBoardEntry ProductReward = MineReward;
+	ProductReward.GoalID = TEXT("G36_ProductLoop");
+	ProductReward.ClaimCount = 1;
+	FGoalBoardEntry HQGoal;
+	HQGoal.GoalID = TEXT("G_HQ4");
+	HQGoal.State = EGoalState::InProgress;
+	HQGoal.Row.ConditionType = EMissionConditionType::ReachHQLevel;
+	HQGoal.Row.ConditionAmount = 4;
+	HQGoal.Row.RecommendationPriority = 150;
+	FGoalBoardEntry FutureHQGoal = HQGoal;
+	FutureHQGoal.GoalID = TEXT("G_HQ5");
+	FutureHQGoal.Row.ConditionAmount = 5;
+	FutureHQGoal.State = EGoalState::Locked;
+	FutureHQGoal.bRecommendable = false;
+	TArray<FGoalBoardEntry> Entries{MineReward, ProductReward, HQGoal, FutureHQGoal};
+
+	TestEqual(TEXT("The first claim retains pending reward ordering"),
+		CGRGrowthRecommendation::SelectAfterClaim(Entries, MineReward.GoalID, 0), ProductReward.GoalID);
+	TestEqual(TEXT("The second repeat claim surfaces the next HQ goal despite a ready backlog"),
+		CGRGrowthRecommendation::SelectAfterClaim(Entries, MineReward.GoalID, 1), HQGoal.GoalID);
+	TestEqual(TEXT("A resumed repeat backlog also surfaces the next HQ goal"),
+		CGRGrowthRecommendation::SelectAfterClaim(Entries, MineReward.GoalID, 5), HQGoal.GoalID);
+	Entries[2].State = EGoalState::Locked;
+	TestEqual(TEXT("Locked milestones cannot replace a pending repeat reward"),
+		CGRGrowthRecommendation::SelectAfterClaim(Entries, MineReward.GoalID, 1), ProductReward.GoalID);
+	Entries[2].State = EGoalState::Completed;
+	TestEqual(TEXT("Completed milestones cannot replace a pending repeat reward"),
+		CGRGrowthRecommendation::SelectAfterClaim(Entries, MineReward.GoalID, 1), ProductReward.GoalID);
+	Entries[2].State = EGoalState::InProgress;
+	Entries[2].bRecommendable = false;
+	TestEqual(TEXT("Dismissed or unavailable milestones preserve repeat reward rotation"),
+		CGRGrowthRecommendation::SelectAfterClaim(Entries, MineReward.GoalID, 1), ProductReward.GoalID);
+	Entries[2].bRecommendable = true;
+	Entries[2].State = EGoalState::ReadyToClaim;
+	TestEqual(TEXT("A ready one-time reward remains eligible after a repeat claim"),
+		CGRGrowthRecommendation::SelectAfterClaim(Entries, MineReward.GoalID, 1), HQGoal.GoalID);
+	Entries[2].State = EGoalState::Completed;
+	Entries[3].State = EGoalState::InProgress;
+	Entries[3].bRecommendable = true;
+	TestEqual(TEXT("Newly available HQ5 preparation cannot be buried by repeat rewards"),
+		CGRGrowthRecommendation::SelectAfterClaim(Entries, ProductReward.GoalID, 1), FutureHQGoal.GoalID);
 	return true;
 }
 
@@ -362,6 +416,40 @@ bool FGrowthGoalHQPreparationTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("Another tab still directs the player to the growth tab"),
 		Panel->GetGrowthGuideTargetWidget(&bConditionsUnmet) == GrowthTab);
 	TestFalse(TEXT("Opening the growth tab remains an action step"), bConditionsUnmet);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FGrowthGoalClaimBatchRulesTest,
+	"CGR.GoalBoard.Growth.ClaimBatchRules", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FGrowthGoalClaimBatchRulesTest::RunTest(const FString& Parameters)
+{
+	auto MakeClaimEntry = [](const TCHAR* ID, EGoalState State, int64 Reward)
+	{
+		FGoalBoardEntry Entry;
+		Entry.GoalID = FName(ID);
+		Entry.State = State;
+		Entry.Row.RewardMoney = Reward;
+		return Entry;
+	};
+	TArray<FGoalBoardEntry> Entries{
+		MakeClaimEntry(TEXT("Progress"), EGoalState::InProgress, 50),
+		MakeClaimEntry(TEXT("NoReward"), EGoalState::ReadyToClaim, 0),
+		MakeClaimEntry(TEXT("FirstReady"), EGoalState::ReadyToClaim, 10),
+		MakeClaimEntry(TEXT("SecondReady"), EGoalState::ReadyToClaim, 20)};
+	TestEqual(TEXT("The first ready goal with a reward in board order is next"),
+		CGRGoalClaimBatch::FindNextClaim(Entries), 2);
+	Entries[2].State = EGoalState::Completed;
+	TestEqual(TEXT("A claimed-out goal is skipped"), CGRGoalClaimBatch::FindNextClaim(Entries), 3);
+	Entries[3].State = EGoalState::Locked;
+	TestEqual(TEXT("Nothing ready ends the batch"), CGRGoalClaimBatch::FindNextClaim(Entries), int32(INDEX_NONE));
+
+	TestTrue(TEXT("A reward that fits is added"), CGRGoalClaimBatch::CanAddReward(100, 50, 25));
+	TestTrue(TEXT("A reward may fill Money exactly to the limit"),
+		CGRGoalClaimBatch::CanAddReward(MAX_int64 - 30, 20, 10));
+	TestFalse(TEXT("The accumulated batch cannot overflow Money"),
+		CGRGoalClaimBatch::CanAddReward(MAX_int64 - 30, 20, 11));
+	TestFalse(TEXT("A zero reward is never part of a batch"), CGRGoalClaimBatch::CanAddReward(100, 0, 0));
+	TestFalse(TEXT("Negative Money is rejected"), CGRGoalClaimBatch::CanAddReward(-1, 0, 10));
 	return true;
 }
 #endif

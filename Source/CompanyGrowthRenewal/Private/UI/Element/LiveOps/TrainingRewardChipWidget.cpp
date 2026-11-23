@@ -81,3 +81,21 @@ void UTrainingRewardChipWidget::ConfigurePreview(const FSideDungeonLootRow& Loot
 		OddsText->SetVisibility(ESlateVisibility::HitTestInvisible);
 	}
 }
+
+void UTrainingRewardChipWidget::ConfigureEntry(const CGRewardChip::FDisplayEntry& Entry)
+{
+	ApplyIdentity(Entry);
+	if (QuantityText)
+	{
+		// 수량 글꼴이 Bungee 라 ASCII x 가 대문자 X 로 그려진다 — 아이템 수량은 곱셈 기호(U+00D7)
+		QuantityText->SetText(Entry.ItemType != EItemType::None
+			? FText::Format(NSLOCTEXT("Training", "RewardEntryQty", "×{0}"), FText::AsNumber(Entry.Quantity))
+			: CGRewardChip::FormatQuantity(Entry));
+	}
+	if (OddsText) OddsText->SetVisibility(ESlateVisibility::Collapsed);
+}
+
+void UTrainingRewardChipWidget::SetGradeAccent(bool bShow)
+{
+	if (GradeAccentLine) GradeAccentLine->SetVisibility(bShow ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+}

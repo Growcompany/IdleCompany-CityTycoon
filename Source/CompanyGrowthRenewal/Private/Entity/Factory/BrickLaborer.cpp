@@ -259,8 +259,24 @@ void ABrickLaborer::Tick(float DeltaTime)
 		}
 	}
 
-	UpdatePathPose();
+	if (bPoseUpdatesEnabled)
+	{
+		UpdatePathPose();
+	}
 	if (LegAlpha >= GetEntranceAlpha()) HarvestAtEntrance();
+}
+
+void ABrickLaborer::SetPoseUpdatesEnabled(bool bEnabled)
+{
+	if (bPoseUpdatesEnabled == bEnabled)
+	{
+		return;
+	}
+	bPoseUpdatesEnabled = bEnabled;
+	if (bPoseUpdatesEnabled && OwnerFactory.IsValid())
+	{
+		UpdatePathPose();
+	}
 }
 
 float ABrickLaborer::GetEntranceAlpha() const

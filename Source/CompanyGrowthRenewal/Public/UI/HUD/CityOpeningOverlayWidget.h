@@ -10,7 +10,7 @@ class UCommonTextBlock;
 DECLARE_MULTICAST_DELEGATE(FOnCityOpeningSkipped);
 
 /** 도시에서 첫 공장으로 이동하는 짧은 오프닝의 자막과 건너뛰기 입력. */
-UCLASS()
+UCLASS(meta=(DisableNativeTick))
 class COMPANYGROWTHRENEWAL_API UCityOpeningOverlayWidget : public UUserWidget
 {
 	GENERATED_BODY()

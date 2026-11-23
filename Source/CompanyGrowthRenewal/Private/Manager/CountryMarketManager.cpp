@@ -3,6 +3,7 @@
 #include "Manager/CountryMarketManager.h"
 #include "Manager/TableManagerSubsystem.h"
 #include "Manager/ResourceItemManager.h"
+#include "Manager/PlayerSessionSubsystem.h"
 #include "Table/CountryDemandTable.h"
 #include "Table/MarketBalanceTable.h"
 #include "Enum/ResourceType.h"
@@ -40,6 +41,8 @@ void UCountryMarketManager::Initialize(FSubsystemCollectionBase& Collection)
 
 	// ResourceItemManager가 먼저 초기화되도록 명시 (GetCurrentGrowthMultiplier 안전성 확보)
 	Collection.InitializeDependency<UResourceItemManager>();
+	// 생성 순서상 세션이 아직 없으면 오프라인 회복 구독이 조용히 빠진다 ― 먼저 초기화를 보장한다
+	Collection.InitializeDependency<UPlayerSessionSubsystem>();
 
 	InitializeStatesFromDT();
 
@@ -48,6 +51,10 @@ void UCountryMarketManager::Initialize(FSubsystemCollectionBase& Collection)
 		if (UResourceItemManager* ResourceMgr = GI->GetSubsystem<UResourceItemManager>())
 		{
 			ResourceMgr->OnResourceChanged.AddUObject(this, &UCountryMarketManager::HandleResourceChanged);
+		}
+		if (UPlayerSessionSubsystem* Session = GI->GetSubsystem<UPlayerSessionSubsystem>())
+		{
+			Session->OnOfflineGainsRequested.AddUObject(this, &UCountryMarketManager::ApplyOfflineRecovery);
 		}
 	}
 
@@ -71,6 +78,10 @@ void UCountryMarketManager::Deinitialize()
 		if (UResourceItemManager* ResourceMgr = GI->GetSubsystem<UResourceItemManager>())
 		{
 			ResourceMgr->OnResourceChanged.RemoveAll(this);
+		}
+		if (UPlayerSessionSubsystem* Session = GI->GetSubsystem<UPlayerSessionSubsystem>())
+		{
+			Session->OnOfflineGainsRequested.RemoveAll(this);
 		}
 	}
 
@@ -227,11 +238,11 @@ TArray<FCountryMarketState> UCountryMarketManager::GetAllStates() const
 	return Out;
 }
 
-void UCountryMarketManager::LoadStates(const TArray<FCountryMarketState>& InStates, const FDateTime& LastSaveTime)
+void UCountryMarketManager::LoadStates(const TArray<FCountryMarketState>& InStates)
 {
 	// 외부 상태로 덮어쓰기 (DT 셀에 없는 키는 무시).
 	// 주의: InitializeStatesFromDT가 이미 GrowthMul 적용된 Capacity로 셀을 만들어 둠.
-	//       SaveGame은 Current/Accumulator만 가져옴 — Capacity/RecoveryPerMin은 DT × 현재 GrowthMul 우선.
+	//       SaveGame은 Current/Accumulator만 가져옴 — Capacity 는 DT × 현재 GrowthMul, RecoveryPerMin 은 DT 값 그대로.
 	for (const FCountryMarketState& Loaded : InStates)
 	{
 		const FIntPoint Key = MakeKey(Loaded.Country, Loaded.Industry);
@@ -240,23 +251,29 @@ void UCountryMarketManager::LoadStates(const TArray<FCountryMarketState>& InStat
 		Existing->Current = FMath::Clamp(Loaded.Current, 0, Existing->Capacity);
 		Existing->AccumulatorSec = Loaded.AccumulatorSec;
 	}
+}
 
-	// 오프라인 회복 시뮬레이션
-	const FDateTime Now = FDateTime::UtcNow();
-	if (LastSaveTime.GetTicks() > 0 && Now > LastSaveTime)
+void UCountryMarketManager::ApplyOfflineRecovery(float OfflineSeconds)
+{
+	// 실행 중 회복은 틱이 실제 경과로 쌓는다. 앱이 꺼져 있던 구간은 세션이 낸 서버 오프라인 초로만 회복한다.
+	if (!FMath::IsFinite(OfflineSeconds) || OfflineSeconds <= 0.0f) return;
+	const double ElapsedSec = FMath::Min(static_cast<double>(OfflineSeconds),
+		static_cast<double>(WorldMapConstants::OfflineCatchupMaxSec));
+
+	int32 ChangedCells = 0;
+	for (TPair<FIntPoint, FCountryMarketState>& Pair : States)
 	{
-		const FTimespan Elapsed = Now - LastSaveTime;
-		// 24h 캡 (WorldMapConstants::OfflineCatchupMaxSec 재사용)
-		const double ElapsedSec = FMath::Min(Elapsed.GetTotalSeconds(), static_cast<double>(WorldMapConstants::OfflineCatchupMaxSec));
+		FCountryMarketState& S = Pair.Value;
+		if (S.Current >= S.Capacity) continue;
 
-		for (TPair<FIntPoint, FCountryMarketState>& Pair : States)
-		{
-			FCountryMarketState& S = Pair.Value;
-			if (S.Current >= S.Capacity) continue;
-
-			const double RecoverFloat = (S.RecoveryPerMin / 60.0) * ElapsedSec;
-			const int32 RecoverInt = FMath::FloorToInt(RecoverFloat);
-			S.Current = FMath::Min(S.Capacity, S.Current + RecoverInt);
-		}
+		const double RecoverFloat = (S.RecoveryPerMin / 60.0) * ElapsedSec;
+		const int32 RecoverInt = static_cast<int32>(FMath::Min(FMath::FloorToDouble(RecoverFloat), static_cast<double>(MAX_int32)));
+		if (RecoverInt <= 0) continue;
+		S.Current = static_cast<int32>(FMath::Min<int64>(S.Capacity, static_cast<int64>(S.Current) + RecoverInt));
+		++ChangedCells;
+		OnDemandChanged.Broadcast(S.Country, S.Industry, S.GetRatio());
 	}
+
+	UE_LOG(LogTemp, Log, TEXT("[CountryMarketManager] Offline recovery: OfflineSec=%.0f Applied=%.0f cells=%d"),
+		OfflineSeconds, ElapsedSec, ChangedCells);
 }

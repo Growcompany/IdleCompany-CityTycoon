@@ -104,10 +104,10 @@ void UPlotPurchasePanelWidget::HandleCloseClicked()
 
 bool UPlotPurchasePanelWidget::NativeOnHandleBackAction()
 {
-	if (!CGBackNav::IsTopWindow(*this))
+	if (!CGBackNav::IsTopWindow(*this)) return CGBackNav::ForwardToTopWindow(*this);
+	if (!CGBackNav::IsCloseBlockedByGuide(*this))
 	{
-		return false;
+		DeactivateWidget();
 	}
-	DeactivateWidget();
 	return true;
 }

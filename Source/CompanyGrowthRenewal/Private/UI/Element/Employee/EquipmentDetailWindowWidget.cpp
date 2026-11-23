@@ -38,6 +38,11 @@ UWidget* UEquipmentDetailWindowWidget::GetPrimaryButtonWidget() const
 	return DetailPrimaryButton.Get();
 }
 
+UWidget* UEquipmentDetailWindowWidget::GetDetailDock() const
+{
+	return DetailDock.Get();
+}
+
 void UEquipmentDetailWindowWidget::SetDockOffset(float RightOffset)
 {
 	bStandalonePresentation = true;

@@ -27,18 +27,21 @@
 #include "Manager/TableManagerSubsystem.h"
 #include "Manager/UIManagerSubsystem.h"
 #include "Manager/OfficeStageProgressManager.h"
+#include "Manager/MissionManagerSubsystem.h"
 #include "Enum/ProjectLifecycle.h"
 #include "UI/UIBase.h"
-#include "UI/Panel/InGameLayerWidget.h"
 #include "Player/Components/InteractableDragPolicy.h"
 #include "UI/Panel/FactoryPanelWidget.h"
+#include "UI/Panel/PlotPurchasePanelWidget.h"
 #include "UI/Panel/WorkstationInfoWidget.h"
 #include "UI/Panel/OfficeEmployeePanelWidget.h"
 #include "Enum/WidgetType.h"
 #include "Global/GlobalUtilFunctions.h"
 #include "TimerManager.h"
 #include "Entity/Plot/CityPlotActor.h"
+#include "Blueprint/SlateBlueprintLibrary.h"
 #include "Blueprint/WidgetLayoutLibrary.h"
+#include "Components/Widget.h"
 
 namespace
 {
@@ -168,6 +171,20 @@ void UInteractableInputHandler::OnInteractionStarted(const FInputActionValue& Va
         return;
 
     SavedTouchAbsolutePos = UGlobalUtilFunctions::GetPointerAbsolutePosition();
+	if (SavedTouchAbsolutePos.IsNearlyZero())
+	{
+		// 짧은 탭은 처리 시점에 이미 뗀 상태라 포인터 조회가 (0,0) 이다 — 이번 누름 이벤트 위치로 대신한다.
+		USlateBlueprintLibrary::ScreenToWidgetAbsolute(this, CoordinateUtils::GetLastTouchEventPosition(), SavedTouchAbsolutePos);
+	}
+	if (IsPressInsidePlotPurchasePanel(GetActivePlotPurchasePanel()))
+	{
+		// The card body can pass hit testing through to the world; skip actor press side effects.
+		LastHitActor = nullptr;
+		bIsDragging = false;
+		bHasPressScreenPosition = false;
+		SavedTouchScreenPos = CoordinateUtils::GetLastTouchEventPosition();
+		return;
+	}
 
     // 터치 위치 저장
     FVector2D screenPos = CoordinateUtils::GetLastTouchEventPosition();
@@ -183,14 +200,13 @@ void UInteractableInputHandler::OnInteractionStarted(const FInputActionValue& Va
         SavedTouchScreenPos = screenPos;
         SavedTouchWorldPos = worldPos;
 
-        // 월드 탭 지점 링 리플 (UI 클릭은 이 핸들러까지 안 옴 — 버튼은 자체 펀치 피드백)
-        // 위치는 위젯이 직접 취득 — screenPos 는 물리픽셀이라 DPI 불일치 (CLAUDE.md 좌표 규칙)
-        if (UUIManagerSubsystem* UIMgr = GetWorld()->GetGameInstance()->GetSubsystem<UUIManagerSubsystem>())
+        // 월드 탭 지점 링 (UI 클릭은 이 핸들러까지 안 옴 — 버튼은 자체 펀치 피드백).
+        // 위치는 위에서 구한 절대좌표를 넘긴다 — screenPos 는 물리픽셀이라 DPI 불일치이고,
+        // 지금 포인터를 다시 읽으면 이미 뗀 짧은 탭에서 (0,0)이 나와 링이 화면 구석에 뜬다
+        UUIManagerSubsystem* UIMgr = GetWorld()->GetGameInstance()->GetSubsystem<UUIManagerSubsystem>();
+        if (UIMgr && !SavedTouchAbsolutePos.IsNearlyZero())
         {
-            if (UInGameLayerWidget* InGame = UIMgr->GetInGameLayer())
-            {
-                InGame->SpawnTapRing();
-            }
+            UIMgr->SpawnTapRing(SavedTouchAbsolutePos);
         }
     }
 
@@ -248,7 +264,6 @@ void UInteractableInputHandler::OnInteractionStarted(const FInputActionValue& Va
             Owner->MovementInputHandler->ReleaseDragMoveIMC();  // 카메라 드래그 해제
             Owner->PlacementHandler->InitPlacementIMC();         // 배치 활성화
             Owner->PlacementHandler->StartDragging();            // 드래그 시작
-            GEngine->AddOnScreenDebugMessage(-1, 5.0f, FColor::Green, TEXT("Placement target clicked"));
             UE_LOG(LogTemp, Log, TEXT("Placement target clicked"));
         }
         else
@@ -268,7 +283,12 @@ void UInteractableInputHandler::OnInteractionStarted(const FInputActionValue& Va
             // 방문 모드에서는 모든 인터랙션 차단
             if (UCGGameInstance* GI = UCGGameInstance::GetInstance())
             {
-                if (GI->IsVisitMode()) return;
+                if (GI->IsVisitMode())
+                {
+                    // 뗄 때 OnEndInteract 가 불리지 않게 대상도 비운다 (부지는 뗄 때 인수 창을 연다).
+                    LastHitActor = nullptr;
+                    return;
+                }
             }
 
             UFactoryPanelWidget* TopFactoryPanel = GetTopFactoryPanel();
@@ -297,7 +317,6 @@ void UInteractableInputHandler::OnInteractionStarted(const FInputActionValue& Va
 
             APlayerController* PC = UGameplayStatics::GetPlayerController(this, 0);
             IInputHandler::Execute_OnInteract(LastHitActor, PC);
-            GEngine->AddOnScreenDebugMessage(-1, 5.0f, FColor::Green, TEXT("Interactable clicked"));
             UE_LOG(LogTemp, Log, TEXT("Interactable clicked"));
         }
     }
@@ -396,6 +415,18 @@ void UInteractableInputHandler::OnInteractionFinish(const FInputActionValue& Val
     // 배치 드래그 상태 해제
     Owner->PlacementHandler->StopDragging();
 
+    if (ShouldCancelAircraftTap())
+    {
+        LastHitActor = nullptr;
+        bIsDragging = true;
+    }
+    EInputMode currentMode = Owner->GetPlayerController()->GetCurrentInputMode();
+	if (!bIsDragging && (currentMode == EInputMode::Normal || currentMode == EInputMode::Factory)
+		&& HandlePlotPurchasePanelTap())
+	{
+		LastHitActor = nullptr;
+	}
+
     if (FinishFactoryPress())
     {
         Owner->MovementInputHandler->InitDragMoveIMC();
@@ -403,13 +434,6 @@ void UInteractableInputHandler::OnInteractionFinish(const FInputActionValue& Val
         LastHitActor = nullptr;
         return;
     }
-
-    if (ShouldCancelAircraftTap())
-    {
-        LastHitActor = nullptr;
-        bIsDragging = true;
-    }
-    EInputMode currentMode = Owner->GetPlayerController()->GetCurrentInputMode();
 
     if (LastHitActor && LastHitActor->GetClass()->ImplementsInterface(UInputHandler::StaticClass()))
     {
@@ -456,19 +480,24 @@ void UInteractableInputHandler::OnInteractionCanceled(const FInputActionValue& V
 	if (FinishEmployeeCarryPress()) return;
     UE_LOG(LogTemp, Verbose, TEXT("[OnInteractionCanceled] Quick release - 0.2 second"));
 
-    if (FinishFactoryPress())
-    {
-        bIsDragging = false;
-        LastHitActor = nullptr;
-        return;
-    }
-
     if (ShouldCancelAircraftTap())
     {
         LastHitActor = nullptr;
         bIsDragging = true;
     }
     EInputMode currentMode = Owner->GetPlayerController()->GetCurrentInputMode();
+	if (!bIsDragging && (currentMode == EInputMode::Normal || currentMode == EInputMode::Factory)
+		&& HandlePlotPurchasePanelTap())
+	{
+		LastHitActor = nullptr;
+	}
+
+    if (FinishFactoryPress())
+    {
+        bIsDragging = false;
+        LastHitActor = nullptr;
+        return;
+    }
 
     // Interactable 객체 처리
     if (LastHitActor && LastHitActor->ActorHasTag("Interactable"))
@@ -509,6 +538,13 @@ void UInteractableInputHandler::OnInteractionCanceled(const FInputActionValue& V
     // 정리
     bIsDragging = false;
     LastHitActor = nullptr;
+}
+
+void UInteractableInputHandler::OnMultiTouchGestureReleased()
+{
+    // 드래그로 끝난 누름과 같은 해제 경로 — 생산 홀드·배치 드래그 정리는 유지하고 건물 패널·탭 이동은 막는다.
+    bIsDragging = true;
+    OnInteractionFinish(FInputActionValue());
 }
 
 bool UInteractableInputHandler::ShouldCancelAircraftTap() const
@@ -576,7 +612,6 @@ void UInteractableInputHandler::OnTapCompleted(const FInputActionValue& Value)
             Owner->PlacementHandler->TrackMovePlacement(SavedTouchWorldPos);
         }
         Owner->PlacementHandler->ReleasePlacementIMC();
-        GEngine->AddOnScreenDebugMessage(-1, 5.0f, FColor::Red, TEXT("Building moved by tap!"));
         UE_LOG(LogTemp, Error, TEXT("Building moved by tap!"));
     }
 
@@ -659,6 +694,29 @@ AActor* UInteractableInputHandler::GetOverlappingActor(const FVector2D& ScreenPo
         ECC_GameTraceChannel1,
         QueryParams
     );
+
+    // 강제 책상 안내에서는 그 책상 앞의 직원만 건너뛰어 손·강조·첫 탭을 맞춘다.
+    if (bHit && Cast<AOfficeworker>(HitResult.GetActor()))
+    {
+        const UMissionManagerSubsystem* DeskGuide = GetWorld()->GetGameInstance()->GetSubsystem<UMissionManagerSubsystem>();
+        const AWorkstationActorBase* GuideDesk = DeskGuide && DeskGuide->IsHardGateMission()
+            && DeskGuide->GetActiveConditionType() == EMissionConditionType::UpgradeFirstWorkstation
+            ? Cast<AWorkstationActorBase>(DeskGuide->GetCurrentSpotlightActor()) : nullptr;
+        if (GuideDesk)
+        {
+            FCollisionQueryParams BehindWorkerParams = QueryParams;
+            for (TActorIterator<AOfficeworker> It(GetWorld()); It; ++It)
+            {
+                BehindWorkerParams.AddIgnoredActor(*It);
+            }
+            FHitResult DeskBehindWorker;
+            if (GetWorld()->LineTraceSingleByChannel(DeskBehindWorker, WorldLocation, TraceEnd,
+                ECC_GameTraceChannel1, BehindWorkerParams) && DeskBehindWorker.GetActor() == GuideDesk)
+            {
+                HitResult = DeskBehindWorker;
+            }
+        }
+    }
 
     // 부지 상자는 지면 위 5m 까지 솟아 있어, 그 위에 선 건물 아래쪽을 누르면 부지가 먼저 맞는다.
     if (bHit && Cast<ACityPlotActor>(HitResult.GetActor()))
@@ -1000,6 +1058,44 @@ void UInteractableInputHandler::ResetFactoryPressState()
     FactoryPressPhase = CGRFactoryTapHoldPolicy::EPhase::None;
     SavedTouchAbsolutePos = FVector2D::ZeroVector;
     LastHitActor = nullptr;
+}
+
+UPlotPurchasePanelWidget* UInteractableInputHandler::GetActivePlotPurchasePanel() const
+{
+	UWorld* HandlerWorld = GetWorld();
+	UGameInstance* GameInstance = HandlerWorld ? HandlerWorld->GetGameInstance() : nullptr;
+	UUIManagerSubsystem* UIManager = GameInstance ? GameInstance->GetSubsystem<UUIManagerSubsystem>() : nullptr;
+	UUIBase* UIBase = UIManager ? UIManager->GetUIBase() : nullptr;
+	UPlotPurchasePanelWidget* Panel = UIBase ? Cast<UPlotPurchasePanelWidget>(UIBase->GetActiveBottomWidget()) : nullptr;
+	return IsValid(Panel) && Panel->IsActivated() ? Panel : nullptr;
+}
+
+bool UInteractableInputHandler::IsPressInsidePlotPurchasePanel(const UPlotPurchasePanelWidget* Panel) const
+{
+	// PurchaseRoot fills the bottom stack; the animated SizeBox bounds are the visible card itself.
+	const UWidget* CardSurface = IsValid(Panel) ? Panel->GetWidgetFromName(FName(TEXT("AppearSlideTarget"))) : nullptr;
+	return IsValid(CardSurface) && !SavedTouchAbsolutePos.IsNearlyZero()
+		&& CardSurface->GetCachedGeometry().IsUnderLocation(SavedTouchAbsolutePos);
+}
+
+bool UInteractableInputHandler::HandlePlotPurchasePanelTap()
+{
+	UPlotPurchasePanelWidget* Panel = GetActivePlotPurchasePanel();
+	if (!Panel)
+	{
+		return false;
+	}
+	if (IsPressInsidePlotPurchasePanel(Panel))
+	{
+		return true;
+	}
+
+	const ACityPlotActor* HitPlot = Cast<ACityPlotActor>(LastHitActor);
+	if (!HitPlot || !HitPlot->IsPurchaseDialogOpen())
+	{
+		Panel->DeactivateWidget();
+	}
+	return false;
 }
 
 UFactoryPanelWidget* UInteractableInputHandler::GetTopFactoryPanel() const

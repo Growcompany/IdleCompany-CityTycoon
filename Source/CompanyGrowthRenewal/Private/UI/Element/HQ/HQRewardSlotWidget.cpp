@@ -4,41 +4,78 @@
 #include "CommonTextBlock.h"
 #include "Components/Border.h"
 #include "Components/Image.h"
+#include "Components/PanelWidget.h"
 #include "Components/SizeBox.h"
 #include "Components/VerticalBoxSlot.h"
-#include "Engine/Texture2D.h"
-#include "Fonts/FontMeasure.h"
-#include "Framework/Application/SlateApplication.h"
-#include "Rendering/SlateRenderer.h"
+#include "Enum/WidgetType.h"
+#include "InputCoreTypes.h"
+#include "Manager/TableManagerSubsystem.h"
 #include "UI/Element/Common/IconBrushUtils.h"
+#include "UI/Element/Common/ItemTooltipWidget.h"
 
-namespace
+void UHQRewardSlotWidget::NativeConstruct()
 {
-	// UMG 는 한글을 음절 단위로 줄바꿈한다 — 폭을 넘는 이름만 두 줄 폭이 가장 고른 띄어쓰기 한 곳에서 직접 나눈다
-	FText BreakHQRewardCaption(const FText& Caption, const FSlateFontInfo& Font, float WrapWidth)
-	{
-		const FString Source = Caption.ToString();
-		if (!FSlateApplication::IsInitialized() || !Source.Contains(TEXT(" "))) return Caption;
-		const TSharedRef<FSlateFontMeasure> Measure = FSlateApplication::Get().GetRenderer()->GetFontMeasureService();
-		if (Measure->Measure(Source, Font).X <= WrapWidth) return Caption;
-
-		int32 BestSplit = INDEX_NONE;
-		float BestWidth = TNumericLimits<float>::Max();
-		for (int32 Index = 0; Index < Source.Len(); ++Index)
-		{
-			if (Source[Index] != TEXT(' ')) continue;
-			const float Wider = FMath::Max(Measure->Measure(Source.Left(Index), Font).X, Measure->Measure(Source.Mid(Index + 1), Font).X);
-			if (Wider < BestWidth)
-			{
-				BestWidth = Wider;
-				BestSplit = Index;
-			}
-		}
-		return BestSplit == INDEX_NONE ? Caption : FText::FromString(Source.Left(BestSplit) + TEXT("\n") + Source.Mid(BestSplit + 1));
-	}
+	Super::NativeConstruct();
+	// 칸 전체가 누름 영역 — 안쪽 그림·배지는 저작에서 HitTestInvisible 이다
+	SetVisibility(ESlateVisibility::Visible);
 }
 
-void UHQRewardSlotWidget::SetReward(const FHQRewardSlot& Reward, int32 RewardCountInCard, float HorizontalGap)
+void UHQRewardSlotWidget::NativeDestruct()
+{
+	if (ActiveTooltip)
+	{
+		ActiveTooltip->RemoveFromParent();
+		ActiveTooltip = nullptr;
+	}
+	Super::NativeDestruct();
+}
+
+FReply UHQRewardSlotWidget::NativeOnMouseButtonDown(const FGeometry& InGeometry, const FPointerEvent& InMouseEvent)
+{
+	// 터치는 손을 뗄 때 툴팁을 띄운다 — 누르는 순간 처리해 두어야 뗌 이벤트가 이 칸으로 온다
+	if (InMouseEvent.GetEffectingButton() == EKeys::LeftMouseButton || InMouseEvent.IsTouchEvent())
+	{
+		return FReply::Handled();
+	}
+	return Super::NativeOnMouseButtonDown(InGeometry, InMouseEvent);
+}
+
+FReply UHQRewardSlotWidget::NativeOnMouseButtonUp(const FGeometry& InGeometry, const FPointerEvent& InMouseEvent)
+{
+	if (InMouseEvent.GetEffectingButton() == EKeys::LeftMouseButton || InMouseEvent.IsTouchEvent())
+	{
+		ShowTooltip();
+		return FReply::Handled();
+	}
+	return Super::NativeOnMouseButtonUp(InGeometry, InMouseEvent);
+}
+
+void UHQRewardSlotWidget::ShowTooltip()
+{
+	if (TooltipName.IsEmpty()) return;
+
+	if (!ActiveTooltip)
+	{
+		UTableManagerSubsystem* TableMgr = GetGameInstance() ? GetGameInstance()->GetSubsystem<UTableManagerSubsystem>() : nullptr;
+		const TSubclassOf<UUserWidget> TooltipClass = TableMgr ? TableMgr->GetWidgetClass(EWidgetType::ItemTooltip) : nullptr;
+		if (!TooltipClass)
+		{
+			UE_LOG(LogTemp, Warning, TEXT("[HQRewardSlot] EWidgetType::ItemTooltip 미등록"));
+			return;
+		}
+		ActiveTooltip = CreateWidget<UItemTooltipWidget>(this, TooltipClass);
+	}
+	if (!ActiveTooltip) return;
+
+	// 보상 칸 묶음 바로 아래(레벨업 버튼 위 빈칸)에 묶음 왼쪽을 맞춰 띄운다 — 반투명 툴팁이 다른 칸을 덮지 않는다.
+	// 묶음(부모 패널)을 못 찾으면 이 칸 아래로 떨어뜨린다
+	const UPanelWidget* Block = GetParent();
+	const FGeometry& AnchorGeometry = Block ? Block->GetCachedGeometry() : GetCachedGeometry();
+	const FVector2D Anchor = AnchorGeometry.LocalToAbsolute(FVector2D(0.f, AnchorGeometry.GetLocalSize().Y));
+	ActiveTooltip->ShowAt(Anchor, TooltipName, TooltipIcon, TooltipDesc, 0, TooltipDuration, ETooltipAnchor::BelowAnchor);
+}
+
+void UHQRewardSlotWidget::SetReward(const FHQRewardSlot& Reward, int32 RewardCountInCard)
 {
 	const bool bSingle = RewardCountInCard <= 1;
 	const float Side = bSingle ? SingleTileSize : RewardCountInCard <= 3 ? FewTileSize : ManyTileSize;
@@ -46,13 +83,17 @@ void UHQRewardSlotWidget::SetReward(const FHQRewardSlot& Reward, int32 RewardCou
 	{
 		TileSize->SetWidthOverride(Side);
 		TileSize->SetHeightOverride(Side + LipHeight);
+		// 칸 둘레 투명 여백도 이 위젯의 누름 영역이다 — 작은 칸도 141 을 누를 수 있게
+		if (UVerticalBoxSlot* TileSlot = Cast<UVerticalBoxSlot>(TileSize->Slot))
+		{
+			const float PadX = FMath::Max(0.f, (MinTouchSize - Side) * 0.5f);
+			const float PadY = FMath::Max(0.f, (MinTouchSize - Side - LipHeight) * 0.5f);
+			TileSlot->SetPadding(FMargin(PadX, PadY));
+		}
 	}
 
 	switch (Reward.Style)
 	{
-	case EHQRewardSlotStyle::Industry:
-		ApplyTileBrushes(PlainFace, PlainSheen, HQIndustryPalette::RibbonTop(Reward.Accent), IndustryRimWidth, HQIndustryPalette::RibbonBottom(Reward.Accent));
-		break;
 	case EHQRewardSlotStyle::Feature:
 		ApplyTileBrushes(PlainFace, PlainSheen, FeatureRim, FeatureRimWidth, FeatureLip);
 		break;
@@ -94,20 +135,11 @@ void UHQRewardSlotWidget::SetReward(const FHQRewardSlot& Reward, int32 RewardCou
 	if (CountBadge) CountBadge->SetVisibility(Reward.Count.IsEmpty() ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
 	if (CountText) CountText->SetText(Reward.Count);
 
-	if (CaptionText)
-	{
-		FSlateFontInfo Font = CaptionText->GetFont();
-		Font.Size = bSingle ? SingleCaptionFontSize : CaptionFontSize;
-		CaptionText->SetFont(Font);
-		// 이름 상자는 WBP 의 음수 슬롯 여백만큼 칸보다 넓지만, 글자는 칸 + 칸 사이 간격 안에서만 쓴다 —
-		// 이웃 칸 이름과 맞닿지 않게. 줄바꿈 폭을 고정해야 긴 이름이 칸 폭을 밀어내지도 않는다
-		const UVerticalBoxSlot* CaptionSlot = Cast<UVerticalBoxSlot>(CaptionText->Slot);
-		const float BoxWidth = Side + 2.f * (CaptionSlot ? FMath::Max(0.f, -CaptionSlot->GetPadding().Left) : 0.f);
-		const float WrapWidth = FMath::Min(BoxWidth, Side + FMath::Max(0.f, HorizontalGap));
-		CaptionText->SetAutoWrapText(false);
-		CaptionText->SetWrapTextAt(WrapWidth);
-		CaptionText->SetText(BreakHQRewardCaption(Reward.Caption, Font, WrapWidth));
-	}
+	// 툴팁 이름 = 보상 이름 + 수량(있을 때)
+	TooltipName = Reward.Count.IsEmpty() ? Reward.Caption
+		: FText::Format(NSLOCTEXT("HQ", "RewardTooltipNameWithCount", "{0} {1}"), Reward.Caption, Reward.Count);
+	TooltipDesc = Reward.Description;
+	TooltipIcon = Reward.Icon;
 }
 
 void UHQRewardSlotWidget::ApplyTileBrushes(const FLinearColor& Face, const FLinearColor& Sheen, const FLinearColor& Rim, float RimWidth, const FLinearColor& Lip)
@@ -134,16 +166,5 @@ void UHQRewardSlotWidget::ApplyTileBrushes(const FLinearColor& Face, const FLine
 
 void UHQRewardSlotWidget::ApplyIcon(UObject* Icon, float BoxSize)
 {
-	// 텍스처는 원본 비율을 지켜 정사각 칸 안에 맞춘다 (머티리얼 아이콘은 정사각 전제)
-	FVector2D Size(BoxSize, BoxSize);
-	if (const UTexture2D* Texture = Cast<UTexture2D>(Icon))
-	{
-		const float Width = Texture->GetSurfaceWidth();
-		const float Height = Texture->GetSurfaceHeight();
-		if (Width > 0.f && Height > 0.f)
-		{
-			Size = Width >= Height ? FVector2D(BoxSize, BoxSize * Height / Width) : FVector2D(BoxSize * Width / Height, BoxSize);
-		}
-	}
-	CGIconBrush::ApplyResource(IconImage, Icon, Size);
+	CGIconBrush::ApplyResource(IconImage, Icon, CGIconBrush::FitInBox(Icon, FVector2D(BoxSize, BoxSize)));
 }

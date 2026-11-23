@@ -199,13 +199,6 @@ public:
 	UPROPERTY(BlueprintReadOnly, Category = "Workstation|Seat")
 	AOfficeworker* Occupant_1 = nullptr;
 
-	// 좌석별 슬롯 상태 (부모의 SlotStates 대신 사용)
-	UPROPERTY(BlueprintReadOnly, Category = "Workstation|State")
-	TMap<EWorkstationSlot, FSlotSkinState> SlotStates_0;
-
-	UPROPERTY(BlueprintReadOnly, Category = "Workstation|State")
-	TMap<EWorkstationSlot, FSlotSkinState> SlotStates_1;
-
 public:
 	// ==================== 부모 가상 함수 오버라이드 ====================
 
@@ -234,33 +227,16 @@ public:
 	virtual int32 GetAssignedEmployeeID(int32 SeatIndex) const override;
 	virtual int32 FindEmptyAssignmentSlot() const override;
 
-	// 의자 스킨
-	virtual bool SetChairSkin(int32 ChairIndex, FName SkinID) override;
-	virtual bool SetAllChairsSkin(FName SkinID) override;
-	virtual FName GetChairSkinID(int32 ChairIndex) const override;
+	// 의자 메시
 	virtual void SetChairMesh(int32 ChairIndex, UStaticMesh* NewMesh) override;
 
-	// 슬롯 스킨 - 모든 좌석에 적용
-	virtual bool SetSlotSkin(EWorkstationSlot Slot, FName SkinID) override;
-	virtual bool IsSlotActive(EWorkstationSlot Slot) const override;
+	// 슬롯 메시 - 모든 좌석에 적용
 	virtual void SetSlotMesh(EWorkstationSlot Slot, UStaticMesh* NewMesh) override;
 	virtual void SetSlotVisibility(EWorkstationSlot Slot, bool bVisible) override;
 
 	virtual void AttachEquipmentToSockets() override;
 
 	// ==================== Double 전용 함수 ====================
-
-	/** 특정 좌석에만 슬롯 스킨 적용 */
-	UFUNCTION(BlueprintCallable, Category = "Workstation|Skin")
-	bool SetSlotSkinForSeat(int32 SeatIndex, EWorkstationSlot Slot, FName SkinID);
-
-	/** 특정 좌석의 슬롯 활성화 여부 */
-	UFUNCTION(BlueprintCallable, Category = "Workstation|Skin")
-	bool IsSlotActiveForSeat(int32 SeatIndex, EWorkstationSlot Slot) const;
-
-	/** 특정 좌석의 슬롯 스킨 ID */
-	UFUNCTION(BlueprintCallable, Category = "Workstation|Skin")
-	FName GetSlotSkinIDForSeat(int32 SeatIndex, EWorkstationSlot Slot) const;
 
 	/** 특정 좌석의 슬롯 메시 설정 */
 	UFUNCTION(BlueprintCallable, Category = "Workstation|Mesh")
@@ -277,8 +253,6 @@ protected:
 	// Double 전용 헬퍼 함수
 	UStaticMeshComponent* GetMeshComponentForSlotAndSeat(int32 SeatIndex, EWorkstationSlot Slot) const;
 	void ApplySetupLevelForSeat(int32 SeatIndex);
-	TMap<EWorkstationSlot, FSlotSkinState>& GetSlotStatesForSeat(int32 SeatIndex);
-	const TMap<EWorkstationSlot, FSlotSkinState>& GetSlotStatesForSeat(int32 SeatIndex) const;
 
 	// ========== 소켓 이름 상수 - 좌석 0 ==========
 	static const FName SocketName_Chair_0;

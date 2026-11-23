@@ -87,6 +87,11 @@ void UDrawerHeroRowWidget::SetSummary(const FText& Title, const FText& Detail)
 	}
 }
 
+UWidget* UDrawerHeroRowWidget::GetActionButtonWidget() const
+{
+	return ActionButton;
+}
+
 void UDrawerHeroRowWidget::SetAction(const FText& Label, EResourceType AmountIcon, int64 Amount)
 {
 	if (!ActionButton)
@@ -94,6 +99,11 @@ void UDrawerHeroRowWidget::SetAction(const FText& Label, EResourceType AmountIco
 		return;
 	}
 
+	ActionButton->SetVisibility(ESlateVisibility::Visible);
+	if (AutoStatusBox)
+	{
+		AutoStatusBox->SetVisibility(ESlateVisibility::Collapsed);
+	}
 	const bool bHasAmount = Amount > 0;
 	bActionEnabled = bHasAmount;
 	ActionButton->SetButtonText(Label);
@@ -103,6 +113,22 @@ void UDrawerHeroRowWidget::SetAction(const FText& Label, EResourceType AmountIco
 	ActionButton->SetCostVisible(bHasAmount);
 	ActionButton->SetEnabled(bHasAmount);
 	ApplyActionLabelInk(bHasAmount ? ActionLabelInk : DisabledLabelInk);
+}
+
+void UDrawerHeroRowWidget::SetAutoStatus(const FText& Label)
+{
+	if (ActionButton)
+	{
+		ActionButton->SetVisibility(ESlateVisibility::Collapsed);
+	}
+	if (AutoStatusBox)
+	{
+		AutoStatusBox->SetVisibility(Label.IsEmpty() ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
+	}
+	if (AutoStatusText)
+	{
+		AutoStatusText->SetText(Label);
+	}
 }
 
 void UDrawerHeroRowWidget::SetFacilityTile(UTexture2D* Icon, FLinearColor TileColor)

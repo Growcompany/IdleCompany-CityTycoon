@@ -29,6 +29,7 @@ public:
 	UWidget* GetAttendanceTileWidget() const;
 	UWidget* GetMailboxTileWidget() const;
 	UWidget* GetQuestTileWidget() const;
+	UWidget* GetSkylineTileWidget() const;
 
 	// PanelIntro "MenuPanel" — 자동 재생은 ShouldPlay 가 막으므로 튜토리얼이 명시적으로 부른다(본 적 있어도 재생). 재생 중이거나 시작되면 true
 	bool PlayPanelIntro();
@@ -73,13 +74,13 @@ protected:
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
 	TObjectPtr<UMenuTileWidget> ProfileTile = nullptr;
 
-	// 4번째 그룹 "도전" — 사이드 컨텐츠 공통 축 2칸 (스카이라인 · 콜라보 개발). 사내 활동 허브 타일은 2026-09-25 폐기.
-	// 표시명은 DT/WBP 문자열이고 식별자(Fusion*)는 그대로 둔다 — 코드 키와 표시명은 갈라도 된다.
+	// 4번째 그룹 "도전" — 사이드 컨텐츠 공통 축 (스카이라인).
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
 	TObjectPtr<UMenuTileWidget> SkylineTile = nullptr;
 
-	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
-	TObjectPtr<UMenuTileWidget> FusionTile = nullptr;
+	// 재출시 관리 창을 여는 타일
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
+	TObjectPtr<UMenuTileWidget> RerunTile = nullptr;
 
 
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
@@ -117,4 +118,8 @@ private:
 
 	void HandlePanelIntroFinished();
 	TWeakObjectPtr<class UPanelIntroOverlayWidget> PanelIntroOverlay;
+
+	// 스카이라인 해금 뒤 첫 메뉴에서 1회 — 시트 등장 애니 중엔 맨 위 창이 아니라 재시도한다
+	void TryPlaySkylineIntro();
+	FTimerHandle SkylineIntroTimer;
 };

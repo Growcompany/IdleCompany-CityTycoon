@@ -32,6 +32,7 @@ class AGachaCaptureStage;
 class UMaterialInstanceDynamic;
 class UMaterialInterface;
 class UGachaRevealPresentationWidget;
+class UProbabilityInfoPanelWidget;
 struct FEmployeeEquipmentDefinitionRow;
 struct FEmployeeEquipmentDialogView;
 struct FGachaRevealAwardContext;
@@ -180,6 +181,9 @@ private:
 	void UpdateFilterChipMaterialSize();
 	FVector2D LastSlotChipSize = FVector2D::ZeroVector;
 	FVector2D LastGradeChipSize = FVector2D::ZeroVector;
+	// 칩 크기 대상(SizeBox·면·테 × 부위/등급). 매 틱 이름으로 위젯 트리를 훑지 않도록 처음 한 번만 찾는다.
+	bool bFilterChipWidgetsCached = false;
+	TWeakObjectPtr<UWidget> FilterChipWidgets[6];
 	bool bPresentationInitialized = false;
 	bool bCompactPresentation = false;
 	UPROPERTY() TArray<TSubclassOf<UCommonButtonStyle>> NormalPresentationStyles;
@@ -193,6 +197,8 @@ private:
 	UPROPERTY() TObjectPtr<UEmployeeEquipmentManagerSubsystem> EquipmentManager;
 	UPROPERTY() TObjectPtr<UTableManagerSubsystem> TableManager;
 	UPROPERTY() TObjectPtr<UEmployeeEquipmentDialogWidget> Dialog;
+	// 공용 확률 창(뷰포트 Z120) ― 스스로 닫히면 OnClosed 가 비운다
+	UPROPERTY() TObjectPtr<UProbabilityInfoPanelWidget> OddsPanel;
 	TWeakObjectPtr<UConfirmCancelWidget> PullNotice;
 	// 드로어에서는 선택 상세를 목록 아래가 아니라 드로어 왼쪽의 독립 창으로 띄운다.
 	UPROPERTY() TObjectPtr<UEquipmentDetailWindowWidget> DetailWindow;
@@ -280,6 +286,8 @@ private:
 	void ShowPullQuote(const FEmployeeEquipmentPullQuote& Quote, int32 Count);
 	void HandleStorageForCapacity();
 	void ExecutePending();
+	// 실행 결과 처리 ― 서버 경제의 뽑기·코어 강화는 서버 소모 응답 뒤에 온다
+	void HandlePendingExecuted(EEquipmentCommand Command, FGachaRevealAwardContext Award, TSet<FName> OwnedBefore, const FEmployeeEquipmentResult& Result);
 	void EquipSelected();
 	void UnequipSelected();
 	void ToggleSelectedLock();
@@ -291,6 +299,7 @@ private:
 	void ApplyEquipmentAppearance();
 	void HideAppearance();
 	void ShowOdds();
+	void DismissOdds();
 	void ShowEffects();
 	void HandleItemClicked(UObject* Item);
 	void HandleInventoryEntryGenerated(UUserWidget& EntryWidget);

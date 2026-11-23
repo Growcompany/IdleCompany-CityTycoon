@@ -7,7 +7,6 @@
 #include "Office/DecorationTypes.h"
 #include "DecorationActor.generated.h"
 
-class UDataTable;
 class UBoxComponent;
 struct FDecorationCardTable;
 struct FDecorationData;
@@ -16,9 +15,8 @@ struct FDecorationData;
  * 모든 장식물의 베이스 클래스
  * 벽 장식, 바닥 장식, 가구 모두 이 클래스를 상속
  *
- * DataTable 패턴 사용:
- * - RowName으로 DT_DecorationCardTable에서 게임플레이 데이터 로드
- * - 동일한 RowName으로 DT_DecorationData에서 비주얼 데이터 로드
+ * DecorationCardTableRowName 이 TableManagerSubsystem 의 DT_DecorationCardTable / DT_DecorationData 조회 키다.
+ * 스폰하는 쪽(OfficeManager 복원·PlacementHandler 배치)이 조회 결과로 메시와 캐시 필드를 채운다.
  */
 UCLASS()
 class COMPANYGROWTHRENEWAL_API ADecorationActor : public AActor
@@ -48,14 +46,6 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Decoration|DataTable")
 	FName DecorationCardTableRowName;
 
-	// DecorationCardTable DataTable 참조
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Decoration|DataTable")
-	UDataTable* DecorationCardTable;
-
-	// DecorationData DataTable 참조
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Decoration|DataTable")
-	UDataTable* DecorationDataTable;
-
 	// ========== 캐시된 데이터 (런타임에 DataTable에서 로드) ==========
 
 	// 장식물 카테고리 (캐시됨)
@@ -65,22 +55,6 @@ public:
 	// 배치 가능한 표면 타입 (캐시됨)
 	UPROPERTY(BlueprintReadOnly, Category = "Decoration|Cached")
 	EDecorationSurface AllowedSurface;
-
-	// 장식물 이름 (캐시됨)
-	UPROPERTY(BlueprintReadOnly, Category = "Decoration|Cached")
-	FText DecorationName;
-
-	// 장식물 설명 (캐시됨)
-	UPROPERTY(BlueprintReadOnly, Category = "Decoration|Cached")
-	FText Description;
-
-	// 구매 가격 (캐시됨)
-	UPROPERTY(BlueprintReadOnly, Category = "Decoration|Cached")
-	int32 Price = 0;
-
-	// 해금 레벨 요구사항 (캐시됨)
-	UPROPERTY(BlueprintReadOnly, Category = "Decoration|Cached")
-	int32 UnlockLevel = 1;
 
 public:
 	// ========== 공개 함수 ==========
@@ -100,18 +74,6 @@ public:
 	// 카펫은 같은 바닥 덮개끼리만 배치 영역을 제한한다.
 	bool BlocksPlacementWith(const AActor* OtherActor) const;
 	FBox2D GetFloorFootprint(const FTransform& FloorTransform) const;
-
-	/**
-	 * 장식물이 특정 표면에 배치 가능한지 확인
-	 */
-	UFUNCTION(BlueprintCallable, Category = "Decoration")
-	bool CanPlaceOnSurface(EDecorationSurface Surface) const;
-
-	/**
-	 * 장식물이 해금되었는지 확인
-	 */
-	UFUNCTION(BlueprintCallable, Category = "Decoration")
-	bool IsUnlocked(int32 CurrentLevel) const;
 
 	/**
 	 * 배치 가능한 표면 타입 가져오기

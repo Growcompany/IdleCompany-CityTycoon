@@ -83,6 +83,13 @@ struct FCityCompanyData : public FTableRowBase
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City Company|Acq")
 	TSoftObjectPtr<UTexture2D> CompanyIcon; // 모달 아이콘/이미지
 
+	// 여러 업종을 거느린 그룹은 업종 대신 이 이름·흰 글리프로 보인다(색 = BrandColor). 비우면 Industry 의 DT_CompanyInfo.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City Company|Name")
+	FString IndustryLabelKR;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City Company|Name")
+	TSoftObjectPtr<UTexture2D> IndustryGlyph;
+
 	// 표시용 기댓값(%)
 	int32 GetEvPct() const { return (YieldMinPct + YieldMaxPct) / 2; }
 
@@ -116,4 +123,12 @@ struct FCityCompanyData : public FTableRowBase
 		const FString& Picked = Culture.Contains(TEXT("ko")) ? NameKR : NameEN;
 		return Picked.IsEmpty() ? NameEN : Picked;
 	}
+};
+
+// 회사 창 업종 칩·로고 대체·도시 지도 목록이 함께 쓰는 업종 표시. UTableManagerSubsystem::GetCityCompanyIndustryLook 이 채운다.
+struct FCityCompanyIndustryLook
+{
+	FText Name;
+	FLinearColor Accent = FLinearColor::White;
+	TSoftObjectPtr<UTexture2D> Glyph;
 };

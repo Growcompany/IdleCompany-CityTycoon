@@ -36,6 +36,36 @@ bool FEquipmentAtomicCommitTest::RunTest(const FString& Parameters)
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEquipmentReceiptRetentionTest, "CompanyGrowth.EmployeeEquipment.ReceiptRetention", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FEquipmentReceiptRetentionTest::RunTest(const FString& Parameters)
+{
+    // 리비전 1..8 영수증 중 최근 5건만 남는다
+    FEmployeeEquipmentState State;
+    TArray<FGuid> Ids;
+    for (int32 Revision = 1; Revision <= 8; ++Revision)
+    {
+        const FGuid Id = FGuid::NewGuid();
+        Ids.Add(Id);
+        FEmployeeEquipmentOperationReceipt Receipt;
+        Receipt.Result.OperationId = Id;
+        Receipt.Result.bCommitted = true;
+        Receipt.Result.Revision = Revision;
+        State.CompletedOperations.Add(Id, Receipt);
+    }
+    EmployeeEquipmentRules::PruneOperationReceipts(State, 5);
+    TestEqual(TEXT("Only the newest receipts are kept"), State.CompletedOperations.Num(), 5);
+    TestFalse(TEXT("Oldest receipt is dropped first"), State.CompletedOperations.Contains(Ids[0]));
+    TestFalse(TEXT("Third oldest receipt is dropped"), State.CompletedOperations.Contains(Ids[2]));
+    TestTrue(TEXT("Newest receipt survives"), State.CompletedOperations.Contains(Ids[7]));
+    TestTrue(TEXT("Fourth receipt is the oldest survivor"), State.CompletedOperations.Contains(Ids[3]));
+
+    // 상한 안이면 아무것도 버리지 않는다
+    EmployeeEquipmentRules::PruneOperationReceipts(State, 5);
+    TestEqual(TEXT("Pruning at the cap keeps every receipt"), State.CompletedOperations.Num(), 5);
+    TestTrue(TEXT("Default cap retains far more than one thirty-pull session"), EmployeeEquipmentRules::MaxOperationReceipts >= 100);
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEquipmentReplayStateReplacementTest, "CompanyGrowth.EmployeeEquipment.ReplayStateReplacement", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FEquipmentReplayStateReplacementTest::RunTest(const FString& Parameters)
 {
@@ -131,11 +161,13 @@ bool FEquipmentCommitPublicationTest::RunTest(const FString& Parameters)
     FEmployeeEquipmentState InitialEquipment;
     InitialEquipment.Loadouts.Add(17);
     EquipmentMgr->RestoreState(InitialEquipment);
+    // 저장 로스터는 건물별 OfficeDataMap 에 있다
+    constexpr int32 OfficeIndex = 3;
     FGameSaveData Persisted;
-    Persisted.EmployeeList = {Fired, Survivor};
+    Persisted.OfficeDataMap.FindOrAdd(OfficeIndex).EmployeeList = {Fired, Survivor};
     Persisted.EmployeeEquipmentState = InitialEquipment;
     FGameSaveData Candidate = Persisted;
-    Candidate.EmployeeList = {Survivor};
+    Candidate.OfficeDataMap.FindChecked(OfficeIndex).EmployeeList = {Survivor};
     EquipmentMgr->RemoveEmployeeFromCandidate(17, Candidate);
     bool bCommitting = false;
     int32 ChairEmployeeId = 17;
@@ -160,7 +192,7 @@ bool FEquipmentCommitPublicationTest::RunTest(const FString& Parameters)
         },
         [&](const FGameSaveData& Snapshot)
         {
-            EmployeeMgr->SetEmployeeList(Snapshot.EmployeeList);
+            EmployeeMgr->SetEmployeeList(Snapshot.OfficeDataMap.FindChecked(OfficeIndex).EmployeeList);
             EquipmentMgr->RestoreState(Snapshot.EmployeeEquipmentState);
             ChairEmployeeId = INDEX_NONE;
             TestFalse(TEXT("Nested write is rejected during application"), NestedCommit());
@@ -177,7 +209,7 @@ bool FEquipmentCommitPublicationTest::RunTest(const FString& Parameters)
     TestEqual(TEXT("Exactly one durable snapshot"), Writes, 1);
     TestEqual(TEXT("Reentrant commits never reach persistence"), NestedWrites, 0);
     TestEqual(TEXT("Exactly one final-state publication"), Publications, 1);
-    TestEqual(TEXT("Durable roster has only survivor"), Persisted.EmployeeList.Num(), 1);
+    TestEqual(TEXT("Durable roster has only survivor"), Persisted.OfficeDataMap.FindChecked(OfficeIndex).EmployeeList.Num(), 1);
     TestEqual(TEXT("Live roster has only survivor"), EmployeeMgr->GetEmployeeCount(), 1);
     TestNotNull(TEXT("Survivor remains after all callbacks"), EmployeeMgr->FindEmployee(29));
     TestFalse(TEXT("Shared commit guard released"), bCommitting);

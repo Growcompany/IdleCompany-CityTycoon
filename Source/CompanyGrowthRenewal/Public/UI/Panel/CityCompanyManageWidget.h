@@ -8,22 +8,22 @@
 
 class UTextBlock;
 class UImage;
-class UBorder;
 class UOverlay;
 class UCanvasPanel;
-class URadialProgressWidget;
+class UHorizontalBox;
 class UButton;
-class UButtonWidget;
 class UPanelHeaderWidget;
 class UCityAcquisitionManager;
 class UCoinFlyoutContainerWidget;
+class UCostActionButtonWidget;
+class UCommonButtonStyle;
 class UTexture2D;
 
 /**
  * 스카이라인 입주 회사 관리 패널 (우측 도킹).
  * UCityAcquisitionManager::OnCompanyClicked(Milking/Depleted) 에서 PushBottomClass 로 열림.
- * 다크 에디토리얼 크롬 + 라디얼 링(회수율, 상태색 블루→앰버→골드) + 3칩(인수가/누적/잔여)
- * + 초당 드립/ETA/본전 돌파 배지 + 드립 코인 연출(로고→누적 칩→레이어 머니바 착지) + 철거 버튼.
+ * 어두운 PanelHeader 띠 + 밝은 본문: 회사 줄 / 금고 카드(금고 금액 + 본전선 막대 + 아래 줄) / 요약 3칸 / 돈 받는 방법 / 상태별 버튼.
+ * 드립 코인은 로고 → 금고 금액 숫자로 날아간다.
  */
 UCLASS()
 class COMPANYGROWTHRENEWAL_API UCityCompanyManageWidget : public UCommonActivatableWidget
@@ -59,73 +59,140 @@ protected:
 	void HandlePanelIntroFinished();
 	FTimerHandle PanelIntroTimer;
 	TWeakObjectPtr<class UPanelIntroOverlayWidget> PanelIntroOverlay;
-	// 회수율 부드러운 채움 — TargetPct 로 DisplayedPct 를 매 프레임 lerp + 누적 칩 펀치 스케일
+	// 금고 금액·막대 부드러운 채움 — TargetPct 로 DisplayedPct 를 매 프레임 따라감 + 금고 금액 펀치
 	virtual void NativeTick(const FGeometry& MyGeometry, float InDeltaTime) override;
 
+	// ── 회사 줄 ──
 	// 로고 칩 아이콘 (FCityCompanyData::CompanyIcon 로드). 없으면 Collapsed.
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
 	UImage* Image_CompanyIcon;
 
-	// 본문 회사명 (plain UTextBlock — WBP에서 폰트 직접 지정)
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
 	UTextBlock* Text_CompanyName;
 
-	// "초당 +N 회수 중" 보조 라인 (Depleted 면 "회수 완료")
+	// 「회수 중」(파랑) / 「회수 완료」(금색) — 색만으로 상태를 말하지 않게 글자가 함께 바뀐다
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
+	UTextBlock* Text_StateTag;
+
+	// 상태 줄 속도 「분당 +4.89만」. 고갈이면 Collapsed.
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
 	UTextBlock* Text_DripRate;
-
-	// 라디얼 게이지 위젯 (earned / total %)
-	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
-	URadialProgressWidget* Ring_Remaining;
-
-	// 링 중앙 퍼센트 텍스트 ("60%")
-	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
-	UTextBlock* Text_Percent;
-
-	// "회수 완료까지 MM:SS" — 잔여÷초당 기대 드립. Depleted 면 Collapsed.
-	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
-	UTextBlock* Text_Eta;
-
-	// 본전 돌파 골드 배지 (회수율 >= 100% 에서만 Visible)
-	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
-	UBorder* PaidoffBorder;
-
-	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
-	UTextBlock* Text_Paidoff;
-
-	// 인수가 칩 값
-	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
-	UTextBlock* Text_Cost;
-
-	// 누적 회수 칩 값 (액센트 색으로 표시)
-	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
-	UTextBlock* Text_Earned;
-
-	// 잔여 칩 값
-	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
-	UTextBlock* Text_Remaining;
 
 	// 드립 코인 시작 앵커 (회사 로고 오버레이 중심)
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
 	UOverlay* LogoOverlay;
 
-	// 드립 코인 도착 앵커 (누적 회수 칩 중심)
+	// ── 금고 카드 ──
+	// 「다 받으면 16.3만」
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
-	UBorder* Chip2Border;
+	UTextBlock* Text_PotTotal;
+
+	// 금고 금액(큰 숫자) — 드립 코인 도착지 겸 착지 펀치 대상
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
+	UTextBlock* Text_Earned;
+
+	// 막대 — 캔버스 안 절대 배치. 비율 → 픽셀은 ApplyGauge 가 매번 다시 잰다
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
+	UCanvasPanel* GaugeCanvas;
+
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
+	UImage* GaugeTrack;
+
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
+	UImage* GaugeTrackShade;
+
+	// 10칸 눈금 — 칸은 WBP 에 고정, 이 줄의 폭만 받을 총액 길이에 맞춘다
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
+	UHorizontalBox* GaugeTickRow;
+
+	// 손해 결과면 총액~본전 구간 빗금
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
+	UOverlay* GaugeGap;
+
+	// 채움: 본전 전 = 파랑 알약 하나, 본전 넘음 = 금색 알약 위에 왼쪽만 둥근 파랑(본전까지)
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
+	UImage* GaugeFillGold;
+
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
+	UImage* GaugeFillBlue;
+
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
+	UImage* GaugeFillBlueLeft;
+
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
+	UImage* GaugeFillGloss;
+
+	// 본전 세로선(흰 테 + 선)과 위 라벨
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
+	UImage* GaugeBreakEvenRim;
+
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
+	UImage* GaugeBreakEven;
+
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
+	UTextBlock* Text_BreakEven;
+
+	// 막대 아래 왼쪽 — 본전까지 남은 돈 / 본전 초과분 / 고갈 판정
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
+	UTextBlock* Text_BreakEvenNote;
+
+	// 막대 아래 오른쪽 (시계 + Text_Eta). 고갈이면 통째로 Collapsed.
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
+	UHorizontalBox* EtaRow;
+
+	// 「다 모이기까지 2분 8초」
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
+	UTextBlock* Text_Eta;
+
+	// ── 요약 3칸 ── 1칸 = 인수 비용(라벨 고정) / 2칸 = 모이는 속도·받을 돈 / 3칸 = 아직 남은 돈·이익·손해
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
+	UTextBlock* Text_Cost;
+
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
+	UTextBlock* Text_SumLabel2;
+
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
+	UTextBlock* Text_SumValue2;
+
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
+	UTextBlock* Text_SumLabel3;
+
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
+	UTextBlock* Text_Remaining;
+
+	// ── 돈 받는 방법 상자 ── 2번 줄은 굵은 구간 때문에 세 조각
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
+	UTextBlock* Text_How1;
+
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
+	UTextBlock* Text_How2Lead;
+
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
+	UTextBlock* Text_How2Bold;
+
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
+	UTextBlock* Text_How2Tail;
 
 	// 드립 코인 연출 레이어 — 루트 최상단 풀스트레치 (팝업 위 그려지는 AddToViewport 금지 → 패널 내부 오버레이)
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
 	UCanvasPanel* EffectCanvas;
 
-	// 철거 버튼 — 캐시아웃이라 언제든 활성. 회수 중이면 확인 모달을 거친다
+	// 철거 = 금고 수령. 칩은 받는 금액이라 비용 게이트를 끈다(SetEnabled(true) + bCheckAfford=false).
+	// 회수 중이면 확인 모달을 거친다
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
-	UButtonWidget* Button_Demolish;
+	UCostActionButtonWidget* Button_Demolish;
 
-	// [보석] 남은 회수 즉시 완료 — 공용 부품 UIE_UpgradeBtn1(UCostActionButtonWidget) 재사용.
-	// 가격 칩 조판 · afford 자동 체크 · 부족 시 입력 삼킴+셰이크+부족액 토스트 · 전환 펀치가 이미 들어 있어
-	// 여기서는 SetCost 한 줄과 표시 토글만 한다. Milking 에서만 노출(고갈이면 살 게 없다).
-	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
-	class UCostActionButtonWidget* Button_SkipRecovery;
+	// [보석] 남은 회수 즉시 완료 — 공용 부품 UIE_CostActionButton 재사용(가격 칩·afford·부족 토스트 내장).
+	// Milking 에서만 노출(고갈이면 살 게 없다).
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
+	UCostActionButtonWidget* Button_SkipRecovery;
+
+	// 철거 버튼 판 색 — 회수 중 회색 / 고갈 초록. 값은 WBP 기본값(정적 스타일은 WBP 가 소유)
+	UPROPERTY(EditDefaultsOnly, Category = "CityCompanyManage")
+	TSubclassOf<UCommonButtonStyle> DemolishStyleMilking;
+
+	UPROPERTY(EditDefaultsOnly, Category = "CityCompanyManage")
+	TSubclassOf<UCommonButtonStyle> DemolishStyleDepleted;
 
 	// 공통 제목·도움말·닫기 영역
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
@@ -160,20 +227,24 @@ private:
 	UFUNCTION()
 	void HandleBackgroundClicked();
 
-	// 진행도 목표 갱신(불변 인수가/철거버튼/드립레이트는 즉시) — 최초 1회 + 드립 이벤트마다 재호출. 링/숫자는 NativeTick 이 보간.
+	// 진행도 목표 갱신 + 상태가 정하는 표시(상태 줄·요약 라벨·방법 상자·버튼) — 최초 1회 + 드립 이벤트마다.
+	// 금액·막대는 NativeTick 이 보간하며 ApplyDisplay 로 그린다.
 	void RefreshFromProgress();
 
-	// DisplayedPct 로 링/퍼센트/누적/잔여/ETA/본전 배지/링 상태색을 실제 위젯에 반영(NativeTick + 오픈 스냅에서 호출).
+	// DisplayedPct 로 금고 금액·막대·아래 줄·남은 돈을 그린다(NativeTick + 오픈 스냅).
 	void ApplyDisplay(float Pct);
+	void ApplyGauge(double Pot);
 
 	// 매니저 진행도 이벤트 핸들러 — 현재 패널 키와 일치할 때만 갱신. Earned 증가분은 코인 연출로.
 	void HandleProgressChanged(int32 ChangedKey);
 
-	// 드립 코인 1개 발사 (로고→누적 칩). 컨테이너/코인 텍스처는 첫 사용 시 lazy 생성·캐시.
-	void SpawnDripCoinFx(int64 Delta);
+	// 드립 코인 1개 발사 (로고→금고 금액). 컨테이너/코인 텍스처는 첫 사용 시 lazy 생성·캐시.
+	void SpawnDripCoinFx();
 
-	// 코인 착지 — 누적 칩 펀치 + 레이어 머니바 착지 연출 (누적 델타 일괄 정산)
+	// 코인 착지 — 금고 금액 펀치만. 돈은 철거 때 한 번에 지갑으로 가므로 머니바 연출은 없다
 	void HandleStreamCoinArrived();
+
+	void ApplyDemolishStyle(bool bDepleted);
 
 	int32 CompanyKey = 0;
 
@@ -181,17 +252,23 @@ private:
 	// 세션 시작(NativeConstruct)에만 리셋 — 풀 재사용 인스턴스가 이전 회사로 고스트를 켜지 않게 한다
 	bool bOwnsFocusTarget = false;
 
-	// 부드러운 회수율 애니메이션 — 데이터(1초 드립)는 Target 만 갱신, NativeTick 이 Displayed 를 lerp 로 추적
+	// 데이터(드립)는 Target 만 갱신, NativeTick 이 Displayed 를 따라간다
 	float DisplayedPct = 0.f;
 	float TargetPct = 0.f;
 	int64 CachedTotal = 0;   // Earned + Remaining (회사당 불변 총 회수액)
 	int64 CachedCost = 0;    // 인수가(불변)
 
+	// 고갈로 넘어가는 순간(즉시 완료·마지막 드립)은 2초 추격 대신 짧은 고정 시간으로 채운다
+	bool bQuickFill = false;
+	float QuickFillFrom = 0.f;
+	float QuickFillElapsed = 0.f;
+
 	// 드립 표시/연출 상태
 	int64 ExpectedPerSec = 0;       // 초당 기대 회수액 (Chunk × 확률)
+	FString CachedRateText;         // 「분당 +4.89만」 — 상태 줄과 요약 2칸이 같은 문자열
 	bool bDepletedCached = false;
 	int64 LastEarnedForFx = 0;      // 코인 연출용 Earned 델타 기준점
-	int64 PendingLandingDelta = 0;  // 스폰 스로틀로 코인이 생략돼도 착지 시 일괄 정산되도록 누적
+	FString DemolishChipLabel;      // 철거 칩에 마지막으로 실은 금고 표시 문자열
 
 	// 상주 드립 코인 컨테이너 (EffectCanvas 자식, 첫 사용 시 생성)
 	UPROPERTY()
@@ -200,6 +277,6 @@ private:
 	UPROPERTY()
 	UTexture2D* CachedCoinTexture = nullptr;
 
-	// 누적 회수 값 펀치 (코인 착지 시)
+	// 금고 금액 착지 펀치 (원 크기 이하로만 움직인다)
 	FScalePunchAnimation EarnedPunch;
 };

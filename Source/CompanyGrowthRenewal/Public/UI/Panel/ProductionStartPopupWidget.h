@@ -11,6 +11,8 @@
 #include "ProductionStartPopupWidget.generated.h"
 
 class UPanelWidget;
+class UScrollBox;
+class UEmptyStateWidget;
 class UButton;
 class UBorder;
 class UImage;
@@ -44,6 +46,12 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "ProductionStart")
 	void InitializeForCountry(ECountryType InCountry, int32 PreferredOrderID = 0);
 	void CloseFromBack();
+	UWidget* GetAcceptButtonWidget() const;
+
+	// 다 만들어야 받는 규칙이라 첫 제품은 최소 수량이 가장 빨리 나온다 ― 성장 안내가 「최소」를 먼저 짚을 때 쓴다
+	int32 GetSelectedQuantity() const { return CurrentQuantity; }
+	int32 GetMinQuantity() const { return MinQuantity; }
+	UWidget* GetMinQuantityButtonWidget() const;
 
 protected:
 	virtual void NativeConstruct() override;
@@ -74,8 +82,15 @@ protected:
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
 	TObjectPtr<UCommonTextBlock> OrderCountText;
 
+	// 「대한민국 공장 · 1번 라인」 ― 소제목과 한 줄로 이으면 레일 폭을 넘는다(승인 시안도 두 줄)
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
-	TObjectPtr<UWidget> EmptyStateBox;
+	TObjectPtr<UCommonTextBlock> OrderContextText;
+
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
+	TObjectPtr<UEmptyStateWidget> EmptyStateBox;
+
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
+	TObjectPtr<UScrollBox> RailScroll;
 
 	// ── 우 상세 ──
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
@@ -89,6 +104,21 @@ protected:
 
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
 	TObjectPtr<UCommonTextBlock> DetailSubText;
+
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
+	TObjectPtr<UWidget> DetailSubRow;
+
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
+	TObjectPtr<UWidget> DetailSpecialtyBox;
+
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
+	TObjectPtr<UWidget> DetailSpecialtyFlagBox;
+
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
+	TObjectPtr<UImage> DetailSpecialtyFlagImage;
+
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
+	TObjectPtr<UCommonTextBlock> DetailSpecialtyText;
 
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
 	TObjectPtr<UBorder> DetailGradeBorder;
@@ -200,12 +230,16 @@ protected:
 	UPROPERTY(EditAnywhere, Category = "Style|Button")
 	FSlateColor AcceptDisabledLabelInk = FSlateColor(FLinearColor(0.0103f, 0.0168f, 0.0296f, 1.0f)); // #1B2330
 
-	// 수량 칸 버튼(최소 · − · + · 최대) 글자 ― 못 누를 때는 흐린 잉크로 모양이 아니라 글자가 말한다
+	// 수량 칸 버튼(최소 · − · + · 최대) 글자 ― 못 누를 때는 면을 한 톤 낮추고 흐린 잉크로 말한다
 	UPROPERTY(EditAnywhere, Category = "Style|Button")
 	FSlateColor StepLabelInk = FSlateColor(FLinearColor(0.8388f, 0.8550f, 0.8714f, 1.0f));      // #ECEEF0
 
 	UPROPERTY(EditAnywhere, Category = "Style|Button")
 	FSlateColor StepDisabledLabelInk = FSlateColor(FLinearColor(0.1119f, 0.1301f, 0.1714f, 1.0f)); // #5E6573
+
+	// 못 누르는 칸 면에 곱하는 linear 색 ― 승인 시안의 회색 면 #EEF1EF 를 비활성 면 #D1D8D4 로
+	UPROPERTY(EditAnywhere, Category = "Style|Button")
+	FLinearColor StepDisabledFaceTint = FLinearColor(0.746f, 0.781f, 0.763f, 1.0f);
 
 	// 배율 칩 선택 표시 — 라디오 그룹 없이 스타일 스왑으로. CommonButtonGroupBase 는 탭 전용 규약이라
 	// 여기선 과하고, SetIsSelected 수동 토글은 클릭 타이밍과 꼬인다(카탈로그 경고).
@@ -218,9 +252,11 @@ protected:
 private:
 	ECountryType Country = ECountryType::None;
 
+	static constexpr int32 MinQuantity = 1;
+
 	// 선택된 주문. 0 = 미선택(주문서 없음)
 	int32 SelectedOrderID = 0;
-	int32 CurrentQuantity = 1;
+	int32 CurrentQuantity = MinQuantity;
 	int32 InitialPreferredOrderID = 0;
 	bool bStartingProduction = false;
 	FTimerHandle OrderRailRefreshTimerHandle;
@@ -268,7 +304,7 @@ private:
 	int32 GetSelectedMaxProducible(EResourceType& OutBottleneck, bool& bOutSupplyBound) const;
 	bool IsLineAvailable() const;
 	FText GetResourceDisplayName(EResourceType Type) const;
-	float GetEffectiveProductionTimeSec(float BaseTimePerUnitSec) const;
+	float GetEffectiveProductionTimeSec(const FProductionOrder& Order, float BaseTimePerUnitSec) const;
 
 	// 제품 입력(칩)의 표시 이름. 입력이 없거나 DT 행이 없으면 빈 FText.
 	FText GetProductInputName(const struct FProductionOrder& Order) const;

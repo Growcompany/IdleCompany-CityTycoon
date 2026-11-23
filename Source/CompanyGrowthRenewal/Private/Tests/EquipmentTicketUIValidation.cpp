@@ -1,5 +1,6 @@
 #if WITH_EDITOR
-#include "UI/Panel/EmployeeEquipmentPanelWidget.h"
+#include "UI/Panel/EquipmentGachaPanelWidget.h"
+#include "UI/Element/Employee/EmployeeEquipmentWorkspaceWidget.h"
 #include "UI/Panel/ShopPanelWidget.h"
 #include "UI/Element/Employee/EmployeeEquipmentDialogWidget.h"
 #include "UI/Element/Common/ConfirmCancelWidget.h"
@@ -50,11 +51,12 @@ struct FEquipmentTicketUIValidation
         auto Report = MakeShared<FJsonObject>();
         bool bPassed = true;
         auto Check = [&Report, &bPassed](const FString& Key, bool bValue) { Report->SetBoolField(Key, bValue); bPassed &= bValue; };
-        const auto Class = Tables->GetWidgetClass(EWidgetType::EmployeeEquipmentPanel);
-        TStrongObjectPtr<UEmployeeEquipmentPanelWidget> Panel(Class ? CreateWidget<UEmployeeEquipmentPanelWidget>(PlayWorld->GetFirstPlayerController(), Class) : nullptr);
+        // 장비 뽑기 워크스페이스의 런타임 호스트 = 장비 뽑기 창 하나
+        const auto Class = Tables->GetWidgetClass(EWidgetType::EquipmentGachaPanel);
+        TStrongObjectPtr<UEquipmentGachaPanelWidget> Panel(Class ? CreateWidget<UEquipmentGachaPanelWidget>(PlayWorld->GetFirstPlayerController(), Class) : nullptr);
         if (!Panel.IsValid()) return;
-        Panel->AddToViewport(240); Panel->ActivateWidget(); Panel->OpenWithContext(INDEX_NONE, EEquipmentWorkspaceView::Gacha);
-        auto* Host = Cast<UPanelWidget>(Panel->GetWidgetFromName(TEXT("WorkspaceHost")));
+        Panel->AddToViewport(240); Panel->ActivateWidget(); Panel->Open(INDEX_NONE);
+        auto* Host = Cast<UPanelWidget>(Panel->GetWidgetFromName(TEXT("EquipmentGachaHost")));
         auto* Work = Host && Host->GetChildrenCount() ? Cast<UEmployeeEquipmentWorkspaceWidget>(Host->GetChildAt(0)) : nullptr;
         if (!Work) { Panel->DeactivateWidget(); Panel->RemoveFromParent(); return; }
         Check(TEXT("gacha_hides_employee_controls"), Work->EmployeeSelectorRow && Work->BalanceText && Work->GachaButton

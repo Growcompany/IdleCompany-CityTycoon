@@ -8,6 +8,9 @@
 namespace DioramaPalette
 {
 	constexpr uint32 Paving = 0xC7BFB1;
+	constexpr uint32 OilSand = 0xD9BD8B;
+	constexpr uint32 OilSandLight = 0xE3CB9C;
+	constexpr uint32 OilSandShade = 0xC9A671;
 	constexpr uint32 GoldTop = 0xDDB56A;
 	constexpr uint32 GoldMid = 0xC79A50;
 	constexpr uint32 GoldLow = 0xA27638;
@@ -36,7 +39,6 @@ namespace DioramaPalette
 	constexpr uint32 Tape = 0xE9D2A3;
 	constexpr uint32 Gen = 0x5D6B80;
 	constexpr uint32 GenTop = 0x3E4756;
-	constexpr uint32 Trunk = 0x8B5A2B;
 	constexpr uint32 Roof = 0x6F7886;
 	constexpr uint32 Plinth = 0x8A95A5;
 	constexpr uint32 Agv = 0xF0A23A;
@@ -49,8 +51,6 @@ namespace DioramaPalette
 	constexpr uint32 Pipe = 0x5B6370;
 	constexpr uint32 Silo = 0xD9DEE5;
 	constexpr uint32 Tank = 0xEDEFF2;
-	constexpr uint32 Wood = 0xA8743F;
-	constexpr uint32 Pine = 0x4E8B3A;
 	constexpr uint32 Crane = 0xC94A3B;
 	constexpr uint32 Quay = 0xBFC3C8;
 	constexpr uint32 Hull = 0x2F3E5C;
@@ -70,11 +70,35 @@ enum class EDioramaRigKind : uint8
 	BeltPackets,
 	RobotArm,
 	OilPump,
+	Drill,
 	Excavator,
 	CraneTrolley,
 	Truck,
 	Ship,
 	Flare
+};
+
+struct FDioramaCargoStack
+{
+	FVector BaseUE = FVector::ZeroVector;
+	int32 Tiers = 1;
+	int32 CraneIndex = INDEX_NONE;
+};
+
+enum class EDioramaPropKind : uint8
+{
+	OilTank,
+	ProcessTower,
+	OreSilo,
+	Count
+};
+
+struct FDioramaPropDesc
+{
+	EDioramaPropKind Kind = EDioramaPropKind::OilTank;
+	FVector BaseUE = FVector::ZeroVector;
+	FVector MaxSizeUE = FVector(100.0);
+	double YawDeg = 0.0;
 };
 
 // 움직이는 부품 하나. 정지 형상과 달리 무대가 컴포넌트 하나로 만들고 Tick 에서 변환만 바꾼다.
@@ -91,7 +115,7 @@ struct FDioramaRigDesc
 	FVector PathStartUE = FVector::ZeroVector;
 	FVector PathEndUE = FVector::ZeroVector;
 	float Speed = 0.f;      // BeltPackets m/s
-	float MeshScale = 1.f;  // OilPump: original skeletal mesh length normalized to the diorama footprint
+	float MeshScale = 1.f;  // 원본 장비 메시의 디오라마 강화 배율
 	float Amplitude = 0.f;  // 흔들림 각(도) 또는 이동량(m)
 	float Period = 1.f;     // 초
 	FColor PacketColor = FColor::White;
@@ -105,6 +129,8 @@ struct FDioramaModuleBuild
 	// 시안 미터, 모듈 원점 기준 [x0,z0]-[x1,z1] (시안 r = [x0,x1,z0,z1])
 	FBox2D RectXZ = FBox2D(ForceInit);
 	FDioramaGeometry Static;
+	TArray<FDioramaPropDesc> Props;
+	TArray<FDioramaCargoStack> CargoStacks;
 	TArray<FDioramaRigDesc> Rigs;
 };
 
@@ -113,6 +139,7 @@ struct FDioramaLayoutItem
 	EDioramaModule Module = EDioramaModule::Factory;
 	FVector2D OffsetXZ = FVector2D::ZeroVector; // 시안 ox, oz (미터)
 	FBox2D RectXZ = FBox2D(ForceInit);
+	bool bOilSand = false;
 };
 
 namespace DioramaModules
@@ -129,6 +156,7 @@ namespace DioramaModules
 
 	// 항구 (DioramaPortModule.cpp)
 	FBox2D PortRect();
+	void BuildPortYard(const FDioramaPortSpec& Spec, TArray<FDioramaCargoStack>& Out);
 	void BuildPort(const FDioramaPortSpec& Spec, bool bMiniature, FDioramaModuleBuild& Out);
 
 	// 배치·땅 조각 (DioramaLayout.cpp)

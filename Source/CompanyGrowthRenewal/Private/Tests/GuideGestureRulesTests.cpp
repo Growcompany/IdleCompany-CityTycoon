@@ -15,8 +15,11 @@ bool FCGRGuideGestureRulesTest::RunTest(const FString& Parameters)
 
 	TestEqual(TEXT("M1 observation has no hold hint"), ResolveGesture(EC::CollectBricks, BrickGuide::ObserveLaborers), EGestureHintKind::None);
 	TestEqual(TEXT("M1 expansion observation has no hold hint"), ResolveGesture(EC::CollectBricks, BrickGuide::WatchExpansion), EGestureHintKind::None);
+	TestEqual(TEXT("M9 brick shortfall = Hold"), ResolveGesture(EC::RaiseBuildingFloor, RaiseFloorGuide::HoldFactory), EGestureHintKind::Hold);
+	TestEqual(TEXT("M9 shortfall close has no Hold"), ResolveGesture(EC::RaiseBuildingFloor, RaiseFloorGuide::CloseForBricks), EGestureHintKind::None);
+	TestEqual(TEXT("M9 factory hold anchor"), ResolveAnchor(EC::RaiseBuildingFloor, RaiseFloorGuide::HoldFactory), EGestureAnchorKind::BrickFactory);
 	TestEqual(TEXT("M1 boost = Hold"), ResolveGesture(EC::CollectBricks, BrickGuide::BoostLaborers), EGestureHintKind::Hold);
-	TestEqual(TEXT("M1 collection has no hold hint"), ResolveGesture(EC::CollectBricks, BrickGuide::CollectBricks), EGestureHintKind::None);
+	TestEqual(TEXT("M1 collection keeps holding"), ResolveGesture(EC::CollectBricks, BrickGuide::CollectBricks), EGestureHintKind::Hold);
 	TestEqual(TEXT("M1 OpenFactory = None"), ResolveGesture(EC::CollectBricks, BrickGuide::OpenFactory), EGestureHintKind::None);
 	TestEqual(TEXT("M2 PlaceBuilding = Drag"), ResolveGesture(EC::BuildFirstBuilding, BuildGuide::PlaceBuilding), EGestureHintKind::Drag);
 	TestEqual(TEXT("M2 PressBuild = None"), ResolveGesture(EC::BuildFirstBuilding, BuildGuide::PressBuild), EGestureHintKind::None);
@@ -30,23 +33,36 @@ bool FCGRGuideGestureRulesTest::RunTest(const FString& Parameters)
 
 	TestEqual(TEXT("Factory boost anchor"), ResolveAnchor(EC::CollectBricks, BrickGuide::BoostLaborers), EGestureAnchorKind::BrickFactory);
 	TestEqual(TEXT("Observation has no anchor"), ResolveAnchor(EC::CollectBricks, BrickGuide::ObserveLaborers), EGestureAnchorKind::None);
-	TestEqual(TEXT("Collection has no anchor"), ResolveAnchor(EC::CollectBricks, BrickGuide::CollectBricks), EGestureAnchorKind::None);
+	TestEqual(TEXT("Collection holds the factory building"), ResolveAnchor(EC::CollectBricks, BrickGuide::CollectBricks), EGestureAnchorKind::BrickFactory);
 	TestEqual(TEXT("Preview anchor"), ResolveAnchor(EC::PlaceDesks, DeskGuide::PlaceMore), EGestureAnchorKind::PlacementPreview);
 	TestEqual(TEXT("No anchor"), ResolveAnchor(EC::EnterOffice, EnterOfficeGuide::PressEnter), EGestureAnchorKind::None);
 	TestEqual(TEXT("Company Tap follows the spotlight actor"), ResolveAnchor(EC::EnterOffice, EnterOfficeGuide::ClickBuilding), EGestureAnchorKind::SpotlightActor);
 
-	TestEqual(TEXT("Observation keeps factory spotlight dim"), ResolveDimScale(EC::CollectBricks, BrickGuide::ObserveLaborers), 1.f);
-	TestEqual(TEXT("Expansion observation keeps factory spotlight dim"), ResolveDimScale(EC::CollectBricks, BrickGuide::WatchExpansion), 1.f);
-	TestEqual(TEXT("Boost keeps dim"), ResolveDimScale(EC::CollectBricks, BrickGuide::BoostLaborers), 1.f);
-	TestEqual(TEXT("Collection is free"), ResolveDimScale(EC::CollectBricks, BrickGuide::CollectBricks), 0.f);
+	TestEqual(TEXT("Factory observation has no dim"), ResolveDimScale(EC::CollectBricks, BrickGuide::ObserveLaborers), 0.f);
+	TestEqual(TEXT("Expansion observation has no dim"), ResolveDimScale(EC::CollectBricks, BrickGuide::WatchExpansion), 0.f);
+	TestEqual(TEXT("Factory hold dims the world"), ResolveDimScale(EC::CollectBricks, BrickGuide::BoostLaborers), 1.f);
+	TestEqual(TEXT("Company tap dims the world"), ResolveDimScale(EC::EnterOffice, EnterOfficeGuide::ClickBuilding), 1.f);
+	TestEqual(TEXT("Collection hold uses the timed world dim"), ResolveDimScale(EC::CollectBricks, BrickGuide::CollectBricks), 1.f);
+	TestEqual(TEXT("Factory button has no dim"), ResolveDimScale(EC::CollectBricks, BrickGuide::OpenFactory), 0.f);
 	TestEqual(TEXT("Placement dim 0"), ResolveDimScale(EC::BuildFirstBuilding, BuildGuide::PlaceBuilding), 0.f);
+	TestEqual(TEXT("Build button has no dim"), ResolveDimScale(EC::BuildFirstBuilding, BuildGuide::PressBuild), 0.f);
 	TestEqual(TEXT("Desk dim 0"), ResolveDimScale(EC::PlaceDesks, DeskGuide::Confirm), 0.f);
-	TestEqual(TEXT("Desk catalog keeps dim policy"), ResolveDimScale(EC::PlaceDesks, DeskGuide::PickDesk), 1.f);
-	TestEqual(TEXT("M6 open board keeps dim"), ResolveDimScale(EC::LaunchFirstInHouseProject, InHouseGuide::OpenBoard), 1.f);
-	TestEqual(TEXT("M6 pick uses ring only"), ResolveDimScale(EC::LaunchFirstInHouseProject, InHouseGuide::PickInHouse), 0.f);
-	TestEqual(TEXT("M6 watch uses ring only"), ResolveDimScale(EC::LaunchFirstInHouseProject, InHouseGuide::WatchStrip), 0.f);
-	TestEqual(TEXT("M6 launch uses ring only"), ResolveDimScale(EC::LaunchFirstInHouseProject, InHouseGuide::PressLaunch), 0.f);
-	TestEqual(TEXT("Other dim 1"), ResolveDimScale(EC::RecruitEmployees, RecruitGuide::PressPull), 1.f);
+	TestEqual(TEXT("Desk catalog has no dim"), ResolveDimScale(EC::PlaceDesks, DeskGuide::PickDesk), 0.f);
+	TestEqual(TEXT("Office entry button has no dim"), ResolveDimScale(EC::EnterOffice, EnterOfficeGuide::PressEnter), 0.f);
+	TestEqual(TEXT("M6 open board has no dim"), ResolveDimScale(EC::LaunchFirstInHouseProject, InHouseGuide::OpenBoard), 0.f);
+	TestEqual(TEXT("M6 launch has no dim"), ResolveDimScale(EC::LaunchFirstInHouseProject, InHouseGuide::PressLaunch), 0.f);
+	TestEqual(TEXT("Recruit pull has no dim"), ResolveDimScale(EC::RecruitEmployees, RecruitGuide::PressPull), 0.f);
+	TestEqual(TEXT("Failed launch result keeps the report visible"), ResolveDimScale(EC::LaunchFirstInHouseProject, InHouseGuide::DiscardFailed), 0.f);
+
+	TestEqual(TEXT("Derived world tap dims"), ResolveDerivedDimScale(true, false), 1.f);
+	TestEqual(TEXT("Derived world observation has no dim"), ResolveDerivedDimScale(true, true), 0.f);
+	TestEqual(TEXT("Derived button has no dim"), ResolveDerivedDimScale(false, false), 0.f);
+
+	TestEqual(TEXT("Dim is full on step entry"), ResolveTimedDimScale(0.f, 2.f), 1.f);
+	TestEqual(TEXT("Dim is half way at 1s"), ResolveTimedDimScale(1.f, 2.f), 0.5f);
+	TestEqual(TEXT("Dim is gone after 2s"), ResolveTimedDimScale(2.f, 2.f), 0.f);
+	TestEqual(TEXT("Dim stays gone"), ResolveTimedDimScale(9.f, 2.f), 0.f);
+	TestEqual(TEXT("Zero fade time never dims"), ResolveTimedDimScale(0.f, 0.f), 0.f);
 	return true;
 }
 

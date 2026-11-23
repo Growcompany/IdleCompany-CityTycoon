@@ -23,10 +23,6 @@ public class CompanyGrowthRenewal : ModuleRules
             "GameplayTags",
             // UDeveloperSettings (CGDevSettings — Project Settings 개발 시작 모드)
             "DeveloperSettings",
-            // PlayFab SDK
-            "PlayFab",
-            "PlayFabCpp",
-            "PlayFabCommon",
             // HTTP/JSON (Firebase REST API)
             "HTTP",
             "Json",
@@ -35,6 +31,8 @@ public class CompanyGrowthRenewal : ModuleRules
 
 		// Slate UI
 		PrivateDependencyModuleNames.AddRange(new string[] {"CoreUObject", "Engine", "Slate", "SlateCore", "RHI", "RenderCore", "MoviePlayer" });
+		// 모바일 프레임 제한을 화면 박자(FPlatformRHIFramePacer)로 건다
+		PrivateDependencyModuleNames.Add("ApplicationCore");
 		PrivateDependencyModuleNames.Add("Landscape");
 		PrivateDependencyModuleNames.Add("PhysicsCore");
 
@@ -50,10 +48,12 @@ public class CompanyGrowthRenewal : ModuleRules
 			PrivateDependencyModuleNames.AddRange(new string[] { "AnimGraph", "BlueprintGraph", "IKRig", "IKRigEditor", "MaterialEditor" });
 		}
 
-		// Android: UPL 로 매니페스트 후처리 (WRITE_EXTERNAL_STORAGE 에 maxSdkVersion 부여 → 부팅 저장소 권한 게이트 회피)
+		// Android: UPL 로 매니페스트 후처리(WRITE_EXTERNAL_STORAGE maxSdkVersion → 부팅 권한 게이트 회피) + Google ID 토큰 브리지(Gradle 의존성·Java·ProGuard)
 		if (Target.Platform == UnrealTargetPlatform.Android)
 		{
 			AdditionalPropertiesForReceipt.Add("AndroidPlugin", Path.Combine(ModuleDirectory, "CGR_UPL.xml"));
+			// Google ID 토큰 브리지(Platform/GoogleSignInBridge)가 FJavaWrapper(Launch/Public/Android/AndroidJNI.h)로 GameActivity 를 부른다
+			PrivateDependencyModuleNames.Add("Launch");
 		}
 
         // Uncomment if you are using online features

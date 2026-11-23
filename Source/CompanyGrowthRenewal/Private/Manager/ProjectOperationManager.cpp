@@ -1,22 +1,29 @@
 #include "Manager/ProjectOperationManager.h"
+#include "Utils/CGTimerUtils.h"
 #include "Manager/ResourceItemManager.h"
 #include "Manager/EmployeeManager.h"
 #include "Manager/SaveLoadManager.h"
+#include "Manager/FirebaseAuthSubsystem.h"
 #include "Manager/MissionManagerSubsystem.h"
+#include "Manager/OfficeStageProgressManager.h"
+#include "Manager/UIManagerSubsystem.h"
+#include "Global/GlobalUtilFunctions.h"
+#include "Manager/ItemInventoryManager.h"
 #include "TableManagerSubsystem.h"
 #include "Core/CGGameInstance.h"
 #include "Engine/World.h"
+#include "TimerManager.h"
 #include "Data/BuildingEnhancementData.h"
 #include "Entity/Building/BuildingBaseActor.h"
 #include "Manager/BuildingTraitManagerSubsystem.h"
 #include "Manager/LiveOpsSubsystem.h"
-#include "Manager/SideContentSubsystem.h"
 #include "Enum/BuildingTraitTarget.h"
 #include "Data/EmployeeStatsData.h"
 #include "Data/EmployeePotentialData.h"
 #include "Data/ProjectBoardData.h"
 #include "Data/ShippedRecord.h"
 #include "Data/TierLayout.h"
+#include "Global/CGDevSettings.h"
 
 // 이 파일에서 특성 배율을 네 군데(감쇠/수명/스프레드/금고)에 붙이므로 획득을 한 곳으로 모은다.
 // R&D 특성 — 출시 품질 배율. 품질은 등급/수익밴드/리뷰를 움직이되 출시 통과 게이트는 건드리지 않는다.
@@ -57,6 +64,11 @@ void UProjectOperationManager::Deinitialize()
 {
 	// FTSTicker 해제
 	FTSTicker::GetCoreTicker().RemoveTicker(TickDelegateHandle);
+	if (FTimerManager* Timers = CGTimer::GetLive(GetGameInstance())) Timers->ClearTimer(ServerAccelerationRetryTimer);
+	if (FTimerManager* Timers = CGTimer::GetLive(GetGameInstance())) Timers->ClearTimer(ServerRerunRetryTimer);
+	ServerAccelerationsInFlight.Empty();
+	ServerRerunsInFlight.Empty();
+	ServerRerunCallbacks.Empty();
 
 	Super::Deinitialize();
 	UE_LOG(LogTemp, Log, TEXT("[ProjectOperationManager] Deinitialized"));
@@ -97,6 +109,14 @@ FOfficeSaveData* UProjectOperationManager::GetOfficeSaveDataByBuildingID(int32 B
 	return &SaveData->GameData.OfficeDataMap.FindOrAdd(BuildingID);
 }
 
+const FOfficeSaveData* UProjectOperationManager::FindOfficeSaveDataByBuildingID(int32 BuildingID) const
+{
+	UCGGameInstance* GI = UCGGameInstance::GetInstance();
+	USaveLoadManager* SaveLoadMgr = GI ? GI->GetSubsystem<USaveLoadManager>() : nullptr;
+	const USaveGame_GameData* SaveData = SaveLoadMgr ? SaveLoadMgr->GetCurrentSaveData() : nullptr;
+	return SaveData ? SaveData->GameData.OfficeDataMap.Find(BuildingID) : nullptr;
+}
+
 // ===== Operation Start/End =====
 
 namespace
@@ -121,8 +141,10 @@ int32 UProjectOperationManager::StartOperation(const FStageProgressData& StageDa
 {
 	const FInitialOperationSetup Setup = BuildInitialOperation(StageData, BuildingID);
 	FOperationData NewOperation = Setup.Operation;
+	NewOperation.OperationId = FGuid::NewGuid();
 
 	int32 OperationIndex = ActiveOperations.Add(NewOperation);
+	RecordBestLaunch(NewOperation, StageData.CompanyType);
 	if (USaveLoadManager* SaveMgr = GetGameInstance()->GetSubsystem<USaveLoadManager>())
 	{
 		const EQualityGrade LaunchedGrade = NewOperation.QualityGrade;
@@ -226,16 +248,26 @@ void UProjectOperationManager::EndOperation(int32 OperationIndex)
 		return;
 	}
 
-	FOperationData& Operation = ActiveOperations[OperationIndex];
-	Operation.State = EOperationState::Completed;
+	ActiveOperations[OperationIndex].State = EOperationState::Completed;
+	const FOperationData CompletedData = ActiveOperations[OperationIndex];
+	const int32 BuildingID = CompletedData.BuildingID;
 
-	// 남은 저장 수익 자동 수령
-	CollectStoredRevenueByBuilding(Operation.BuildingID);
+	// 남은 저장 수익 자동 수령 — 방송·저장을 일으키므로 그 뒤에는 원소 참조를 쓰지 않고 위치를 다시 확인한다
+	CollectStoredRevenueByBuilding(BuildingID);
 
-	int32 BuildingID = Operation.BuildingID;
-	FOperationData CompletedData = Operation;
-
-	ActiveOperations.RemoveAt(OperationIndex);
+	int32 RemoveIndex = OperationIndex;
+	if (!ActiveOperations.IsValidIndex(RemoveIndex) || ActiveOperations[RemoveIndex].BuildingID != BuildingID
+		|| ActiveOperations[RemoveIndex].State != EOperationState::Completed)
+	{
+		RemoveIndex = ActiveOperations.IndexOfByPredicate([BuildingID](const FOperationData& Op)
+		{
+			return Op.BuildingID == BuildingID && Op.State == EOperationState::Completed;
+		});
+	}
+	if (RemoveIndex != INDEX_NONE)
+	{
+		ActiveOperations.RemoveAt(RemoveIndex);
+	}
 
 	OnOperationCompleted.Broadcast(BuildingID, CompletedData);
 
@@ -244,12 +276,32 @@ void UProjectOperationManager::EndOperation(int32 OperationIndex)
 
 void UProjectOperationManager::EndAllOperationsByBuilding(int32 BuildingID)
 {
+	bool bEndedAny = false;
 	for (int32 i = ActiveOperations.Num() - 1; i >= 0; i--)
 	{
 		if (ActiveOperations[i].BuildingID == BuildingID)
 		{
 			EndOperation(i);
+			bEndedAny = true;
 		}
+	}
+	if (!bEndedAny)
+	{
+		return;
+	}
+
+	// 끝낸 운영을 세이브에서도 내린다(자연 완료 OnOperationComplete 와 같은 정리). 금고 수령 저장이 종료 상태 운영을
+	// 활성으로 남기거나 이전 저장의 운영이 남은 채 앱이 꺼지면, 재시작이 그 운영을 되살린다.
+	USaveLoadManager* SaveMgr = GetGameInstance()->GetSubsystem<USaveLoadManager>();
+	USaveGame_GameData* SaveData = SaveMgr ? SaveMgr->GetCurrentSaveData() : nullptr;
+	if (FOfficeSaveData* OfficeData = SaveData ? SaveData->GameData.OfficeDataMap.Find(BuildingID) : nullptr)
+	{
+		OfficeData->bHasActiveOperation = false;
+		OfficeData->CurrentOperation = FOperationData();
+	}
+	if (SaveMgr)
+	{
+		SaveMgr->RequestDeferredSave();
 	}
 }
 
@@ -257,13 +309,48 @@ void UProjectOperationManager::EndAllOperationsByBuilding(int32 BuildingID)
 
 void UProjectOperationManager::UpdateOperations(float DeltaTime)
 {
+	// 랭킹 방문으로 내 도시를 비운 동안은 운영·재출시를 멈춘다 ― 이때 번 돈은 귀환 로드가 디스크 값으로 덮어 버리고
+	// 운영 경과만 메모리에 남는다. 멈춘 시간은 귀환 때 오프라인 정산(USaveLoadManager::SettleVisitAwayGains)이 지급한다
+	if (const UCGGameInstance* AwayInstance = Cast<UCGGameInstance>(GetGameInstance()); AwayInstance && AwayInstance->IsAwayOnVisit())
+	{
+		PendingTickPayout = 0;
+		return;
+	}
+
 	TArray<int32> CompletedIndices;
+
+	// 지금 계정이 보낼 서버 가속 저널(확정 전 가속) ― 첫 로드 뒤의 세이브 캐시에서 본다. 첫 로드 전에 부르면 세이브가 없는 첫 실행에서 매 틱 디스크 조회가 난다.
+	// 다른 계정의 저널은 보내지 않으므로(확정이 오지 않는다) 멈추지 않는다 ― 계정이 붙기 전에 돈 구간은 확정 때 지금 위치로 다시 견적해 겹치지 않는다
+	const TArray<FOperationAccelerationTransaction>* AccelerationJournals = nullptr;
+	FString JournalPid;
+	if (UCGDevSettings::IsServerEconomy() && ActiveOperations.Num() > 0)
+	{
+		USaveLoadManager* JournalSaveMgr = GetGameInstance()->GetSubsystem<USaveLoadManager>();
+		const USaveGame_GameData* JournalSaved = JournalSaveMgr && JournalSaveMgr->IsInitialLoadComplete()
+			? JournalSaveMgr->GetCurrentSaveData() : nullptr;
+		const UFirebaseAuthSubsystem* JournalAuth = GetGameInstance()->GetSubsystem<UFirebaseAuthSubsystem>();
+		JournalPid = JournalAuth ? JournalAuth->GetPid() : FString();
+		AccelerationJournals = JournalSaved && !JournalPid.IsEmpty() ? &JournalSaved->GameData.PendingOperationAccelerations : nullptr;
+	}
 
 	for (int32 i = 0; i < ActiveOperations.Num(); i++)
 	{
 		FOperationData& Operation = ActiveOperations[i];
 
 		if (Operation.State != EOperationState::Operating && Operation.State != EOperationState::Paused)
+		{
+			continue;
+		}
+
+		// 서버 가속이 확정되기 전(응답 대기·재시도 대기·재시작 뒤 재전송 전) ― 서버가 계산한 창과 겹치는 구간을 틱이 따로 지급하지 않게 멈춘다.
+		// 요청이 나가 있지 않은 재시도 대기 동안 틱이 돌면 확정 때 요청 위치부터의 창이 그 사이 지급한 구간을 한 번 더 지급한다
+		const int32 OperationBuildingID = Operation.BuildingID;
+		if (ServerAccelerationsInFlight.Contains(OperationBuildingID)
+			|| (AccelerationJournals && AccelerationJournals->ContainsByPredicate(
+				[OperationBuildingID, &JournalPid](const FOperationAccelerationTransaction& Entry)
+				{
+					return Entry.BuildingID == OperationBuildingID && Entry.Pid == JournalPid;
+				})))
 		{
 			continue;
 		}
@@ -281,6 +368,15 @@ void UProjectOperationManager::UpdateOperations(float DeltaTime)
 		OnOperationComplete(CompletedIndices[i]);
 	}
 
+	// 재출시 셋은 세이브 캐시를 읽는다 ― 첫 로드 전에 부르면 세이브가 없는 첫 실행에서 매 틱 디스크 조회와 경고가 난다
+	const USaveLoadManager* RerunSaveMgr = GetGameInstance()->GetSubsystem<USaveLoadManager>();
+	if (RerunSaveMgr && RerunSaveMgr->IsInitialLoadComplete())
+	{
+		UpdateRerunStreams(DeltaTime);
+		ProcessOfflineRerunDebt();
+		TickAutoRerun();
+	}
+
 	if (PendingTickPayout > 0)
 	{
 		// ⚠ 클래스 자신의 캐시 접근자를 쓴다. `UCGGameInstance::GetInstance()` 는 정적 포인터라
@@ -288,7 +384,7 @@ void UProjectOperationManager::UpdateOperations(float DeltaTime)
 		if (UResourceItemManager* ResourceMgr = GetResourceItemManager())
 		{
 			// 매 틱 디스크 저장 방지(bShouldSave=false) — 레벨 전환 시 SaveGameBeforeLevelTransition 이 덮는다
-			ResourceMgr->StoreResource(EResourceType::Money, PendingTickPayout, /*bShouldSave=*/false);
+			ResourceMgr->StoreRevenue(PendingTickPayout, /*bShouldSave=*/false);
 			// 튜토리얼 M7 이 이 델리게이트로 "첫 수익" 을 판정한다 — 수거 버튼이 없어져도 그대로 동작한다.
 			// 지급 성공 안에서만 방송한다. 밖이면 돈 없이 M7 이 완료된다.
 			OnRevenueCollected.Broadcast(PendingTickPayout);
@@ -328,6 +424,11 @@ float UProjectOperationManager::GetBuildingDisplayNetPerSec(int32 BuildingID) co
 		Rate *= FMath::Pow(0.5f, Op.ElapsedTime / DecayHalfLife);
 		return Rate;
 	}
+	if (IsRerunActive(BuildingID))
+	{
+		const ULiveOpsSubsystem* LiveOps = GetGameInstance()->GetSubsystem<ULiveOpsSubsystem>();
+		return GetRerunRatePerSecond(BuildingID) * (LiveOps ? LiveOps->GetRevenueMultiplierNow() : 1.0f);
+	}
 	return 0.0f;
 }
 
@@ -338,7 +439,393 @@ double UProjectOperationManager::GetCompanyNetPerSec() const
 	{
 		Sum += GetBuildingDisplayNetPerSec(Op.BuildingID);
 	}
+	// 운영 중이 아닌 건물의 재출시 수익
+	USaveLoadManager* SaveMgr = GetGameInstance()->GetSubsystem<USaveLoadManager>();
+	if (const USaveGame_GameData* SaveData = SaveMgr ? SaveMgr->GetCurrentSaveData() : nullptr)
+	{
+		TArray<int32> BuildingIDs;
+		SaveData->GameData.OfficeDataMap.GetKeys(BuildingIDs);
+		for (const int32 BuildingID : BuildingIDs)
+		{
+			if (!HasActiveOperation(BuildingID))
+			{
+				Sum += GetBuildingDisplayNetPerSec(BuildingID);
+			}
+		}
+	}
 	return Sum;
+}
+
+// ===== 재출시 =====
+
+const FBestLaunchRecord* UProjectOperationManager::GetBestLaunchRecord(int32 BuildingID) const
+{
+	const FOfficeSaveData* OfficeData = FindOfficeSaveDataByBuildingID(BuildingID);
+	return OfficeData && OfficeData->BestLaunch.IsValid() ? &OfficeData->BestLaunch : nullptr;
+}
+
+void UProjectOperationManager::RecordBestLaunch(const FOperationData& Operation, ECompanyType Industry)
+{
+	FOfficeSaveData* OfficeData = GetOfficeSaveDataByBuildingID(Operation.BuildingID);
+	if (!OfficeData)
+	{
+		return;
+	}
+	// 연달아 반복하는 운영의 초당 수익 = 한 번의 운영 평균. 건물 강화·직원 보너스는 지급 때 현재 값으로 곱한다.
+	const float Average = Operation.BaseRevenuePerSecond * Operation.GetTotalMultiplier()
+		* ComputeDecayIntegralPerSec(Operation.HalfLifeFrac);
+	if (!FMath::IsFinite(Average) || Average <= 0.0f || Average < OfficeData->BestLaunch.AverageRevenuePerSecond)
+	{
+		return;
+	}
+	OfficeData->BestLaunch.ProjectName = Operation.ProjectName;
+	OfficeData->BestLaunch.ProjectID = Operation.ProjectID;
+	OfficeData->BestLaunch.ProjectNumber = Operation.ProjectNumber;
+	OfficeData->BestLaunch.QualityGrade = Operation.QualityGrade;
+	OfficeData->BestLaunch.Industry = Industry;
+	OfficeData->BestLaunch.AverageRevenuePerSecond = Average;
+	OfficeData->BestLaunch.OperationSeconds = Operation.TotalOperationTime;
+}
+
+FName UProjectOperationManager::GetRerunConsumeReason()
+{
+	return FName(TEXT("operation.rerun"));
+}
+
+float UProjectOperationManager::GetRerunRemainingSeconds(int32 BuildingID) const
+{
+	const FOfficeSaveData* OfficeData = FindOfficeSaveDataByBuildingID(BuildingID);
+	return OfficeData ? FMath::Max(0.0f, OfficeData->RerunRemainingSeconds) : 0.0f;
+}
+
+bool UProjectOperationManager::IsRerunUnlocked() const
+{
+	const UTableManagerSubsystem* Tables = GetTableManager();
+	return Tables && Tables->IsItemUnlocked(EItemType::RerunTicket);
+}
+
+bool UProjectOperationManager::CanUseRerunTicket(int32 BuildingID, FText& OutReason, int32 Count) const
+{
+	// 해금 레벨은 DT_MenuUnlock 의 RerunTicket 행이 정한다. 행이 없으면 상점 진열과 같이 잠근다(IsItemUnlocked 가 경고).
+	if (!IsRerunUnlocked())
+	{
+		bool bUnlockRowFound = false;
+		const UTableManagerSubsystem* UnlockTables = GetTableManager();
+		const FMenuUnlockData Unlock = UnlockTables
+			? UnlockTables->GetItemUnlockData(EItemType::RerunTicket, bUnlockRowFound) : FMenuUnlockData();
+		OutReason = bUnlockRowFound
+			? FText::Format(NSLOCTEXT("Operation", "RerunLocked", "본사 Lv.{0}부터 재출시할 수 있습니다."),
+				FText::AsNumber(Unlock.RequiredHQLevel))
+			: FText::GetEmpty();
+		return false;
+	}
+	if (!GetBestLaunchRecord(BuildingID))
+	{
+		OutReason = NSLOCTEXT("Operation", "RerunNoRecord", "아직 출시한 프로젝트가 없습니다.");
+		return false;
+	}
+	if (HasActiveOperation(BuildingID))
+	{
+		OutReason = NSLOCTEXT("Operation", "RerunOperating", "운영 중에는 재출시권을 쓸 수 없습니다.");
+		return false;
+	}
+	if (UCGDevSettings::IsServerEconomy() && HasPendingServerRerun(BuildingID))
+	{
+		OutReason = NSLOCTEXT("Operation", "RerunPending", "재출시권을 처리하고 있습니다.");
+		return false;
+	}
+	const UItemInventoryManager* Items = GetGameInstance()->GetSubsystem<UItemInventoryManager>();
+	if (!Items || Count < 1 || Items->GetItemCount(EItemType::RerunTicket) < Count)
+	{
+		OutReason = NSLOCTEXT("Operation", "RerunNoTicket", "재출시권이 모자랍니다.");
+		return false;
+	}
+	OutReason = FText::GetEmpty();
+	return true;
+}
+
+float UProjectOperationManager::GetRerunRatePerSecond(int32 BuildingID) const
+{
+	const FBestLaunchRecord* Record = GetBestLaunchRecord(BuildingID);
+	UTableManagerSubsystem* TableMgr = GetTableManager();
+	if (!Record || !TableMgr)
+	{
+		return 0.0f;
+	}
+	bool bProfileFound = false;
+	const FIndustryProfileRow Profile = TableMgr->GetIndustryProfile(Record->Industry, bProfileFound);
+	if (!bProfileFound)
+	{
+		return 0.0f;
+	}
+	return Record->AverageRevenuePerSecond * FMath::Clamp(Profile.RerunRevenueScale, 0.0f, 1.0f)
+		* GetBuildingIncomeMultiplier(BuildingID) * CalculateEmployeeStatBonus(BuildingID);
+}
+
+bool UProjectOperationManager::IsRerunActive(int32 BuildingID) const
+{
+	return GetRerunState(BuildingID) == ERerunState::Running;
+}
+
+ERerunState UProjectOperationManager::GetRerunState(int32 BuildingID) const
+{
+	if (!GetBestLaunchRecord(BuildingID))
+	{
+		return ERerunState::NoRecord;
+	}
+	if (HasActiveOperation(BuildingID))
+	{
+		return ERerunState::PausedOperating;
+	}
+	// 그 사무실에서 새 프로젝트를 개발 중이면 멈춘다(남은 시간은 줄지 않는다). 개발은 사무실 안에서만 돌므로 다른 건물은 볼 필요가 없다.
+	if (IsPlayerInOffice(BuildingID))
+	{
+		const UWorld* World = GetGameInstance()->GetWorld();
+		const UOfficeStageProgressManager* StageMgr = World ? World->GetSubsystem<UOfficeStageProgressManager>() : nullptr;
+		if (StageMgr && StageMgr->IsFocusLocked())
+		{
+			return ERerunState::PausedDeveloping;
+		}
+	}
+	return GetRerunRemainingSeconds(BuildingID) > 0.0f ? ERerunState::Running : ERerunState::Idle;
+}
+
+double UProjectOperationManager::GetRerunEarnedThisRun(int32 BuildingID) const
+{
+	const FOfficeSaveData* OfficeData = FindOfficeSaveDataByBuildingID(BuildingID);
+	return OfficeData ? OfficeData->RerunEarnedThisRun : 0.0;
+}
+
+int32 UProjectOperationManager::GetMaxUsableRerunTickets(int32 BuildingID) const
+{
+	FText Reason;
+	if (!CanUseRerunTicket(BuildingID, Reason, 1))
+	{
+		return 0;
+	}
+	const UItemInventoryManager* Items = GetGameInstance()->GetSubsystem<UItemInventoryManager>();
+	USaveLoadManager* Save = GetGameInstance()->GetSubsystem<USaveLoadManager>();
+	const USaveGame_GameData* Saved = Save ? Save->GetCurrentSaveData() : nullptr;
+	const int32 Owed = Saved ? Saved->GameData.PendingOfflineRerunTickets : 0;
+	return FMath::Clamp((Items ? Items->GetItemCount(EItemType::RerunTicket) : 0) - Owed, 0, MaxRerunTicketsPerOp);
+}
+
+double UProjectOperationManager::GetRerunPreviewRevenue(int32 BuildingID, int32 Count) const
+{
+	const FBestLaunchRecord* Record = GetBestLaunchRecord(BuildingID);
+	return Record ? static_cast<double>(GetRerunRatePerSecond(BuildingID)) * Record->OperationSeconds * FMath::Max(0, Count) : 0.0;
+}
+
+void UProjectOperationManager::GetRerunBuildings(TArray<int32>& OutBuildingIDs) const
+{
+	OutBuildingIDs.Reset();
+	USaveLoadManager* Save = GetGameInstance()->GetSubsystem<USaveLoadManager>();
+	const USaveGame_GameData* Saved = Save ? Save->GetCurrentSaveData() : nullptr;
+	if (!Saved)
+	{
+		return;
+	}
+	for (const TPair<int32, FOfficeSaveData>& Pair : Saved->GameData.OfficeDataMap)
+	{
+		if (Pair.Value.BestLaunch.IsValid())
+		{
+			OutBuildingIDs.Add(Pair.Key);
+		}
+	}
+	OutBuildingIDs.Sort([this](int32 A, int32 B) { return GetRerunRatePerSecond(A) > GetRerunRatePerSecond(B); });
+}
+
+bool UProjectOperationManager::IsRerunAutoMasterEnabled() const
+{
+	USaveLoadManager* Save = GetGameInstance()->GetSubsystem<USaveLoadManager>();
+	const USaveGame_GameData* Saved = Save ? Save->GetCurrentSaveData() : nullptr;
+	return Saved && Saved->GameData.bRerunAutoEnabled;
+}
+
+void UProjectOperationManager::SetRerunAutoMasterEnabled(bool bEnabled)
+{
+	USaveLoadManager* Save = GetGameInstance()->GetSubsystem<USaveLoadManager>();
+	USaveGame_GameData* Saved = Save ? Save->GetCurrentSaveData() : nullptr;
+	if (!Saved || Saved->GameData.bRerunAutoEnabled == bEnabled)
+	{
+		return;
+	}
+	Saved->GameData.bRerunAutoEnabled = bEnabled;
+	Save->RequestDeferredSave();
+	OnRerunChanged.Broadcast(INDEX_NONE);
+}
+
+bool UProjectOperationManager::IsRerunAutoEnabled(int32 BuildingID) const
+{
+	const FOfficeSaveData* OfficeData = FindOfficeSaveDataByBuildingID(BuildingID);
+	return OfficeData && OfficeData->bRerunAuto;
+}
+
+void UProjectOperationManager::SetRerunAutoEnabled(int32 BuildingID, bool bEnabled)
+{
+	FOfficeSaveData* OfficeData = FindOfficeSaveDataByBuildingID(BuildingID) ? GetOfficeSaveDataByBuildingID(BuildingID) : nullptr;
+	if (!OfficeData || OfficeData->bRerunAuto == bEnabled)
+	{
+		return;
+	}
+	OfficeData->bRerunAuto = bEnabled;
+	if (USaveLoadManager* Save = GetGameInstance()->GetSubsystem<USaveLoadManager>())
+	{
+		Save->RequestDeferredSave();
+	}
+	OnRerunChanged.Broadcast(BuildingID);
+}
+
+bool UProjectOperationManager::WillAutoRerunContinue(int32 BuildingID) const
+{
+	return IsRerunAutoMasterEnabled() && IsRerunAutoEnabled(BuildingID) && IsRerunUnlocked()
+		&& GetMaxUsableRerunTickets(BuildingID) > 0;
+}
+
+void UProjectOperationManager::TickAutoRerun()
+{
+	const UCGGameInstance* GI = Cast<UCGGameInstance>(GetGameInstance());
+	USaveLoadManager* Save = GetGameInstance()->GetSubsystem<USaveLoadManager>();
+	const USaveGame_GameData* Saved = Save ? Save->GetCurrentSaveData() : nullptr;
+	const UItemInventoryManager* Items = GetGameInstance()->GetSubsystem<UItemInventoryManager>();
+	if (!GI || GI->IsVisitMode() || GI->IsLevelTransitionActive() || !Saved || !Items
+		|| !Saved->GameData.bRerunAutoEnabled || !IsRerunUnlocked())
+	{
+		return;
+	}
+	int32 Available = Items->GetItemCount(EItemType::RerunTicket) - Saved->GameData.PendingOfflineRerunTickets;
+	if (Available <= 0)
+	{
+		return;
+	}
+	TArray<int32> Candidates;
+	GetRerunBuildings(Candidates);
+	for (const int32 BuildingID : Candidates)
+	{
+		if (Available <= 0)
+		{
+			break;
+		}
+		if (!IsRerunAutoEnabled(BuildingID) || GetRerunState(BuildingID) != ERerunState::Idle
+			|| AutoRerunRequestsInFlight.Contains(BuildingID)
+			|| (UCGDevSettings::IsServerEconomy() && HasPendingServerRerun(BuildingID)))
+		{
+			continue;
+		}
+		AutoRerunRequestsInFlight.Add(BuildingID);
+		--Available;
+		RequestUseRerunTicket(BuildingID, 1, FOnRerunTicketUsed::CreateWeakLambda(this, [this, BuildingID](bool)
+		{
+			AutoRerunRequestsInFlight.Remove(BuildingID);
+		}));
+	}
+}
+
+void UProjectOperationManager::NotifyRerunEnded(int32 BuildingID, double Earned)
+{
+	const FBestLaunchRecord* Record = GetBestLaunchRecord(BuildingID);
+	UUIManagerSubsystem* UIMgr = GetGameInstance()->GetSubsystem<UUIManagerSubsystem>();
+	if (!Record || !UIMgr)
+	{
+		return;
+	}
+	const int64 Whole = FMath::Max<int64>(0, static_cast<int64>(Earned));
+	UIMgr->ShowNotification(FText::Format(NSLOCTEXT("Operation", "RerunEnded", "「{0}」 재출시가 끝났습니다 · 자금 +{1}"),
+		FText::FromString(Record->ProjectName),
+		UGlobalUtilFunctions::AbbreviateNumber(Whole, ENumberAbbrevStyle::KoreanUnit, ENumberRoundMode::Floor)),
+		3.5f, ENotificationType::Success);
+}
+
+void UProjectOperationManager::UpdateRerunStreams(float DeltaTime)
+{
+	USaveLoadManager* SaveMgr = GetGameInstance()->GetSubsystem<USaveLoadManager>();
+	USaveGame_GameData* SaveData = SaveMgr ? SaveMgr->GetCurrentSaveData() : nullptr;
+	if (!SaveData)
+	{
+		return;
+	}
+	const ULiveOpsSubsystem* LiveOps = GetGameInstance()->GetSubsystem<ULiveOpsSubsystem>();
+	const float HotMult = LiveOps ? LiveOps->GetRevenueMultiplierNow() : 1.0f;
+
+	// 키 복사 ― 배율 조회와 방송이 순회 중인 맵을 건드려도 안전하게
+	TArray<int32> BuildingIDs;
+	SaveData->GameData.OfficeDataMap.GetKeys(BuildingIDs);
+	for (const int32 BuildingID : BuildingIDs)
+	{
+		if (!IsRerunActive(BuildingID))
+		{
+			continue;
+		}
+		FOfficeSaveData* RerunOffice = SaveData->GameData.OfficeDataMap.Find(BuildingID);
+		if (!RerunOffice)
+		{
+			continue;
+		}
+		const float RunSeconds = FMath::Min(DeltaTime, RerunOffice->RerunRemainingSeconds);
+		const double Revenue = static_cast<double>(GetRerunRatePerSecond(BuildingID)) * HotMult * RunSeconds;
+		RerunOffice->RerunRemainingSeconds = FMath::Max(0.0f, RerunOffice->RerunRemainingSeconds - RunSeconds);
+		if (FMath::IsFinite(Revenue) && Revenue > 0.0)
+		{
+			RerunOffice->RerunEarnedThisRun += Revenue;
+		}
+		const FOperationTickPayout Payout = ResolveOperationTickPayout(
+			/*bPlayerInOffice=*/false, RerunPendingPayout.FindRef(BuildingID), Revenue);
+		RerunPendingPayout.Add(BuildingID, Payout.NewPending);
+		if (RerunOffice->RerunRemainingSeconds <= 0.0f)
+		{
+			// 자동으로 이어지지 않으면 이번 재출시에 번 돈을 알리고 비운다
+			if (!WillAutoRerunContinue(BuildingID))
+			{
+				const double Earned = RerunOffice->RerunEarnedThisRun;
+				RerunOffice->RerunEarnedThisRun = 0.0;
+				NotifyRerunEnded(BuildingID, Earned);
+			}
+			// 끝난 사실을 표시와 저장에 반영한다
+			OnExpectedRevenueChanged.Broadcast(BuildingID, 0.0f);
+			OnRerunChanged.Broadcast(BuildingID);
+			if (USaveLoadManager* EndSaveMgr = GetGameInstance()->GetSubsystem<USaveLoadManager>())
+			{
+				EndSaveMgr->RequestDeferredSave();
+			}
+		}
+		if (Payout.PayoutNow <= 0)
+		{
+			continue;
+		}
+		PendingTickPayout += Payout.PayoutNow;
+		if (FOfficeSaveData* OfficeData = SaveData->GameData.OfficeDataMap.Find(BuildingID))
+		{
+			OfficeData->RecordEarnedRevenue(static_cast<double>(Payout.PayoutNow));
+		}
+		OnBuildingIncomeStreamed.Broadcast(BuildingID, Payout.PayoutNow);
+	}
+}
+
+float UProjectOperationManager::CalculateCurrentOperationRate(const FOperationData& Operation) const
+{
+	// 실제 수익 계산 — 기본 × 배율 × MarketingPower/성급 × 직원 수익보너스
+	// StatBonus 는 캐시 기반이라 tick 당 비용 O(1)
+	const float IncomeMult = GetBuildingIncomeMultiplier(Operation.BuildingID);
+	const float StatBonus = CalculateEmployeeStatBonus(Operation.BuildingID);
+	float Rate = Operation.BaseRevenuePerSecond * Operation.GetTotalMultiplier() * IncomeMult * StatBonus;
+
+
+	// 운영 수익 시간 감쇠 — 산업별 HalfLifeFrac은 운영 시작 때 DT에서 캐시한다.
+	const float HalfLifeFrac = (Operation.HalfLifeFrac > 0.0f) ? Operation.HalfLifeFrac : 0.5f;
+	const float DecayHalfLife = FMath::Max(1.0f, Operation.TotalOperationTime * HalfLifeFrac);
+	const float DecayFactor = FMath::Pow(0.5f, Operation.ElapsedTime / DecayHalfLife);
+	Rate *= DecayFactor;
+
+	// 산업 변동성 — 운영 중 시장 출렁임(금융 큼/IT 잔잔). 감쇠 곡선 위 평균보존 진동.
+	if (Operation.Volatility > 0.0f)
+	{
+		constexpr float VolatilityPeriodSec = 25.0f;
+		constexpr float TwoPi = 6.2831853f;
+		const float Osc = FMath::Sin(Operation.ElapsedTime * (TwoPi / VolatilityPeriodSec));
+		Rate *= FMath::Max(0.0f, 1.0f + Operation.Volatility * Osc);
+	}
+
+	return Rate;
 }
 
 void UProjectOperationManager::UpdateSingleOperation(FOperationData& Operation, float DeltaTime)
@@ -347,30 +834,10 @@ void UProjectOperationManager::UpdateSingleOperation(FOperationData& Operation, 
 	Operation.ElapsedTime += DeltaTime;
 	Operation.RemainingTime = FMath::Max(Operation.TotalOperationTime - Operation.ElapsedTime, 0.0f);
 
-	// 실제 수익 계산 — 기본 × 배율 × MarketingPower/성급 × 직원 수익보너스
-	// StatBonus 는 캐시 기반이라 tick 당 비용 O(1)
-	const float IncomeMult = GetBuildingIncomeMultiplier(Operation.BuildingID);
-	const float StatBonus = CalculateEmployeeStatBonus(Operation.BuildingID);
-	Operation.ActualRevenuePerSecond = Operation.BaseRevenuePerSecond * Operation.GetTotalMultiplier() * IncomeMult * StatBonus;
-
+	Operation.ActualRevenuePerSecond = CalculateCurrentOperationRate(Operation);
 	// 핫타임(라이브옵스) 배율 ― 지급 순간에만 곱한다. 저장 필드엔 절대 굽지 않는다(정산은 저장된 원 비율만 쓴다).
 	const ULiveOpsSubsystem* LiveOps = GetGameInstance()->GetSubsystem<ULiveOpsSubsystem>();
 	const float HotMult = LiveOps ? LiveOps->GetRevenueMultiplierNow() : 1.0f;
-
-	// 운영 수익 시간 감쇠 — 산업별 HalfLifeFrac은 운영 시작 때 DT에서 캐시한다.
-	const float HalfLifeFrac = (Operation.HalfLifeFrac > 0.0f) ? Operation.HalfLifeFrac : 0.5f;
-	const float DecayHalfLife = FMath::Max(1.0f, Operation.TotalOperationTime * HalfLifeFrac);
-	const float DecayFactor = FMath::Pow(0.5f, Operation.ElapsedTime / DecayHalfLife);
-	Operation.ActualRevenuePerSecond *= DecayFactor;
-
-	// 산업 변동성 — 운영 중 시장 출렁임(금융 큼/IT 잔잔). 감쇠 곡선 위 평균보존 진동.
-	if (Operation.Volatility > 0.0f)
-	{
-		constexpr float VolatilityPeriodSec = 25.0f;
-		constexpr float TwoPi = 6.2831853f;
-		const float Osc = FMath::Sin(Operation.ElapsedTime * (TwoPi / VolatilityPeriodSec));
-		Operation.ActualRevenuePerSecond *= FMath::Max(0.0f, 1.0f + Operation.Volatility * Osc);
-	}
 
 	// 실제 지급은 UpdateOperations 가 전 운영 순회를 마친 뒤 1회로 합산한다.
 	const float Revenue = Operation.ActualRevenuePerSecond * HotMult * DeltaTime;
@@ -406,7 +873,8 @@ void UProjectOperationManager::OnOperationComplete(int32 OperationIndex)
 	// 운영 완료 시 결산서 생성
 	if (ActiveOperations.IsValidIndex(OperationIndex))
 	{
-		const FOperationData& Operation = ActiveOperations[OperationIndex];
+		// 사본으로 넘긴다 — GenerateReport 의 시총 적립이 저장·방송을 돌리므로 배열 원소 참조를 그 너머로 들고 가지 않는다
+		const FOperationData Operation = ActiveOperations[OperationIndex];
 		CompletedBuildingID = Operation.BuildingID;
 		GenerateReport(Operation);
 
@@ -456,19 +924,21 @@ int64 UProjectOperationManager::CollectStoredRevenueByBuilding(int32 BuildingID,
 		return 0;
 	}
 
-	int64 CollectedAmount = static_cast<int64>(OfficeData->StoredRevenue);
+	const int64 CollectedAmount = static_cast<int64>(OfficeData->StoredRevenue);
 	if (CollectedAmount <= 0)
 	{
 		return 0;
 	}
 
+	// 금고를 지급보다 먼저 비운다. StoreResource 의 OnResourceChanged 리스너가 저장을 일으키면
+	// GameData 가 통째로 다시 대입돼 OfficeData 포인터가 무효화되므로, 이 포인터는 지급 전까지만 쓴다.
+	OfficeData->TakeStoredRevenue();
+
 	// bShouldSave=false — 아래 명시적 저장 1회가 책임 (기본값이면 수령 1탭당 전체 세이브 2회)
 	if (UResourceItemManager* ResourceMgr = GetResourceItemManager())
 	{
-		ResourceMgr->StoreResource(EResourceType::Money, CollectedAmount, /*bShouldSave=*/false);
+		ResourceMgr->StoreRevenue(CollectedAmount, /*bShouldSave=*/false);
 	}
-
-	OfficeData->TakeStoredRevenue();
 
 	OnRevenueCollected.Broadcast(CollectedAmount);
 	// 명시 수거 전용 신호 — 퀘스트 카운터는 이쪽만 듣는다(틱 적립은 초당 1회라 원장을 자동 완성시킨다)
@@ -495,7 +965,7 @@ int64 UProjectOperationManager::CollectStoredRevenueByBuilding(int32 BuildingID,
 
 float UProjectOperationManager::GetStoredRevenue(int32 BuildingID) const
 {
-	FOfficeSaveData* OfficeData = GetOfficeSaveDataByBuildingID(BuildingID);
+	const FOfficeSaveData* OfficeData = FindOfficeSaveDataByBuildingID(BuildingID);
 	return OfficeData ? OfficeData->StoredRevenue : 0.0f;
 }
 
@@ -605,8 +1075,7 @@ double UProjectOperationManager::GetTotalStoredRevenue() const
 
 	// HasAnyStoredRevenue 와 같은 순회 + 같은 접근자(GetStoredRevenue) — 조기 종료만 빼고 전부 합산한다.
 	// 대상 집합이나 접근 경로가 갈리면 "도트는 떴는데 금액이 0" 인 모순이 나온다.
-	// ⚠ 순회 중 GetStoredRevenue 가 이 맵에 FindOrAdd 를 건다 — 모든 키가 이미 존재한다는 전제로만
-	//    안전하다(엔트리를 도는 중이니 성립). 엔트리 해석 방식을 바꿀 땐 삽입=이터레이터 무효화임을 유의.
+	// GetStoredRevenue 는 Find 전용이라 순회 중 맵에 삽입하지 않는다.
 	// 남은 전제 2개: (a) 수거측과 키 집합이 같다(양쪽 다 OfficeDataMap 전 키, 필터 없음),
 	//    (b) 총액이 2^53 미만이라 double 누산에 반올림이 없다. 둘 중 하나가 깨지면 항별 일치가 깨진다.
 	double Sum = 0.0;
@@ -632,7 +1101,7 @@ float UProjectOperationManager::CalculateEmployeeStatBonus(int32 BuildingID) con
 		return *Cached;
 	}
 
-	FOfficeSaveData* OfficeData = GetOfficeSaveDataByBuildingID(BuildingID);
+	const FOfficeSaveData* OfficeData = FindOfficeSaveDataByBuildingID(BuildingID);
 	if (!OfficeData || OfficeData->EmployeeList.Num() == 0)
 	{
 		CachedStatBonus.Add(BuildingID, 1.0f);
@@ -745,8 +1214,7 @@ bool UProjectOperationManager::IsPlayerInOffice(int32 BuildingID) const
 		return false;
 	}
 
-	// 스카이라인에선 false — 적립은 MainMap 과 같은 즉시 자금 경로를 타고, 코인 연출만 빠진다(InGameLayer 부재).
-	if (!GameInstance->IsInOfficeMap() || GameInstance->GetOfficeMode() == EOfficeMode::Skyline)
+	if (!GameInstance->IsInOfficeMap())
 	{
 		return false;
 	}
@@ -865,14 +1333,6 @@ float UProjectOperationManager::GetBuildingIncomeMultiplier(int32 BuildingID) co
 	USaveGame_GameData* SaveData = SaveMgr->GetCurrentSaveData();
 	if (!SaveData) return 1.0f;
 
-	// 스카이라인 최고 층 10층당 +1% — 건물이 아니라 계정에 붙는 상시 보너스라 전 건물에 같은 값이 곱해진다.
-	// 수익 경로 세 곳이 전부 이 함수를 지나므로 여기 한 번만 곱하면 표시와 지급이 갈리지 않는다(설계 §모듈2).
-	float SkylineMult = 1.0f;
-	if (USideContentSubsystem* SideMgr = GI->GetSubsystem<USideContentSubsystem>())
-	{
-		SkylineMult = SideMgr->GetSkylineRevenueMultiplier();
-	}
-
 	for (const FBuildingEntitySaveData& B : SaveData->GameData.Buildings)
 	{
 		if (B.BuildingIndex != BuildingID) continue;
@@ -901,9 +1361,9 @@ float UProjectOperationManager::GetBuildingIncomeMultiplier(int32 BuildingID) co
 			}
 		}
 
-		return IncomeMult * RevenueTraitMultiplier * SkylineMult * ModelMultiplier;
+		return IncomeMult * RevenueTraitMultiplier * ModelMultiplier;
 	}
-	return SkylineMult;
+	return 1.0f;
 }
 
 float UProjectOperationManager::GetBuildingEnhancementMultiplier(int32 BuildingID, EBuildingEnhancementType Type) const
@@ -997,95 +1457,6 @@ float UProjectOperationManager::CalculateWarehouseCapacityAtLevel(int32 Building
 	return FMath::Max(TimeCapacity, FloorCapacity);
 }
 
-// ===== 백로그 순익 계산 =====
-
-// ===== 백로그 제품 등록 =====
-
-void UProjectOperationManager::AddBacklogProduct(const FStageProgressData& StageData, int32 BuildingID)
-{
-	FOfficeSaveData* Office = GetOfficeSaveDataByBuildingID(BuildingID);
-	if (!Office) return;
-
-	FBacklogProductEntry E;
-	E.ProjectID = StageData.ProjectID;
-	E.ProjectNumber = StageData.ProjectNumber;
-	E.CompanyType = StageData.CompanyType;
-	E.LaunchWallClock = FDateTime::UtcNow();
-
-	const float BLQuality = FMath::Clamp(StageData.CalculateQualityScore() * TraitQualityFactor(BuildingID), 0.5f, 2.0f);
-	float BLPeakMult = 1.0f, BLHalf = 0.5f, BLVol = 0.0f;
-	GetIndustryCurveKnobs(StageData.CompanyType, BLPeakMult, BLHalf, BLVol);
-	float BLLeverage = 1.0f;
-	{
-		bool bProfOK = false;
-		if (UTableManagerSubsystem* BLTableMgr = GetTableManager())
-		{
-			const FIndustryProfileRow Prof = BLTableMgr->GetIndustryProfile(StageData.CompanyType, bProfOK);
-			if (bProfOK) { BLLeverage = Prof.ReviewLeverage; }
-		}
-	}
-	// 품질 배율로 통일 (운영/결산과 동일 공식)
-	const double SpreadMult = static_cast<double>(ComputeQualityRevenueMult(QualityScoreToGrade(BLQuality), BLLeverage, GetRevenueStabilityFrac(BuildingID)));
-	E.BasePeakRevenuePerSec = static_cast<double>(CalculateBaseRevenue(StageData)) * static_cast<double>(StageData.EventRewardMultiplier) * SpreadMult * static_cast<double>(BLPeakMult);
-	// 임시 튜너블: 운영비 = 출시 peak의 10% (추후 DT/직원 비례로 교체)
-	E.OperatingCostPerSec = E.BasePeakRevenuePerSec * 0.1;
-	// AssignedEmployeeIDs는 Phase 2(종료·재배치)에서 배선 — 지금은 빈 배열
-
-	Office->BacklogProducts.Add(E);
-
-	if (USaveLoadManager* SaveMgr = GetGameInstance()->GetSubsystem<USaveLoadManager>())
-	{
-		SaveMgr->SaveGameData();
-	}
-
-	UE_LOG(LogTemp, Log, TEXT("[Backlog] +제품 PID=%d peak=%.2f cost=%.2f (총 %d개)"),
-		E.ProjectID, E.BasePeakRevenuePerSec, E.OperatingCostPerSec, Office->BacklogProducts.Num());
-}
-
-// 임시 튜너블(추후 DT_*Config 승격). 반감기 600초(10분) 가정: Lambda = ln(2)/600.
-static constexpr double BacklogDecayLambda = 0.00115524530093; // ln(2)/600
-
-double UProjectOperationManager::ComputeProductNetPerSec(const FBacklogProductEntry& E, const FDateTime& NowUtc) const
-{
-	const double Dt = FMath::Max(0.0, (NowUtc - E.LaunchWallClock).GetTotalSeconds());
-	const double Gross = E.BasePeakRevenuePerSec * FMath::Exp(-BacklogDecayLambda * Dt);
-	return FMath::Max(0.0, Gross - E.OperatingCostPerSec); // 순익 0 바닥(마이너스 없음)
-}
-
-double UProjectOperationManager::ComputeBuildingNetPerSec(int32 BuildingID, const FDateTime& NowUtc) const
-{
-	FOfficeSaveData* Office = GetOfficeSaveDataByBuildingID(BuildingID);
-	if (!Office) return 0.0;
-	double Sum = 0.0;
-	for (const FBacklogProductEntry& E : Office->BacklogProducts)
-		Sum += ComputeProductNetPerSec(E, NowUtc);
-	return Sum * static_cast<double>(GetBuildingIncomeMultiplier(BuildingID));
-}
-
-// 오프라인 누적 — 닫힌형 적분 int max(0, Peak e^{-ls} - Cost) ds over [From,To] (감쇠 정지 정책은 후속 태스크)
-double UProjectOperationManager::ComputeBuildingAccrual(int32 BuildingID, const FDateTime& FromUtc, const FDateTime& ToUtc) const
-{
-	FOfficeSaveData* Office = GetOfficeSaveDataByBuildingID(BuildingID);
-	if (!Office) return 0.0;
-	const double Mult = static_cast<double>(GetBuildingIncomeMultiplier(BuildingID));
-	double Total = 0.0;
-	for (const FBacklogProductEntry& E : Office->BacklogProducts)
-	{
-		const double Peak = E.BasePeakRevenuePerSec;
-		const double Cost = E.OperatingCostPerSec;
-		if (Peak <= Cost) continue; // 출시부터 순익 0
-		const double Tstar = FMath::Loge(Peak / Cost) / BacklogDecayLambda; // 손익분기 경과초
-		const double A = FMath::Max(0.0, (FromUtc - E.LaunchWallClock).GetTotalSeconds());
-		const double B = FMath::Max(0.0, (ToUtc   - E.LaunchWallClock).GetTotalSeconds());
-		const double Lo = FMath::Min(A, Tstar);
-		const double Hi = FMath::Min(B, Tstar);
-		if (Hi <= Lo) continue;
-		const double Integral = (Peak / BacklogDecayLambda) * (FMath::Exp(-BacklogDecayLambda * Lo) - FMath::Exp(-BacklogDecayLambda * Hi)) - Cost * (Hi - Lo);
-		Total += FMath::Max(0.0, Integral);
-	}
-	return Total * Mult;
-}
-
 // ===== Save/Load =====
 
 void UProjectOperationManager::SetActiveOperations(const TArray<FOperationData>& InOperations)
@@ -1133,15 +1504,34 @@ void UProjectOperationManager::LoadAllOperationsFromSave()
 	USaveGame_GameData* SaveData = SaveLoadMgr->GetCurrentSaveData();
 	if (!SaveData) return;
 
-	// 모든 건물의 Operation 로드
-	for (const auto& Pair : SaveData->GameData.OfficeDataMap)
+	// 모든 건물의 Operation 로드 — 틱이 도는 상태(운영 중·일시정지)만 되살린다.
+	// 운영 종료 처리 도중의 저장(금고 수령 방송)이 끝난 운영을 Completed 로 남긴 채 앱이 꺼지면 그 운영은 틱 없이 멈춰
+	// 새 프로젝트도 결산도 못 하는 상태가 된다. 결산서·금고는 운영과 별도(OfficeData)라 운영만 내려도 잃는 것이 없다.
+	bool bDroppedStaleOperation = false;
+	for (TPair<int32, FOfficeSaveData>& Pair : SaveData->GameData.OfficeDataMap)
 	{
-		if (Pair.Value.bHasActiveOperation)
+		if (!Pair.Value.bHasActiveOperation)
 		{
-			RestoreOperation(Pair.Value.CurrentOperation);
-			UE_LOG(LogTemp, Log, TEXT("[ProjectOperationManager] Loaded Operation for Building %d: %s"),
-				Pair.Key, *Pair.Value.CurrentOperation.ProjectName);
+			continue;
 		}
+		const EOperationState SavedState = Pair.Value.CurrentOperation.State;
+		if (SavedState != EOperationState::Operating && SavedState != EOperationState::Paused)
+		{
+			UE_LOG(LogTemp, Warning, TEXT("[ProjectOperationManager] Building %d 의 운영(%s, State=%d)은 진행 중이 아니라 복원하지 않고 세이브에서 내린다"),
+				Pair.Key, *Pair.Value.CurrentOperation.ProjectName, static_cast<int32>(SavedState));
+			Pair.Value.bHasActiveOperation = false;
+			Pair.Value.CurrentOperation = FOperationData();
+			bDroppedStaleOperation = true;
+			continue;
+		}
+		RestoreOperation(Pair.Value.CurrentOperation);
+		UE_LOG(LogTemp, Log, TEXT("[ProjectOperationManager] Loaded Operation for Building %d: %s"),
+			Pair.Key, *Pair.Value.CurrentOperation.ProjectName);
+	}
+
+	if (bDroppedStaleOperation)
+	{
+		SaveLoadMgr->RequestDeferredSave();
 	}
 
 	UE_LOG(LogTemp, Log, TEXT("[ProjectOperationManager] LoadAllOperationsFromSave - Total: %d"),
@@ -1200,10 +1590,8 @@ void UProjectOperationManager::AddEmployeeRevenue(int32 BuildingID, double Amoun
 
 // ===== Report =====
 
-void UProjectOperationManager::GenerateReport(const FOperationData& CompletedOperation)
+FProjectReportData UProjectOperationManager::BuildReport(const FOperationData& CompletedOperation, ECompanyType Industry) const
 {
-	FOfficeSaveData* OfficeData = GetOfficeSaveDataByBuildingID(CompletedOperation.BuildingID);
-
 	FProjectReportData Report;
 	Report.ProjectID = CompletedOperation.ProjectID;
 	Report.ProjectNumber = CompletedOperation.ProjectNumber;
@@ -1219,12 +1607,7 @@ void UProjectOperationManager::GenerateReport(const FOperationData& CompletedOpe
 	Report.TotalRevenueEarned = CompletedOperation.TotalRevenueEarned;
 	Report.TotalOperationTime = CompletedOperation.TotalOperationTime;
 
-	// 해당 빌딩의 CompanyType을 리포트에 기록 (산업별 DataTable 조회/아이콘 로드용)
-	// StageProgress.CompanyType은 SelectProject 시점부터 운영 종료 시점까지 유지됨.
-	if (OfficeData)
-	{
-		Report.CompanyType = OfficeData->StageProgress.CompanyType;
-	}
+	Report.CompanyType = Industry;
 
 	// 시가총액 계산 — QualityScore × MarketCapMultiplier 강화 배율
 	// 공식: BaseMarketCap(10000) × QualityScore × Multiplier(브랜드파워 강화)
@@ -1242,17 +1625,19 @@ void UProjectOperationManager::GenerateReport(const FOperationData& CompletedOpe
 	}
 	const int64 MarketCapGain = FMath::RoundToInt64(static_cast<double>(BaseMarketCapReward) * CompletedOperation.QualityScore * McMult * McTraitFactor);
 	Report.MarketCapGained = MarketCapGain;
+	return Report;
+}
 
-	// 즉시 지급 (결산서 확인 전에 획득되게 — 자연스러운 즉시 보상)
-	if (MarketCapGain > 0)
-	{
-		if (UResourceItemManager* ResourceMgr = GetResourceItemManager())
-		{
-			ResourceMgr->StoreResource(EResourceType::MarketCap, MarketCapGain);
-		}
-	}
+void UProjectOperationManager::GenerateReport(const FOperationData& CompletedOperation)
+{
+	FOfficeSaveData* OfficeData = GetOfficeSaveDataByBuildingID(CompletedOperation.BuildingID);
+	const FProjectReportData Report = BuildReport(CompletedOperation,
+		OfficeData ? OfficeData->StageProgress.CompanyType : ECompanyType::None);
+	const int64 MarketCapGain = Report.MarketCapGained;
 
 	// 결산서 보관 = 건물별 세이브 한 곳 (전역 캐시 없음 — 다른 건물에 들어가도 안 뜨는 근거)
+	// 아래 시총 적립의 방송이 호칭 승격 저장을 돌려 세이브 구조체를 통째로 다시 대입할 수 있으므로,
+	// OfficeData 포인터는 그 전에만 쓴다. 먼저 기록해야 그 저장에도 결산서가 실린다.
 	if (OfficeData)
 	{
 		OfficeData->bHasPendingReport = true;
@@ -1262,6 +1647,16 @@ void UProjectOperationManager::GenerateReport(const FOperationData& CompletedOpe
 	{
 		UE_LOG(LogTemp, Warning, TEXT("[ProjectOperationManager] GenerateReport - Building %d 의 OfficeSaveData 없음, 결산서 유실"),
 			CompletedOperation.BuildingID);
+	}
+
+	// 즉시 지급 (결산서 확인 전에 획득되게 — 자연스러운 즉시 보상)
+	// 저장은 유일한 호출자 OnOperationComplete 가 운영 종료 정리까지 마친 뒤 한 번 한다 ― 시총·결산서·누적매출이 같은 저장에 실린다
+	if (MarketCapGain > 0)
+	{
+		if (UResourceItemManager* ResourceMgr = GetResourceItemManager())
+		{
+			ResourceMgr->StoreResource(EResourceType::MarketCap, MarketCapGain, /*bShouldSave=*/false);
+		}
 	}
 
 	// 출시작 누적매출 — 건물·산업·프로젝트로 레코드를 특정. 재개발하면 해당 건물의 행에만 매출이 이어서 쌓인다.
@@ -1299,13 +1694,13 @@ void UProjectOperationManager::GenerateReport(const FOperationData& CompletedOpe
 
 bool UProjectOperationManager::HasPendingReport(int32 BuildingID) const
 {
-	const FOfficeSaveData* OfficeData = GetOfficeSaveDataByBuildingID(BuildingID);
+	const FOfficeSaveData* OfficeData = FindOfficeSaveDataByBuildingID(BuildingID);
 	return OfficeData && OfficeData->bHasPendingReport;
 }
 
 const FProjectReportData* UProjectOperationManager::GetPendingReport(int32 BuildingID) const
 {
-	const FOfficeSaveData* OfficeData = GetOfficeSaveDataByBuildingID(BuildingID);
+	const FOfficeSaveData* OfficeData = FindOfficeSaveDataByBuildingID(BuildingID);
 	return (OfficeData && OfficeData->bHasPendingReport) ? &OfficeData->PendingReport : nullptr;
 }
 

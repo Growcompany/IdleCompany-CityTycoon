@@ -75,16 +75,8 @@ public:
 	UPROPERTY(BlueprintReadOnly, Category = "Workstation|Level")
 	EMonitorType CurrentMonitor2Type = EMonitorType::None;
 
-	UPROPERTY(BlueprintReadOnly, Category = "Workstation|State")
-	TMap<EWorkstationSlot, FSlotSkinState> SlotStates;
-
 	UPROPERTY(BlueprintReadOnly, Category = "Workstation|Stats")
 	float WorkSpeedBonusRate = 0.0f;
-
-	// ==================== DataTable 참조 ====================
-
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Workstation|DataTable")
-	UDataTable* WorkstationItemSkinTable;
 
 public:
 	// ==================== 공통 함수 ====================
@@ -155,16 +147,7 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Workstation|Level")
 	bool TrySwapMaxVariant();
 
-	// ==================== 스킨 설정 ====================
-
-	UFUNCTION(BlueprintCallable, Category = "Workstation|Skin")
-	virtual bool SetSlotSkin(EWorkstationSlot Slot, FName SkinID);
-
-	UFUNCTION(BlueprintCallable, Category = "Workstation|Skin")
-	FName GetSlotSkinID(EWorkstationSlot Slot) const;
-
-	UFUNCTION(BlueprintCallable, Category = "Workstation|Skin")
-	virtual bool IsSlotActive(EWorkstationSlot Slot) const;
+	// ==================== 슬롯 메시 ====================
 
 	UFUNCTION(BlueprintCallable, Category = "Workstation|Mesh")
 	virtual void SetSlotMesh(EWorkstationSlot Slot, UStaticMesh* NewMesh);
@@ -234,16 +217,6 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Workstation|Assignment")
 	virtual int32 FindEmptyAssignmentSlot() const PURE_VIRTUAL(AWorkstationActorBase::FindEmptyAssignmentSlot, return -1;);
 
-	// 의자 스킨
-	UFUNCTION(BlueprintCallable, Category = "Workstation|Chair")
-	virtual bool SetChairSkin(int32 ChairIndex, FName SkinID) PURE_VIRTUAL(AWorkstationActorBase::SetChairSkin, return false;);
-
-	UFUNCTION(BlueprintCallable, Category = "Workstation|Chair")
-	virtual bool SetAllChairsSkin(FName SkinID) PURE_VIRTUAL(AWorkstationActorBase::SetAllChairsSkin, return false;);
-
-	UFUNCTION(BlueprintCallable, Category = "Workstation|Chair")
-	virtual FName GetChairSkinID(int32 ChairIndex) const PURE_VIRTUAL(AWorkstationActorBase::GetChairSkinID, return NAME_None;);
-
 	UFUNCTION(BlueprintCallable, Category = "Workstation|Chair")
 	virtual void SetChairMesh(int32 ChairIndex, UStaticMesh* NewMesh) PURE_VIRTUAL(AWorkstationActorBase::SetChairMesh, );
 
@@ -265,7 +238,6 @@ protected:
 	virtual void ApplySetupLevel() PURE_VIRTUAL(AWorkstationActorBase::ApplySetupLevel, );
 	void RecalculateStats();
 	void SaveWorkstationData();
-	FWorkstationItemSkinData* FindSkinData(FName SkinID, EWorkstationSlot Slot) const;
 	const FComputerSetupLevelData* FindSetupLevelData(EComputerSetupLevel Level) const;
 	bool ValidateAndLoadSetupMeshes(const FComputerSetupLevelData& LevelData, FString& OutError) const;
 	bool AttachToSocket(USceneComponent* Component, FName SocketName);

@@ -6,7 +6,7 @@
 #include "Enum/LootBoxRarity.h"
 #include "BuildingSkinGachaSaveData.generated.h"
 
-// 스킨 가챠 천장 카운터 (티켓 종류별 1개씩). 특성 FBuildingTraitPityData 와 동일 모델.
+// 스킨 가챠 천장 카운터 (티켓 종류별 1개씩). 특성 FBuildingTraitPityData 와 동일 모델, 규칙은 DT_GachaPityRule 의 Skin 행
 USTRUCT(BlueprintType)
 struct FBuildingSkinPityData
 {
@@ -30,12 +30,6 @@ struct FBuildingSkinPityData
 
 	void OnEpicObtained() { PullsSinceLastEpic = 0; }
 	void OnLegendaryObtained() { PullsSinceLastEpic = 0; PullsSinceLastLegendary = 0; }
-
-	// 특성과 동일 천장 상수
-	static constexpr int32 SoftPityStart = 40;
-	static constexpr int32 HardPity = 60;
-	static constexpr int32 GrandPity = 150;
-	static constexpr float SoftPityBonusPerPull = 0.02f;
 };
 
 // 스킨 가챠 글로벌 데이터 (게임 전체 1개). 일반/고급 천장 독립, 마일리지 합산.
@@ -55,9 +49,6 @@ struct FGachaSkinData
 
 	UPROPERTY(SaveGame, BlueprintReadWrite, Category = "Gacha")
 	int32 TotalPullsAllTime = 0;
-
-	static constexpr int32 MileageEpicBox = 50;
-	static constexpr int32 MileageLegendaryBox = 150;
 };
 
 // 스킨 가챠 인벤토리 (게임 전체 1개, FGameSaveData 에 포함).
@@ -86,10 +77,6 @@ struct FBuildingSkinGachaResult
 	// 천장 보장으로 떴는지 (Epic 하드 천장 or Legendary 대천장)
 	UPROPERTY(BlueprintReadWrite, Category = "Result")
 	bool bWasPityGuaranteed = false;
-
-	// 마일리지 상자 교환 결과인지
-	UPROPERTY(BlueprintReadWrite, Category = "Result")
-	bool bFromMileageBox = false;
 
 	// 해당 등급 스킨을 모두 보유 중이라 중복으로 처리(마일리지 환산)된 결과인지.
 	// true 면 ResultSkinID 는 표시용(미신규), MileageGained 만큼 마일리지 적립됨.

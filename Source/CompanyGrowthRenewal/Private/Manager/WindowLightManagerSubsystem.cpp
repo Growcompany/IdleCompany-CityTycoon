@@ -94,8 +94,9 @@ TStatId UWindowLightManagerSubsystem::GetStatId() const
 void UWindowLightManagerSubsystem::Tick(float DeltaTime)
 {
 	// 첫 시계 동기화는 즉시 처리하고, 시계 재탐색과 이후 변경 감지는 10Hz로 제한한다.
+	// MPC 로드에 실패하면 적용이 영원히 안 되므로 즉시 재시도 대상이 아니다.
 	TickAccumulator += DeltaTime;
-	if (TickAccumulator < TickInterval && (bHasAppliedMPCParameter || !CachedTimeCycleManager.IsValid()))
+	if (TickAccumulator < TickInterval && (bHasAppliedMPCParameter || !WindowLightMPC || !CachedTimeCycleManager.IsValid()))
 	{
 		return;
 	}

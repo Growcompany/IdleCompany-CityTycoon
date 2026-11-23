@@ -108,7 +108,8 @@ void UGoalTrackerRowWidget::Configure(const FGoalBoardEntry& InEntry, bool bInTr
 	if (ProgressShortText)
 	{
 		ProgressShortText->SetText(ProgressValue);
-		ProgressShortText->SetVisibility(bHasProgress ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+		// 펼친 행은 막대 아래 ProgressLongText 가 같은 숫자를 보여 주므로, 제목 줄 폭을 제목에 돌려준다.
+		ProgressShortText->SetVisibility(bHasProgress && !bInExpanded ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
 	}
 	if (ProgressLongText)
 	{

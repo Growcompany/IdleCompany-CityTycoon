@@ -1,4 +1,5 @@
 #include "Manager/OfficeStageProgressManager.h"
+#include "Utils/CGTimerUtils.h"
 #include "Manager/ProjectTraitEventHandler.h"
 #include "Data/BuildingEnhancementData.h"
 #include "Data/EmployeePotentialData.h"
@@ -16,6 +17,7 @@
 #include "Manager/TableManagerSubsystem.h"
 #include "Manager/EmployeeEquipmentManagerSubsystem.h"
 #include "Manager/MissionManagerSubsystem.h"
+#include "Manager/ContentGuideStep.h"
 #include "Manager/LaunchLootManagerSubsystem.h"
 #include "Manager/LaunchReactionSubsystem.h"
 #include "Table/StepDisplayNameTable.h"
@@ -52,6 +54,7 @@ namespace
 	}
 }
 #include "Enum/BuildingTraitTarget.h"
+#include "UObject/SoftObjectPtr.h"
 
 namespace
 {
@@ -72,6 +75,27 @@ namespace
 			const double Deficit = static_cast<double>(Required) - EmployeeMgr->GetExperience(EmployeeId);
 			if (Deficit > 0.0) { EmployeeMgr->CommitResolvedExperience(EmployeeId, Deficit); }
 			break;
+		}
+	}
+
+	// 강제 튜토리얼의 목표 게임은 출시 기준에서 막히지 않는다 ― 직원 1명 구간은 히트 수가 적어 미달이 절반꼴로 난다
+	void LiftTutorialGoalLaunchToMinimum(FStageProgressData& Data)
+	{
+		const UCGGameInstance* GI = UCGGameInstance::GetInstance();
+		const UMissionManagerSubsystem* MissionMgr = GI ? GI->GetSubsystem<UMissionManagerSubsystem>() : nullptr;
+		if (!MissionMgr || MissionMgr->IsTutorialCompleted() || !MissionMgr->HasActiveMission()) { return; }
+		const int32 RequiredProject = MissionMgr->GetRequiredProjectIndex();
+		if (RequiredProject <= 0 || Data.ProjectID != RequiredProject) { return; }
+		const int32 TutorialCompany = MissionMgr->MakeActiveMissionSpec().BuildingIndex;
+		if (TutorialCompany != INDEX_NONE && GI->GetCurrentManagedBuildingIndex() != TutorialCompany) { return; }
+		int32 Lifted = 0;
+		for (FStepRoundData& S : Data.Steps)
+		{
+			if (S.DisciplineSlot != INDEX_NONE && !S.HasPassedMinimum()) { S.AcquiredScore = S.MinimumScore; ++Lifted; }
+		}
+		if (Lifted > 0)
+		{
+			UE_LOG(LogTemp, Log, TEXT("[OfficeStageProgressManager] 튜토리얼 목표 게임 %d: 기준 미달 직능 %d개를 기준선까지 채움"), RequiredProject, Lifted);
 		}
 	}
 
@@ -194,9 +218,12 @@ void UOfficeStageProgressManager::Deinitialize()
 	if (UWorld* World = GetWorld())
 	{
 		World->RemoveOnActorSpawnedHandler(EquipmentActorSpawnedHandle);
-		World->GetTimerManager().ClearTimer(EffectDelayTimerHandle);
-		World->GetTimerManager().ClearTimer(LaunchPopupTimerHandle);
-		World->GetTimerManager().ClearTimer(FeverTimerHandle);
+		if (FTimerManager* Timers = CGTimer::GetLive(World))
+		{
+			Timers->ClearTimer(EffectDelayTimerHandle);
+			Timers->ClearTimer(LaunchPopupTimerHandle);
+			Timers->ClearTimer(FeverTimerHandle);
+		}
 	}
 	bFeverActive = false;
 
@@ -270,10 +297,6 @@ void UOfficeStageProgressManager::SelectProject(const FProjectData& ProjectData,
 	ProgressData.Material = ProjectData.Material;
 	ProgressData.StepDuration = ProjectData.Duration;
 
-	// 부스트 도박 상태 리셋 (새 프로젝트마다 1회)
-	bBoostGamblePending = false;
-	bBoostGambleDone = false;
-
 	// Steps = 프로젝트 weight>0 직능만 동적 N칸 (출시는 스텝 아닌 별도 모달). 6가중치 → 직능 스텝.
 	const TArray<int32> Weights = {
 		ProjectData.Weight_Plan, ProjectData.Weight_Dev, ProjectData.Weight_Graphics,
@@ -304,18 +327,6 @@ void UOfficeStageProgressManager::SelectProject(const FProjectData& ProjectData,
 	OnProjectSelected.Broadcast();
 }
 
-void UOfficeStageProgressManager::StartNewStage(const FProjectData& ProjectData, int32 ProjectNumber, int32 StageNumber)
-{
-	if (IsManufacturingType(ProjectData.CompanyType)) return;
-	SelectProject(ProjectData, ProjectNumber, StageNumber);
-
-	// 직원들에게 Stage 모드 알림
-	NotifyEmployeesBehaviorMode(EEmployeeBehaviorMode::Stage);
-
-	// 즉시 동시 타이머 시작 (이펙트 표시)
-	StartSimultaneousTimer(true);
-}
-
 void UOfficeStageProgressManager::EndCurrentStage()
 {
 	FinalizeEquipmentAttempt(EEquipmentAttemptOutcome::Aborted);
@@ -342,6 +353,14 @@ void UOfficeStageProgressManager::StartSimultaneousTimer(bool bShowEffect)
 	if (CurrentGI && IsManufacturingType(CurrentGI->GetCurrentBuildingCompanyType())) return;
 	if (ProgressData.bIsTimerRunning)
 	{
+		return;
+	}
+
+	// 종료 처리(OnSimultaneousTimerEnded)는 Developing 에서만 진행한다 ― 다른 상태에서 켠 타이머는 0초에서 멈추지 않고 영원히 돈다
+	if (Lifecycle != EProjectLifecycle::Developing)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[OfficeStageProgressManager] StartSimultaneousTimer ignored - not Developing (current=%s)"),
+			*LexToString(Lifecycle));
 		return;
 	}
 
@@ -440,9 +459,10 @@ void UOfficeStageProgressManager::BeginTimerRun(float Duration, bool bResetScore
 
 void UOfficeStageProgressManager::StopTimer()
 {
-	if (UWorld* World = GetWorld())
+	// Deinitialize 에서도 불리므로 GameInstance 가 먼저 파괴된 경로를 CGTimer::GetLive 로 거른다
+	if (FTimerManager* Timers = CGTimer::GetLive(GetWorld()))
 	{
-		World->GetTimerManager().ClearTimer(SimultaneousTimerHandle);
+		Timers->ClearTimer(SimultaneousTimerHandle);
 	}
 	ProgressData.bIsTimerRunning = false;
 }
@@ -461,12 +481,6 @@ void UOfficeStageProgressManager::SimultaneousTimerTick()
 		return; // 타이머 카운트다운 건너뜀
 	}
 
-	// 부스트 도박 모달 표시 중 — 개발 타이머 정지 (모달이 자체 카운트다운을 돎)
-	if (bBoostGamblePending)
-	{
-		return;
-	}
-
 	TickEquipmentClock(FMath::Min(TimerTickInterval, ProgressData.RemainingTime));
 	ProgressData.RemainingTime -= TimerTickInterval;
 
@@ -481,23 +495,6 @@ void UOfficeStageProgressManager::SimultaneousTimerTick()
 		{
 			TraitEventHandler->SetEventPaused(true);
 			OnProjectEventTriggered.Broadcast(TraitEventHandler->GetPendingEvent());
-		}
-	}
-
-	// 부스트 도박 트리거 — 개발 ~40% 지점, 프로젝트당 1회. 시나리오/오즈는 DT_BoostGamble(산업별) 주도.
-	// 티어 게이트는 여기서만 — 모달 쪽에서 막으면 bBoostGamblePending 이 남아 개발 타이머가 영구 정지한다.
-	if (!bBoostGambleDone && CachedTotalDuration > 0.0f && TierProgress.CurrentTier >= BoostMinTier)
-	{
-		const float BoostRatio = 1.0f - (ProgressData.RemainingTime / CachedTotalDuration);
-		if (BoostRatio >= BoostTriggerRatio)
-		{
-			bBoostGambleDone = true; // 산업 시나리오 유무와 무관하게 1회 소진 (매 틱 재시도 방지)
-			UTableManagerSubsystem* TableMgr = GetTableManager();
-			if (TableMgr && TableMgr->GetRandomBoostGamble(ProgressData.CompanyType, CurrentBoostGamble))
-			{
-				bBoostGamblePending = true;
-				OnBoostGambleRequested.Broadcast();
-			}
 		}
 	}
 
@@ -522,6 +519,7 @@ void UOfficeStageProgressManager::OnSimultaneousTimerEnded()
 	{
 		if (S.DisciplineSlot != INDEX_NONE) { S.bIsCompleted = true; }
 	}
+	LiftTutorialGoalLaunchToMinimum(ProgressData);
 	// 달성률 캐시 스냅샷 (report 전파용 — rate 배열화 T4에서 배선, 현재는 앞 3직능 가드 캐시)
 	if (ProgressData.Steps.Num() >= 1) { ProgressData.Step1AchievementRate = ProgressData.Steps[0].GetAchievementRate(); }
 	if (ProgressData.Steps.Num() >= 2) { ProgressData.Step2AchievementRate = ProgressData.Steps[1].GetAchievementRate(); }
@@ -647,8 +645,9 @@ void UOfficeStageProgressManager::PrepareLaunchLoot()
 	ULaunchLootManagerSubsystem* LootMgr = GameInstance ? GameInstance->GetSubsystem<ULaunchLootManagerSubsystem>() : nullptr;
 	if (!LootMgr) { return; }
 	const int32 ProjectTier = FProjectTierProgress::GetTierForProject(ProgressData.ProjectID);
-	ProgressData.PendingLaunchLoot = LootMgr->RollAndGrant(
-		ULaunchLootManagerSubsystem::ReviewScoreToTableKey(ProgressData.ReviewScore), ProjectTier, 0, 0, false, false);
+	ProgressData.PendingLaunchLoot = LootMgr->RollLoot(
+		ULaunchLootManagerSubsystem::ReviewScoreToTableKey(ProgressData.ReviewScore), ProjectTier, /*ScaleBasis=*/0);
+	ProgressData.LaunchLootId = FGuid::NewGuid();
 	ProgressData.bLaunchLootPrepared = true;
 	if (USaveLoadManager* SaveMgr = GameInstance->GetSubsystem<USaveLoadManager>())
 	{
@@ -691,27 +690,6 @@ int32 UOfficeStageProgressManager::GetRetryDiamondCost() const
 bool UOfficeStageProgressManager::CanRetryDevelopment() const
 {
 	return IsLaunchBlocked() && ProgressData.RetryCount <= 0;
-}
-
-bool UOfficeStageProgressManager::TryRetryDevelopment()
-{
-	if (Lifecycle != EProjectLifecycle::LaunchPending || !CanRetryDevelopment())
-	{
-		UE_LOG(LogTemp, Warning, TEXT("[Lifecycle] TryRetryDevelopment ignored - 게이트 미충족 (Lifecycle=%s, Retry=%d)"),
-			*LexToString(Lifecycle), ProgressData.RetryCount);
-		return false;
-	}
-
-	const int32 Cost = GetRetryDiamondCost();
-	UResourceItemManager* ResMgr = GetResourceItemManager();
-	if (!ResMgr || !ResMgr->HasResource(EResourceType::Diamond, Cost))
-	{
-		UE_LOG(LogTemp, Log, TEXT("[Lifecycle] TryRetryDevelopment 취소 - 다이아 부족(%d)"), Cost);
-		return false;
-	}
-	ResMgr->SpendResource(EResourceType::Diamond, Cost);
-
-	return ApplyRetryDevelopmentEffect();
 }
 
 bool UOfficeStageProgressManager::ApplyRetryDevelopmentEffect()
@@ -759,6 +737,27 @@ FName UOfficeStageProgressManager::RetryDevelopmentActionKey()
 	return SpendReason_OfficeRetryDevelopment;
 }
 
+bool UOfficeStageProgressManager::BlockOfficeExitWhileRetryPending(const UObject* WorldContextObject)
+{
+	// pending 키는 계정 수명 서브시스템에 있어 오피스 월드 밖에서도 읽힌다 ― 매니저 인스턴스 없이 판정한다
+	const UWorld* ContextWorld = WorldContextObject ? WorldContextObject->GetWorld() : nullptr;
+	UGameInstance* GI = ContextWorld ? ContextWorld->GetGameInstance() : nullptr;
+	const UCloudEconomySubsystem* Cloud = GI ? GI->GetSubsystem<UCloudEconomySubsystem>() : nullptr;
+	if (!Cloud || !Cloud->IsActionPending(RetryDevelopmentActionKey()))
+	{
+		return false;
+	}
+
+	UE_LOG(LogTemp, Log, TEXT("[Lifecycle] 오피스 이탈 보류 - 컨티뉴 서버 응답 대기 중"));
+	if (UUIManagerSubsystem* UIMgr = GI->GetSubsystem<UUIManagerSubsystem>())
+	{
+		UIMgr->ShowRejectNotification(
+			NSLOCTEXT("Notification", "ProcessingInProgress", "처리 중입니다. 잠시 후 다시 시도해 주세요"),
+			0.4f, ENotificationType::Warning);
+	}
+	return true;
+}
+
 void UOfficeStageProgressManager::RequestRetryDevelopment(FOnStageEconomyDone Done)
 {
 	RequestRetryDevelopment(FOnCloudEconomyOpDone::CreateLambda(
@@ -802,20 +801,30 @@ void UOfficeStageProgressManager::RequestRetryDevelopment(FOnCloudEconomyOpDone 
 		return;
 	}
 
+	// 컨티뉴 지출은 meta 가 없어 다른 건물의 컨티뉴와 같은 행동 키가 된다 ― 앞선 미확정 opId 는 그 건물의 컨티뉴에만 다시 쓴다
+	const UCGGameInstance* RetryGI = Cast<UCGGameInstance>(GetWorld() ? GetWorld()->GetGameInstance() : nullptr);
+	const FString ReuseScope = FString::Printf(TEXT("building:%d"),
+		RetryGI ? RetryGI->GetCurrentManagedBuildingIndex() : INDEX_NONE);
+
+	// 응답 전에 오피스를 떠나 이 매니저가 사라져도 pending 키는 풀어야 한다 ― 계정 수명 서브시스템에 남으면
+	// 세션 끝까지 컨티뉴가 "진행 중"으로 막힌다
+	TWeakObjectPtr<UOfficeStageProgressManager> WeakThis(this);
+	TWeakObjectPtr<UCloudEconomySubsystem> WeakCloud(Cloud);
 	Cloud->RequestSpend(CloudCurrency::Diamond, Cost, GetRetryDevelopmentSpendReason(), FCloudMeta(),
-		UCloudEconomySubsystem::FOnCloudOp::CreateWeakLambda(this,
-			[this, ActionKey, Done](const FCloudOpResult& OpResult)
+		UCloudEconomySubsystem::FOnCloudOp::CreateLambda(
+			[WeakThis, WeakCloud, ActionKey, Done](const FCloudOpResult& OpResult)
 	{
+		UOfficeStageProgressManager* Self = WeakThis.Get();
 		bool bApplied = false;
 		FName FailureCode = OpResult.Code;
 		if (OpResult.bOk)
 		{
-			bApplied = ApplyRetryDevelopmentEffect();
+			bApplied = Self && Self->ApplyRetryDevelopmentEffect();
 			if (!bApplied)
 			{
 				// 되돌릴 수 없다 — 왕복 사이에 라이프사이클이 움직였다는 뜻이라 조용히 넘기면 재화만 사라진다
 				UE_LOG(LogTemp, Error, TEXT("[Lifecycle] 다이아는 나갔는데 컨티뉴 게이트가 깨졌다 (Lifecycle=%s, Retry=%d)"),
-					*LexToString(Lifecycle), ProgressData.RetryCount);
+					Self ? *LexToString(Self->Lifecycle) : TEXT("-"), Self ? Self->ProgressData.RetryCount : -1);
 				FailureCode = CloudErr::Internal;
 			}
 		}
@@ -825,12 +834,12 @@ void UOfficeStageProgressManager::RequestRetryDevelopment(FOnCloudEconomyOpDone 
 				*OpResult.Code.ToString(), OpResult.HttpStatus);
 		}
 
-		if (UCloudEconomySubsystem* CloudEnd = GetCloudEconomy())
+		if (UCloudEconomySubsystem* CloudEnd = WeakCloud.Get())
 		{
 			CloudEnd->EndPendingAction(ActionKey);
 		}
 		Done.ExecuteIfBound(bApplied, bApplied ? NAME_None : FailureCode);
-	}));
+	}), ReuseScope);
 }
 
 
@@ -956,34 +965,29 @@ FEquipmentAttemptRuntime* UOfficeStageProgressManager::FindEquipmentAttempt() co
 	return EquipmentManager ? EquipmentManager->State.RuntimeData.Attempts.Find(ProgressData.EquipmentAttemptId) : nullptr;
 }
 
-const FEquipmentEffectLoadout& UOfficeStageProgressManager::GetEquipmentLoadout(int32 EmployeeId) const
+TSharedRef<const FEquipmentEffectLoadout> UOfficeStageProgressManager::GetEquipmentLoadout(int32 EmployeeId) const
 {
 	const UGameInstance* GameInstance = GetWorld() ? GetWorld()->GetGameInstance() : nullptr;
 	const auto* EquipmentManager = GameInstance ? GameInstance->GetSubsystem<UEmployeeEquipmentManagerSubsystem>() : nullptr;
 	const auto* Tables = GetTableManager();
 	const auto* Economy = Tables ? Tables->GetEmployeeEquipmentEconomy() : nullptr;
-	if (!EquipmentManager || !Economy)
-	{
-		static const FEquipmentEffectLoadout Empty;
-		return Empty;
-	}
+	if (!EquipmentManager || !Economy) return FEquipmentEffectLoadout::SharedEmpty();
 	if (EquipmentCachedRevision != EquipmentManager->GetState().Revision)
 	{
 		EquipmentLoadoutCache.Reset();
 		EquipmentCachedRevision = EquipmentManager->GetState().Revision;
 	}
-	if (!EquipmentLoadoutCache.Contains(EmployeeId))
+	if (const TSharedRef<const FEquipmentEffectLoadout>* Cached = EquipmentLoadoutCache.Find(EmployeeId)) return *Cached;
+	FEquipmentEffectLoadout Resolved = FEmployeeEquipmentEffectEvaluator::BuildLoadout(EquipmentManager->GetState(), EmployeeId,
+		Tables->GetEmployeeEquipmentDefinitions(), Tables->GetEmployeeEquipmentEffects(), *Economy);
+	if (!Resolved.bValid)
 	{
-		auto Resolved = FEmployeeEquipmentEffectEvaluator::BuildLoadout(EquipmentManager->GetState(), EmployeeId,
-			Tables->GetEmployeeEquipmentDefinitions(), Tables->GetEmployeeEquipmentEffects(), *Economy);
-		if (!Resolved.bValid)
-		{
-			UE_LOG(LogTemp, Warning, TEXT("[Equipment] Invalid effect loadout for employee %d"), EmployeeId);
-			Resolved.BasicValues.Reset(); Resolved.UniqueEffects.Reset();
-		}
-		EquipmentLoadoutCache.Add(EmployeeId, MoveTemp(Resolved));
+		UE_LOG(LogTemp, Warning, TEXT("[Equipment] Invalid effect loadout for employee %d"), EmployeeId);
+		Resolved.BasicValues.Reset(); Resolved.UniqueEffects.Reset();
 	}
-	return EquipmentLoadoutCache.FindChecked(EmployeeId);
+	const TSharedRef<const FEquipmentEffectLoadout> Shared = MakeShared<FEquipmentEffectLoadout>(MoveTemp(Resolved));
+	EquipmentLoadoutCache.Add(EmployeeId, Shared);
+	return Shared;
 }
 
 void UOfficeStageProgressManager::HandleEquipmentActorSpawned(AActor* SpawnedActor)
@@ -1028,7 +1032,9 @@ TArray<FEquipmentParticipant> UOfficeStageProgressManager::GetEquipmentParticipa
 	if (!GameInstance || !Employees) return Result;
 	const int32 BuildingId = GameInstance->GetCurrentManagedBuildingIndex();
 	RefreshEquipmentWorkerCache();
-	for (const auto& Employee : Employees->GetActiveEmployeesInBuilding(BuildingId))
+	auto* Attempt = FindEquipmentAttempt();
+	// 0.1초 틱·직원 기여마다 불린다 — 명부 사본 없이 걸러진 직원을 바로 참가자로 옮긴다
+	Employees->ForEachActiveEmployeeInBuilding(BuildingId, [&](const FEmployeeInstance& Employee)
 	{
 		FEquipmentParticipant Participant;
 		Participant.EmployeeId = Employee.EmployeeID; Participant.Level = Employee.Level;
@@ -1046,11 +1052,10 @@ TArray<FEquipmentParticipant> UOfficeStageProgressManager::GetEquipmentParticipa
 				Participant.Fatigue = Worker->BehaviorComponent->Fatigue;
 			}
 		}
-		if (auto* Attempt = FindEquipmentAttempt())
-			if (auto* Runtime = Attempt->Employees.Find(Employee.EmployeeID))
-				FEmployeeEquipmentEffectEvaluator::SyncLoadout(*Runtime, Participant.Loadout, false);
+		if (auto* Runtime = Attempt ? Attempt->Employees.Find(Employee.EmployeeID) : nullptr)
+			FEmployeeEquipmentEffectEvaluator::SyncLoadout(*Runtime, *Participant.Loadout, false);
 		Result.Add(MoveTemp(Participant));
-	}
+	});
 	return Result;
 }
 
@@ -1064,6 +1069,12 @@ void UOfficeStageProgressManager::BeginEquipmentAttempt(bool bNewAttempt, float 
 	{
 		bEquipmentWorkerCacheDirty = true;
 		FinalizeEquipmentAttempt(EEquipmentAttemptOutcome::Aborted);
+		// 정산이 끝난 시도는 어떤 경로도 다시 읽거나 재개하지 않는다(모든 갱신이 Active 를 요구) ―
+		// 세이브에 남겨 두면 프로젝트마다 기여 이력이 쌓여 계정 세이브가 끝없이 커진다
+		for (auto AttemptIt = EquipmentManager->State.RuntimeData.Attempts.CreateIterator(); AttemptIt; ++AttemptIt)
+		{
+			if (AttemptIt->Value.Outcome != EEquipmentAttemptOutcome::Active) AttemptIt.RemoveCurrent();
+		}
 		ProgressData.EquipmentAttemptId = FGuid::NewGuid();
 		auto& NewAttempt = EquipmentManager->State.RuntimeData.Attempts.Add(ProgressData.EquipmentAttemptId);
 		NewAttempt.AttemptId = ProgressData.EquipmentAttemptId;
@@ -1073,7 +1084,7 @@ void UOfficeStageProgressManager::BeginEquipmentAttempt(bool bNewAttempt, float 
 			auto& Employee = NewAttempt.Employees.Add(Participant.EmployeeId);
 			Employee.EmployeeId = Participant.EmployeeId; Employee.StartLevel = Participant.Level;
 			Employee.bStartParticipant = Participant.bSeated;
-			FEmployeeEquipmentEffectEvaluator::SyncLoadout(Employee, Participant.Loadout, Participant.bSeated);
+			FEmployeeEquipmentEffectEvaluator::SyncLoadout(Employee, *Participant.Loadout, Participant.bSeated);
 		}
 	}
 	auto* Attempt = FindEquipmentAttempt();
@@ -1093,7 +1104,7 @@ void UOfficeStageProgressManager::TickEquipmentClock(float DeltaTime)
 		if (Attempt->Employees.Contains(Participant.EmployeeId)) continue;
 		auto& Employee = Attempt->Employees.Add(Participant.EmployeeId);
 		Employee.EmployeeId = Participant.EmployeeId; Employee.StartLevel = Participant.Level;
-		FEmployeeEquipmentEffectEvaluator::SyncLoadout(Employee, Participant.Loadout, false);
+		FEmployeeEquipmentEffectEvaluator::SyncLoadout(Employee, *Participant.Loadout, false);
 	}
 	FEmployeeEquipmentEffectEvaluator::AdvanceTime(*Attempt, DeltaTime, Participants);
 }
@@ -1138,8 +1149,8 @@ bool UOfficeStageProgressManager::RequestEquipmentManualPriority(int32 EmployeeI
 	const auto Participants = GetEquipmentParticipants();
 	const auto* Participant = Participants.FindByPredicate([EmployeeId](const auto& P) { return P.EmployeeId == EmployeeId && P.bSeated; });
 	if (!Participant || !Attempt->Employees.Contains(EmployeeId)) return false;
-	FEmployeeEquipmentEffectEvaluator::SyncLoadout(Attempt->Employees.FindChecked(EmployeeId), Participant->Loadout, false);
-	return FEmployeeEquipmentEffectEvaluator::RequestManualPriority(*Attempt, EmployeeId, DisciplineSlot, Participant->Loadout, GetEquipmentDisciplines());
+	FEmployeeEquipmentEffectEvaluator::SyncLoadout(Attempt->Employees.FindChecked(EmployeeId), *Participant->Loadout, false);
+	return FEmployeeEquipmentEffectEvaluator::RequestManualPriority(*Attempt, EmployeeId, DisciplineSlot, *Participant->Loadout, GetEquipmentDisciplines());
 }
 
 bool UOfficeStageProgressManager::TryCommitContributionBatch(const FEquipmentContributionContext& Context,
@@ -1164,14 +1175,14 @@ bool UOfficeStageProgressManager::TryCommitContributionBatch(const FEquipmentCon
 	const float Tolerance = FMath::Max(UE_KINDA_SMALL_NUMBER, Context.NativeQ * UE_KINDA_SMALL_NUMBER);
 	if (!FMath::IsFinite(Context.NativeQ) || Context.NativeQ <= 0 ||
 		!FMath::IsNearlyEqual(OriginalTotal, Context.NativeQ, Tolerance) ||
-		BonusTotal > Context.NativeQ * GetEquipmentLoadout(Context.EmployeeId).Rule(TEXT("BonusScoreCapPercent")) / 100.f + Tolerance) return false;
+		BonusTotal > Context.NativeQ * GetEquipmentLoadout(Context.EmployeeId)->Rule(TEXT("BonusScoreCapPercent")) / 100.f + Tolerance) return false;
 	auto CandidateScores = GetEquipmentDisciplines();
 	const float Yield = GetContributionYieldMultiplier();
 	if (!FMath::IsNearlyEqual(Yield, Context.ProjectYield) || !FEmployeeEquipmentEffectEvaluator::TryApplyPackets(CandidateScores, Packets, Yield)) return false;
 	for (auto& Step : ProgressData.Steps)
 		for (const auto& Score : CandidateScores) if (Step.DisciplineSlot == Score.DisciplineSlot) Step.AcquiredScore = Score.Acquired;
 	TArray<FEquipmentReliefAction> Relief;
-	FEmployeeEquipmentEffectEvaluator::CommitNative(*Attempt, Context, GetEquipmentLoadout(Context.EmployeeId), Relief);
+	FEmployeeEquipmentEffectEvaluator::CommitNative(*Attempt, Context, *GetEquipmentLoadout(Context.EmployeeId), Relief);
 	OutAppliedPackets = Packets;
 	for (auto& Packet : OutAppliedPackets) Packet.Score *= Yield;
 	ApplyEquipmentRelief(Relief);
@@ -1186,8 +1197,8 @@ void UOfficeStageProgressManager::AddDisciplineContribution(int32 DisciplineSlot
 		return;
 	}
 
-	// 이벤트/부스트 팝업 진행 중에는 직원 기여도 차단 (타이머 일시정지와 동기화)
-	if (bBoostGamblePending || (TraitEventHandler && IsProjectType(ProgressData.CompanyType) && TraitEventHandler->IsEventPaused()))
+	// 이벤트 팝업 진행 중에는 직원 기여도 차단 (타이머 일시정지와 동기화)
+	if (TraitEventHandler && IsProjectType(ProgressData.CompanyType) && TraitEventHandler->IsEventPaused())
 	{
 		return;
 	}
@@ -1219,8 +1230,8 @@ void UOfficeStageProgressManager::AddBonusScore(float BonusScore)
 		return;
 	}
 
-	// 이벤트/부스트 팝업 진행 중에는 보너스도 차단
-	if (bBoostGamblePending || (TraitEventHandler && IsProjectType(ProgressData.CompanyType) && TraitEventHandler->IsEventPaused()))
+	// 이벤트 팝업 진행 중에는 보너스도 차단
+	if (TraitEventHandler && IsProjectType(ProgressData.CompanyType) && TraitEventHandler->IsEventPaused())
 	{
 		return;
 	}
@@ -1386,6 +1397,7 @@ void UOfficeStageProgressManager::SetProgressData(const FStageProgressData& InDa
 		ProgressData.ProjectName.Reset();
 		ProgressData.PendingLaunchLoot.Reset();
 		ProgressData.bLaunchLootPrepared = false;
+		ProgressData.LaunchLootId.Invalidate();
 		ProgressData.EarnedExperience = 0.0f;
 		ProgressData.bIsTimerRunning = false;
 		bStageInProgress = false;
@@ -1536,9 +1548,8 @@ void UOfficeStageProgressManager::NotifyEmployeesBehaviorMode(EEmployeeBehaviorM
 		}
 	}
 
-	const TCHAR* ModeNames[] = { TEXT("Idle"), TEXT("Stage"), TEXT("Operation") };
 	UE_LOG(LogTemp, Log, TEXT("[OfficeStageProgressManager] Notified %d employees with mode: %s"),
-		NotifiedCount, ModeNames[(int32)NewMode]);
+		NotifiedCount, *UEnum::GetValueAsString(NewMode));
 }
 
 void UOfficeStageProgressManager::NotifyEmployeesFatigueFrozen(bool bFrozen)
@@ -1600,6 +1611,7 @@ void UOfficeStageProgressManager::ComputeReviewAndDiscovery()
 {
 	ProgressData.PendingLaunchLoot.Reset();
 	ProgressData.bLaunchLootPrepared = false;
+	ProgressData.LaunchLootId.Invalidate();
 	// 리뷰/발견은 자체개발 프로젝트형 전용 (수주=계약금, 제조=양산)
 	if (!IsProjectType(ProgressData.CompanyType) || ProgressData.ActiveMode != EProjectMode::InHouse)
 	{
@@ -1869,14 +1881,16 @@ void UOfficeStageProgressManager::BuildContributorRoster(TArray<FEstimateWorkerI
 		FEstimateWorkerInput Input;
 		Input.Level = Employee->Level;
 		Input.DisciplinePoints = Employee->DisciplinePoints;
+		Input.PrimarySlot = GetPrimaryDisciplineSlot(*Employee);
 		Input.InitialFatigue = Worker->BehaviorComponent->Fatigue;
 		const int32 EnhanceBonus = UEmployeeTypeHelper::GetEnhanceStatBonus(Employee->EnhancementLevel);
 		Input.EffectiveStamina = Employee->Stats.Stamina + EnhanceBonus;
 		Input.EffectiveComposure = Employee->Stats.Composure + EnhanceBonus;
 		// 초당 산출은 SpeedFactor 에 비례한다(간격이 짧아진 만큼 Overflow 가 상쇄돼 케이던스는 빠진다).
 		// 잠재큐브 ScoreMult 는 기여 1회마다 곱해지는 고정 배수라 같은 축에 함께 실린다.
-		const auto& Equipment = GetEquipmentLoadout(Employee->EmployeeID);
-		const auto Potential = UEmployeePotentialHelper::AggregateModifiers(Employee->PotentialAbility);
+		const TSharedRef<const FEquipmentEffectLoadout> EquipmentRef = GetEquipmentLoadout(Employee->EmployeeID);
+		const FEquipmentEffectLoadout& Equipment = *EquipmentRef;
+		const auto Potential =UEmployeePotentialHelper::AggregateModifiers(Employee->PotentialAbility);
 		const float RandomCeiling = Equipment.Has(TEXT("EQF_STEADY_OUTPUT")) ?
 			Equipment.Param(TEXT("EQF_STEADY_OUTPUT"), TEXT("RandomCeiling")) : 1.2f;
 		const float RandomFloor = Equipment.Has(TEXT("EQF_STEADY_OUTPUT")) ?
@@ -1939,8 +1953,8 @@ FProjectOutlookEstimate UOfficeStageProgressManager::EstimateProjectOutlook(
 		}
 	}
 
-	const UFatigueConfig* FatigueConfig = LoadObject<UFatigueConfig>(nullptr,
-		TEXT("/Game/CompanyGrowth/Data/DA_FatigueConfig.DA_FatigueConfig"));
+	const UFatigueConfig* FatigueConfig = TSoftObjectPtr<UFatigueConfig>(FSoftObjectPath(
+		TEXT("/Game/CompanyGrowth/Data/DA_FatigueConfig.DA_FatigueConfig"))).LoadSynchronous();
 	if (!FatigueConfig)
 	{
 		UE_LOG(LogTemp, Warning, TEXT("[OfficeStageProgressManager] Pitch: DA_FatigueConfig 로드 실패, 기본 설정 사용"));
@@ -2073,18 +2087,26 @@ void UOfficeStageProgressManager::NotifyManufacturingProductDeveloped(int32 Proj
 void UOfficeStageProgressManager::CheckAndGrantCodexMilestone(int32 ClearedProjectIndex)
 {
 	// 지급은 서버가 한다 — 기록(MilestoneRewardedTiers)·토스트는 응답 뒤라서, 실패하면 다음 클리어에 다시 시도된다
+	// 티어 범위·크기는 FTierLayout 이 단일 소유 — 레이아웃 밖 번호는 티어 0 이라 지급 대상이 아니다
 	const int32 Tier = FProjectTierProgress::GetTierForProject(ClearedProjectIndex);
-	if (!TierProgress.MilestoneRewardedTiers.Contains(Tier)
-		&& TierProgress.GetTierClearedCount(Tier) >= TierConstants::PROJECTS_PER_TIER)
+	if (Tier > 0 && !TierProgress.MilestoneRewardedTiers.Contains(Tier)
+		&& TierProgress.GetTierClearedCount(Tier) >= FTierLayout::ProjectsPerTier(Tier))
 	{
 		RequestCodexTierMilestone(Tier);
 	}
 
-	// 전체 100개 발견 완성 — 티어 마일스톤과 독립(같은 클리어에 둘 다 뜰 수 있다)
-	if (!TierProgress.bAllProjectsMilestoneRewarded
-		&& TierProgress.ClearedProjects.Num() >= TierConstants::MAX_TIER * TierConstants::PROJECTS_PER_TIER)
+	// 전체 발견 완성 = 레이아웃의 모든 티어를 다 클리어 — 티어 마일스톤과 독립(같은 클리어에 둘 다 뜰 수 있다)
+	if (!TierProgress.bAllProjectsMilestoneRewarded)
 	{
-		RequestCodexFullMilestone();
+		bool bAllTiersCleared = true;
+		for (int32 LayoutTier = 1; LayoutTier <= FTierLayout::MaxTier() && bAllTiersCleared; ++LayoutTier)
+		{
+			bAllTiersCleared = TierProgress.GetTierClearedCount(LayoutTier) >= FTierLayout::ProjectsPerTier(LayoutTier);
+		}
+		if (bAllTiersCleared)
+		{
+			RequestCodexFullMilestone();
+		}
 	}
 }
 
@@ -2125,16 +2147,20 @@ void UOfficeStageProgressManager::RequestCodexTierMilestone(int32 Tier)
 		return;
 	}
 
+	// 응답 전에 오피스를 떠나도 pending 키는 푼다 ― 남으면 세션 끝까지 같은 마일스톤을 다시 요청하지 못한다
+	TWeakObjectPtr<UOfficeStageProgressManager> WeakThis(this);
+	TWeakObjectPtr<UCloudEconomySubsystem> WeakCloud(Cloud);
 	Cloud->RequestCredit(GetCodexTierCreditSource(), ClaimKey, CodexTierMilestoneDiamond,
-		UCloudEconomySubsystem::FOnCloudOp::CreateWeakLambda(this,
-			[this, Tier, ActionKey](const FCloudOpResult& OpResult)
+		UCloudEconomySubsystem::FOnCloudOp::CreateLambda(
+			[WeakThis, WeakCloud, Tier, ActionKey](const FCloudOpResult& OpResult)
 	{
+		UOfficeStageProgressManager* Self = WeakThis.Get();
 		// ALREADY_CLAIMED 는 오류가 아니다 — 이미 받았다는 사실이므로 기록만 하고 조용히 넘어간다
 		const bool bBenign = UCloudEconomySubsystem::IsClaimBenign(OpResult.Code);
-		if (OpResult.bOk || bBenign)
+		if (Self && (OpResult.bOk || bBenign))
 		{
-			TierProgress.MilestoneRewardedTiers.Add(Tier);
-			SyncTierProgressToSave();
+			Self->TierProgress.MilestoneRewardedTiers.AddUnique(Tier);
+			Self->SyncTierProgressToSave();
 		}
 
 		if (OpResult.bOk)
@@ -2151,7 +2177,7 @@ void UOfficeStageProgressManager::RequestCodexTierMilestone(int32 Tier)
 				Tier, *OpResult.Code.ToString(), OpResult.HttpStatus);
 		}
 
-		if (UCloudEconomySubsystem* CloudEnd = GetCloudEconomy())
+		if (UCloudEconomySubsystem* CloudEnd = WeakCloud.Get())
 		{
 			CloudEnd->EndPendingAction(ActionKey);
 		}
@@ -2174,15 +2200,18 @@ void UOfficeStageProgressManager::RequestCodexFullMilestone()
 		return;
 	}
 
+	TWeakObjectPtr<UOfficeStageProgressManager> WeakThis(this);
+	TWeakObjectPtr<UCloudEconomySubsystem> WeakCloud(Cloud);
 	Cloud->RequestCredit(GetCodexFullCreditSource(), ClaimKey, CodexFullMilestoneDiamond,
-		UCloudEconomySubsystem::FOnCloudOp::CreateWeakLambda(this,
-			[this, ActionKey](const FCloudOpResult& OpResult)
+		UCloudEconomySubsystem::FOnCloudOp::CreateLambda(
+			[WeakThis, WeakCloud, ActionKey](const FCloudOpResult& OpResult)
 	{
+		UOfficeStageProgressManager* Self = WeakThis.Get();
 		const bool bBenign = UCloudEconomySubsystem::IsClaimBenign(OpResult.Code);
-		if (OpResult.bOk || bBenign)
+		if (Self && (OpResult.bOk || bBenign))
 		{
-			TierProgress.bAllProjectsMilestoneRewarded = true;
-			SyncTierProgressToSave();
+			Self->TierProgress.bAllProjectsMilestoneRewarded = true;
+			Self->SyncTierProgressToSave();
 		}
 
 		if (OpResult.bOk)
@@ -2198,7 +2227,7 @@ void UOfficeStageProgressManager::RequestCodexFullMilestone()
 				*OpResult.Code.ToString(), OpResult.HttpStatus);
 		}
 
-		if (UCloudEconomySubsystem* CloudEnd = GetCloudEconomy())
+		if (UCloudEconomySubsystem* CloudEnd = WeakCloud.Get())
 		{
 			CloudEnd->EndPendingAction(ActionKey);
 		}
@@ -2236,138 +2265,6 @@ void UOfficeStageProgressManager::HandleEventChoice(int32 ChoiceIndex)
 bool UOfficeStageProgressManager::IsEventPaused() const
 {
 	return TraitEventHandler ? TraitEventHandler->IsEventPaused() : false;
-}
-
-bool UOfficeStageProgressManager::CanAffordCurrentBoostGamble() const
-{
-	if (CurrentBoostGamble.GoCost <= 0)
-	{
-		return true;
-	}
-	UResourceItemManager* ResMgr = GetResourceItemManager();
-	return ResMgr && ResMgr->HasResource(EResourceType::Money, CurrentBoostGamble.GoCost);
-}
-
-void UOfficeStageProgressManager::ResolveBoostGamble(bool bGamble)
-{
-	if (!bBoostGamblePending)
-	{
-		return; // 이미 해결됨(중복 방지) — 모달 타임아웃과 버튼 클릭 경합 대비
-	}
-	bBoostGamblePending = false; // 개발 타이머 재개
-
-	if (!bGamble)
-	{
-		OnBoostGambleResolved.Broadcast(false, false); // 안전 — 변화 없음
-		return;
-	}
-
-	// 여력 없이 지른 경우(버튼 게이트 우회 등) → 안전 처리, 지출 없음 (백스톱)
-	if (!CanAffordCurrentBoostGamble())
-	{
-		OnBoostGambleResolved.Broadcast(false, false);
-		return;
-	}
-
-	// 프로젝트전용 특성 — 성공률 가산(%p). 리스크(손실폭)와는 다른 노브다.
-	float SuccessChance = CurrentBoostGamble.SuccessChance;
-	if (UCGGameInstance* GambleGI = UCGGameInstance::GetInstance())
-	{
-		if (UBuildingTraitManagerSubsystem* GambleTraitMgr = GambleGI->GetSubsystem<UBuildingTraitManagerSubsystem>())
-		{
-			SuccessChance += GambleTraitMgr->GetAggregatedTraitPercent(GambleGI->GetCurrentManagedBuildingIndex(), EBuildingTraitTarget::GambleSuccess) / 100.0f;
-		}
-	}
-	const bool bSuccess = FMath::FRand() < FMath::Clamp(SuccessChance, 0.0f, 0.95f);
-	const EDevEventEffect Effect = CurrentBoostGamble.EffectType;
-
-	// 확정 지출(야근수당 등) — 지른 순간 소비, 도박 결과와 무관. 여력은 위에서 확인됨.
-	if (CurrentBoostGamble.GoCost > 0)
-	{
-		if (UResourceItemManager* ResMgr = GetResourceItemManager())
-		{
-			ResMgr->SpendResource(EResourceType::Money, CurrentBoostGamble.GoCost);
-		}
-	}
-
-	// 이 이벤트가 세 점수에 줄 비율 (미적용 = 점수 영향 없음)
-	float ScoreFrac = 0.0f;
-	bool bApplyScore = false;
-
-	// 리스크 특성 — 실패 손실 완화. 하한 30% 로 도박의 긴장을 남긴다(성공률은 건드리지 않는다).
-	float FailFrac = CurrentBoostGamble.FailFrac;
-	if (UCGGameInstance* RiskGI = UCGGameInstance::GetInstance())
-	{
-		if (UBuildingTraitManagerSubsystem* RiskTraitMgr = RiskGI->GetSubsystem<UBuildingTraitManagerSubsystem>())
-		{
-			const float Pct = RiskTraitMgr->GetAggregatedTraitPercent(RiskGI->GetCurrentManagedBuildingIndex(), EBuildingTraitTarget::RiskLoss);
-			FailFrac *= FMath::Max(0.3f, 1.0f - Pct / 100.0f);
-		}
-	}
-
-	switch (Effect)
-	{
-	case EDevEventEffect::TimeExtend:
-		// 야근/풀가동 — 개발 시간 실제 연장(출시 지연) + 점수 스윙. 램프 연출은 후속 주스.
-		ProgressData.RemainingTime += CurrentBoostGamble.TimeSeconds;
-		CachedTotalDuration += CurrentBoostGamble.TimeSeconds;
-		OnTimeUpdated.Broadcast(ProgressData.RemainingTime);
-		ScoreFrac = bSuccess ? CurrentBoostGamble.SuccessFrac : -FailFrac;
-		bApplyScore = true;
-		break;
-
-	case EDevEventEffect::TimeCut:
-		// 조기 출고 — 개발 시간 단축(빨리 출시). 성공=페널티 없음, 실패=리콜 점수 하락.
-		ProgressData.RemainingTime = FMath::Max(0.0f, ProgressData.RemainingTime - CurrentBoostGamble.TimeSeconds);
-		OnTimeUpdated.Broadcast(ProgressData.RemainingTime);
-		if (!bSuccess)
-		{
-			ScoreFrac = -FailFrac;
-			bApplyScore = true;
-		}
-		break;
-
-	case EDevEventEffect::PayoffGamble:
-		// 레버리지/재고 — 개발 점수 무관, 출시 후 운영 수익 배율에 반영.
-		ProgressData.EventRewardMultiplier *= bSuccess
-			? (1.0f + CurrentBoostGamble.SuccessFrac)
-			: (1.0f - FailFrac);
-		break;
-
-	case EDevEventEffect::ScoreSwing:
-	default:
-		// 물량 투입 — 즉시 ±개발 점수 (현행 기계).
-		ScoreFrac = bSuccess ? CurrentBoostGamble.SuccessFrac : -FailFrac;
-		bApplyScore = true;
-		break;
-	}
-
-	// 점수 반영 — 세 카테고리에 (목표합 × Frac)/3 가감(0 클램프) 후 UI 갱신
-	if (bApplyScore)
-	{
-		// 활성 직능 스텝 전체의 목표합에 ScoreFrac 을 균등 배분(±) — 부스트 효과를 전 직능에 고르게
-		float TargetSum = 0.0f;
-		int32 ActiveCount = 0;
-		for (const FStepRoundData& S : ProgressData.Steps)
-		{
-			if (S.DisciplineSlot == INDEX_NONE) { continue; }
-			TargetSum += S.TargetScore;
-			++ActiveCount;
-		}
-		if (ActiveCount > 0)
-		{
-			const float PerStep = (TargetSum * ScoreFrac) / ActiveCount;
-			for (FStepRoundData& S : ProgressData.Steps)
-			{
-				if (S.DisciplineSlot == INDEX_NONE) { continue; }
-				S.AcquiredScore = FMath::Max(0.0f, S.AcquiredScore + PerStep);
-			}
-			BroadcastDisciplineScores();
-		}
-	}
-
-	OnBoostGambleResolved.Broadcast(true, bSuccess);
-	UE_LOG(LogTemp, Log, TEXT("[DevEvent] effect=%d gamble=1 success=%d"), (int32)Effect, bSuccess ? 1 : 0);
 }
 
 // ===== 라이프사이클 FSM =====
@@ -2449,6 +2346,7 @@ void UOfficeStageProgressManager::ResetProjectState()
 	ProgressData.RetryCount = 0;
 	ProgressData.PendingLaunchLoot.Reset();
 	ProgressData.bLaunchLootPrepared = false;
+	ProgressData.LaunchLootId.Invalidate();
 	ProgressData.EarnedExperience = 0.0f;
 	ProgressData.Step1AchievementRate = 0.0f;
 	ProgressData.Step2AchievementRate = 0.0f;
@@ -2494,13 +2392,7 @@ void UOfficeStageProgressManager::RequestLaunchConfirm()
 	UCGGameInstance* GameInstance = UCGGameInstance::GetInstance();
 	int32 BuildingIndex = GameInstance ? GameInstance->GetCurrentManagedBuildingIndex() : -1;
 
-	// 전리품 캐시는 진입부에서 무조건 비운다 — 아래 롤을 안 도는 경로(제조 양산/최소점수 미달)가
-	// 이전 출시의 캐시를 그대로 물려받아 리뷰 UI에 재표시하는 걸 순서 우연에 맡기지 않기 위해
 	ULaunchLootManagerSubsystem* LootMgr = GameInstance ? GameInstance->GetSubsystem<ULaunchLootManagerSubsystem>() : nullptr;
-	if (LootMgr)
-	{
-		LootMgr->ClearLastLaunchLoot();
-	}
 
 	// 자체개발: 운영 시작 → Operating
 	if (Mode == EProjectMode::InHouse)
@@ -2519,9 +2411,14 @@ void UOfficeStageProgressManager::RequestLaunchConfirm()
 			}
 
 			// 결과 창에 공개한 전리품만 지급한다. FSM이 Operating으로 전이되면 재확정은 무시된다.
+			// 서버 경제의 출처는 롤과 함께 저장한 출시 GUID ― 재시작 뒤 같은 출시를 다시 확정해도 서버는 한 번만 준다
 			if (LootMgr)
 			{
-				LootMgr->GrantLaunchLoot(ProgressData.PendingLaunchLoot);
+				if (!ProgressData.LaunchLootId.IsValid())
+				{
+					ProgressData.LaunchLootId = FGuid::NewGuid();
+				}
+				LootMgr->GrantLoot(ProgressData.PendingLaunchLoot, CloudRewardSource::LaunchLoot(ProgressData.LaunchLootId), /*bSave=*/false);
 			}
 		}
 		else
@@ -2532,6 +2429,7 @@ void UOfficeStageProgressManager::RequestLaunchConfirm()
 
 		ProgressData.PendingLaunchLoot.Reset();
 		ProgressData.bLaunchLootPrepared = false;
+		ProgressData.LaunchLootId.Invalidate();
 
 		// 출시 반응은 결과 창을 닫고 확정한 뒤 오피스 TV로 드립된다.
 		if (ULaunchReactionSubsystem* Reactions = GetWorld() ? GetWorld()->GetSubsystem<ULaunchReactionSubsystem>() : nullptr)

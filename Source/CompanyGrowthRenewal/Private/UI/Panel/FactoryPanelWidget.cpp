@@ -144,6 +144,10 @@ void UFactoryPanelWidget::NativeOnActivated()
 void UFactoryPanelWidget::NativeOnDeactivated()
 {
 	Super::NativeOnDeactivated();
+	for (const TPair<EFactoryUpgradeType, UUpgradeSlot*>& Pair : DynamicSlots)
+	{
+		if (UUpgradeSlot* SlotItem = Pair.Value) SlotItem->StopPurchaseFeedback();
+	}
 
 	if (UMissionManagerSubsystem* MissionMgr = GetGameInstance()->GetSubsystem<UMissionManagerSubsystem>())
 	{
@@ -181,9 +185,16 @@ UWidget* UFactoryPanelWidget::GetUpgradeTarget(EFactoryUpgradeType Type) const
 	return ResolveNudgeTarget(DynamicSlots, Type);
 }
 
-UWidget* UFactoryPanelWidget::GetFirstAffordableUpgradeTarget() const
+UWidget* UFactoryPanelWidget::GetSingleUpgradeModeTarget() const
+{
+	return BulkMode != EEnhanceBulkMode::x1 && BulkModeSelector
+		? BulkModeSelector->GetModeCheckWidget(EEnhanceBulkMode::x1) : nullptr;
+}
+
+UWidget* UFactoryPanelWidget::GetFirstAffordableUpgradeTarget(bool bIncludeShort) const
 {
 	if (!CurrentFactory) { return nullptr; }
+	UCostActionButtonWidget* FirstShort = nullptr;
 	for (uint8 Index = static_cast<uint8>(EFactoryUpgradeType::HoldProductionSpeed);
 		Index <= static_cast<uint8>(EFactoryUpgradeType::FactoryExpansion); ++Index)
 	{
@@ -200,12 +211,20 @@ UWidget* UFactoryPanelWidget::GetFirstAffordableUpgradeTarget() const
 		{
 			return Button;
 		}
+		if (Button && !FirstShort)
+		{
+			FirstShort = Button;
+		}
 	}
-	return nullptr;
+	return bIncludeShort ? FirstShort : nullptr;
 }
 
 void UFactoryPanelWidget::NativeDestruct()
 {
+	for (const TPair<EFactoryUpgradeType, UUpgradeSlot*>& Pair : DynamicSlots)
+	{
+		if (UUpgradeSlot* SlotItem = Pair.Value) SlotItem->StopPurchaseFeedback();
+	}
 	if (UCloseButtonWidget* PanelCloseButton = PanelHeader ? PanelHeader->GetCloseButton() : nullptr)
 	{
 		PanelCloseButton->OnCloseClicked.RemoveDynamic(this, &UFactoryPanelWidget::OnCloseButtonClicked);
@@ -303,6 +322,11 @@ void UFactoryPanelWidget::SetFactory(ABrickFactory* Factory)
 {
 	if (CurrentFactory && CurrentFactory != Factory)
 	{
+		StopUpgradeHold();
+		for (const TPair<EFactoryUpgradeType, UUpgradeSlot*>& Pair : DynamicSlots)
+		{
+			if (UUpgradeSlot* SlotItem = Pair.Value) SlotItem->StopPurchaseFeedback();
+		}
 		CurrentFactory->OnFactoryUpgraded.RemoveDynamic(this, &UFactoryPanelWidget::HandleFactoryUpgraded);
 	}
 
@@ -446,6 +470,7 @@ void UFactoryPanelWidget::RebuildUpgradeSlots()
 		{
 			if (UUpgradeSlot* SlotItem = Pair.Value)
 			{
+				SlotItem->StopPurchaseFeedback();
 				if (UCostActionButtonWidget* Btn = SlotItem->GetUpgradeButton())
 				{
 					Btn->OnClicked().RemoveAll(this);
@@ -497,6 +522,7 @@ void UFactoryPanelWidget::ApplySlotDefinition(UUpgradeSlot* InSlot, const FFacto
 {
 	if (!InSlot) return;
 
+	InSlot->SetIconPlateMaterial(UpgradeIconPlateMaterial);
 	InSlot->SetRuntimePresentation(Def.DisplayName, Def.SubDescription, Def.CostResourceType);
 	InSlot->ValueUnit = Def.ValueUnit;
 	InSlot->bIsInteger = Def.bIsInteger;
@@ -694,7 +720,7 @@ void UFactoryPanelWidget::OnBulkUpgrade(EFactoryUpgradeType Type)
 	// 벌크 1회 구매 = 이펙트 1회
 	if (UUpgradeSlot* TargetSlot = DynamicSlots.FindRef(Type))
 	{
-		TargetSlot->PlayUpgradeEffect();
+		TargetSlot->PlayPurchaseFeedback(Type != EFactoryUpgradeType::LaborerCount);
 	}
 
 	SaveFactoryData();
@@ -757,7 +783,7 @@ void UFactoryPanelWidget::OnUpgradeSuccess(EFactoryUpgradeType UpgradeType)
 	if (UUpgradeSlot* TargetSlot = DynamicSlots.FindRef(UpgradeType))
 	{
 		UpdateUpgradeSlot(UpgradeType, TargetSlot);
-		TargetSlot->PlayUpgradeEffect();
+		TargetSlot->PlayPurchaseFeedback(UpgradeType != EFactoryUpgradeType::LaborerCount);
 	}
 
 	SaveFactoryData();

@@ -93,6 +93,11 @@ protected:
 	UPROPERTY(EditAnywhere, Category = "Style")
 	bool bShowProgressInLabel = false;
 
+	UPROPERTY(EditAnywhere, Category = "Style")
+	bool bUseProductCoverMaterial = false;
+	UPROPERTY(EditAnywhere, Category = "Style|Color")
+	FLinearColor LockedTextColor = FLinearColor::FromSRGBColor(FColor(0x7F, 0x8B, 0x9C));
+
 	// 잠긴 단계 표지의 불투명도. 변형 WBP 가 더 흐리게 덮어쓴다.
 	UPROPERTY(EditAnywhere, Category = "Style", meta = (ClampMin = "0.0", ClampMax = "1.0"))
 	float LockedCoverOpacity = 0.72f;
@@ -107,4 +112,7 @@ private:
 
 	UPROPERTY(Transient)
 	UMaterialInstanceDynamic* CoverMID = nullptr;
+
+	UPROPERTY(Transient)
+	UMaterialInstanceDynamic* ProductCoverMID = nullptr;
 };

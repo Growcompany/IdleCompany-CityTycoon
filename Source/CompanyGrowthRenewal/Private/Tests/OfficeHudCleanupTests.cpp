@@ -55,6 +55,7 @@ namespace OfficeHudCleanupTests
 	static const TCHAR* OfficeLayerClassPath = TEXT("/Game/CompanyGrowth/UI/Panels/OfficeMap/UI_OfficeLayer.UI_OfficeLayer_C");
 	static const TCHAR* OfficeMapMainClassPath = TEXT("/Game/CompanyGrowth/UI/Panels/OfficeMap/UI_OfficeMapMain.UI_OfficeMapMain_C");
 	static const TCHAR* InGameLayerClassPath = TEXT("/Game/CompanyGrowth/UI/Panels/MainMap/UI_InGameLayer.UI_InGameLayer_C");
+	static const TCHAR* ConfirmCancelClassPath = TEXT("/Game/CompanyGrowth/UI/Elements/Common/ConfirmCancelWidget.ConfirmCancelWidget_C");
 	// Overlay 로 감싼 뒤에도 버튼 자체는 그대로여야 뒤로 키 이름 조회와 튜토리얼 링이 같은 대상을 잡는다
 	static const TCHAR* BackButtonClassName = TEXT("UI_Element_IconWithButton_Vertical_C");
 
@@ -366,7 +367,8 @@ bool FOfficeHudCleanupOpCardTest::RunTest(const FString& Parameters)
 	const UWidget* ContentRoot = Tree->FindWidget(TEXT("OfficeContentRoot"));
 	TestTrue(TEXT("OpCard is the rail's sibling under OfficeContentRoot"),
 		ContentRoot != nullptr && Rail != nullptr && Card->GetParent() == ContentRoot && Rail->GetParent() == ContentRoot);
-	TestEqual(TEXT("OpCard width"), Card->GetWidthOverride(), 409.f);
+	// 시안 409 × 1.25(사용자 선택 2026-10-23 ― 1.0 은 왼쪽 성장 퀘스트 판 옆에서 작았다)
+	TestEqual(TEXT("OpCard width"), Card->GetWidthOverride(), 511.25f);
 	TestTrue(TEXT("OpCard collapsed until operating"), Card->GetVisibility() == ESlateVisibility::Collapsed);
 	const UOverlaySlot* CardSlot = Cast<UOverlaySlot>(Card->Slot);
 	const UOverlaySlot* RosterSlot = Cast<UOverlaySlot>(SlotOf(Tree, TEXT("OfficeRosterSummary")));
@@ -390,22 +392,35 @@ bool FOfficeHudCleanupOpCardTest::RunTest(const FString& Parameters)
 	if (const USizeBox* TitleBox = Cast<USizeBox>(Tree->FindWidget(TEXT("OpProjectNameBox"))); TestNotNull(TEXT("OpProjectNameBox"), TitleBox))
 	{
 		// 제목 줄 나눔(OfficeMainWidget FitOpCardTitle)의 기준 폭 = 이 칸 폭
-		TestEqual(TEXT("title column width"), TitleBox->GetWidthOverride(), 169.f);
+		TestEqual(TEXT("title column width"), TitleBox->GetWidthOverride(), 206.25f);
 	}
 	if (const UWidgetSwitcher* Switcher = Cast<UWidgetSwitcher>(Tree->FindWidget(TEXT("ProjectWidgetSwitcher"))); TestNotNull(TEXT("ProjectWidgetSwitcher"), Switcher))
 	{
 		TestEqual(TEXT("strip pages = idle + dev"), Switcher->GetChildrenCount(), 2);
 	}
 	TestNull(TEXT("old operating page gone"), Tree->FindWidget(TEXT("OpPage")));
-	// 운영 종료 = 카드 전용 볼륨 스타일(공용 회색 버튼은 카드 위에서 납작했다, 2026-10-23) + 아래 두께 판
+	// 운영 종료 = 실제 ConfirmCancelWidget.CancelButton 의 Pattern 클래스·공용 Gray, 전용 뒤판 없음(사용자 결정 2026-10-25 「운영 카드 같은 줄 가속·공용 종료 버튼」)
 	if (const UCommonButtonBase* Stop = Cast<UCommonButtonBase>(Tree->FindWidget(TEXT("StripStopButton"))); TestNotNull(TEXT("StripStopButton"), Stop))
 	{
 		const UCommonButtonStyle* StopStyle = Stop->GetStyle();
-		TestTrue(TEXT("stop button uses CUI_Style2_Btn_OpCardStop"),
-			StopStyle != nullptr && StopStyle->GetClass()->GetName().Equals(TEXT("CUI_Style2_Btn_OpCardStop_C"), ESearchCase::CaseSensitive));
-		const UWidget* Slab = Tree->FindWidget(TEXT("OpStopButtonBase"));
-		TestTrue(TEXT("slab sits beside the button under OpStopButtonRoot"),
-			Slab != nullptr && Slab->GetParent() != nullptr && Slab->GetParent() == Stop->GetParent());
+		TestTrue(TEXT("stop button uses CUI_Style2_Btn_Gray"),
+			StopStyle != nullptr && StopStyle->GetClass()->GetName().Equals(TEXT("CUI_Style2_Btn_Gray_C"), ESearchCase::CaseSensitive));
+		if (UWidgetTree* CancelTree = LoadTree(*this, ConfirmCancelClassPath))
+		{
+			const UCommonButtonBase* Cancel = Cast<UCommonButtonBase>(CancelTree->FindWidget(TEXT("CancelButton")));
+			if (TestNotNull(TEXT("ConfirmCancelWidget CancelButton"), Cancel))
+			{
+				TestTrue(TEXT("stop button class == CancelButton class"), Stop->GetClass() == Cancel->GetClass());
+				TestTrue(TEXT("stop button style == CancelButton style"), StopStyle == Cancel->GetStyle());
+			}
+		}
+		// 등급 메달은 표지 모서리가 아니라 이름 바로 아래(시안 OfficeOpCardHeader_2026-10-23 B안)
+		const UWidget* Medal = Tree->FindWidget(TEXT("OpGradeHost"));
+		TestTrue(TEXT("grade medal sits under the name in OpCardTitleCol"),
+			Medal != nullptr && Medal->GetParent() != nullptr && Medal->GetParent() == Tree->FindWidget(TEXT("OpCardTitleCol")));
+		TestNull(TEXT("dedicated stop slab is removed"), Tree->FindWidget(TEXT("OpStopButtonBase")));
+		TestTrue(TEXT("stop button stays under OpStopButtonRoot"),
+			Stop->GetParent() != nullptr && Stop->GetParent() == Tree->FindWidget(TEXT("OpStopButtonRoot")));
 	}
 	return true;
 }
@@ -416,33 +431,50 @@ bool FOfficeHudCleanupActionDockTest::RunTest(const FString& Parameters)
 	UWidgetTree* Tree = LoadTree(*this, OfficeMapMainClassPath);
 	if (!Tree) { return false; }
 
-	// 사용자 결정 7-①(2026-10-21): 두 칸 사이에 틈, 그 가운데 구분선, 판은 출장 아래로 12 더 내려간다
-	const float PlateBelowTrip = 12.f;
-	const float DividerInset = 16.f;
-
+	// 연구소·출장은 다음 업데이트로 보류(사용자 결정 2026-10-25): 트레이째 접고, 기획안 보기 묶음만 트레이가 있던 앵커로 오른쪽 열에 올린다
+	const UWidget* Rail = Tree->FindWidget(TEXT("OfficeContentRail"));
 	const UGridPanel* ActionGrid = Tree->FindWidget<UGridPanel>(TEXT("OfficeActionGrid"));
+	const UWidget* IdleZone = Tree->FindWidget(TEXT("RightIdleZone"));
 	const UWidget* TrainingButton = Tree->FindWidget(TEXT("TrainingCenterOpenButton"));
 	const UWidget* TripButton = Tree->FindWidget(TEXT("BusinessTripOpenButton"));
-	if (!TestNotNull(TEXT("OfficeActionGrid is a GridPanel"), ActionGrid) || !TestNotNull(TEXT("TrainingCenterOpenButton exists"), TrainingButton)
+	if (!TestNotNull(TEXT("OfficeContentRail exists"), Rail) || !TestNotNull(TEXT("OfficeActionGrid is a GridPanel"), ActionGrid)
+		|| !TestNotNull(TEXT("RightIdleZone exists"), IdleZone) || !TestNotNull(TEXT("TrainingCenterOpenButton exists"), TrainingButton)
 		|| !TestNotNull(TEXT("BusinessTripOpenButton exists"), TripButton)) { return false; }
+
+	TestTrue(TEXT("OfficeActionGrid is collapsed until the feature update"), ActionGrid->GetVisibility() == ESlateVisibility::Collapsed);
+	TestTrue(TEXT("OfficeActionGrid stays in OfficeContentRail"), ActionGrid->GetParent() == Rail);
+	// 접힌 트레이 안에 남으면 기획안 보기까지 사라진다
+	TestTrue(TEXT("RightIdleZone moved out to OfficeContentRail"), IdleZone->GetParent() == Rail);
+	const UOverlaySlot* GridAnchor = Cast<UOverlaySlot>(ActionGrid->Slot);
+	const UOverlaySlot* IdleAnchor = Cast<UOverlaySlot>(IdleZone->Slot);
+	if (TestNotNull(TEXT("OfficeActionGrid overlay slot"), GridAnchor) && TestNotNull(TEXT("RightIdleZone overlay slot"), IdleAnchor))
+	{
+		TestTrue(TEXT("RightIdleZone right 48 / bottom 204, anchored bottom-right"), IdleAnchor->GetPadding() == FMargin(0.f, 0.f, 48.f, 204.f)
+			&& IdleAnchor->GetHorizontalAlignment() == HAlign_Right && IdleAnchor->GetVerticalAlignment() == VAlign_Bottom);
+		TestTrue(TEXT("RightIdleZone keeps the tray anchor"), IdleAnchor->GetPadding() == GridAnchor->GetPadding()
+			&& IdleAnchor->GetHorizontalAlignment() == GridAnchor->GetHorizontalAlignment()
+			&& IdleAnchor->GetVerticalAlignment() == GridAnchor->GetVerticalAlignment());
+	}
+
+	// 보류 중에도 저작은 남긴다: 가로 트레이(사용자 결정 2026-10-25 「Office 메인 HUD」) ― 연구소 왼쪽·출장 오른쪽 두 칸, 판 한 장, 가운데 세로 구분선
+	const float PlateOverhang = 12.f;
 	const UGridSlot* TrainingSlot = Cast<UGridSlot>(TrainingButton->Slot);
 	const UGridSlot* TripSlot = Cast<UGridSlot>(TripButton->Slot);
 	const int32 TrainingIndex = ChildIndexIn(ActionGrid, TrainingButton);
 	if (!TestTrue(TEXT("TrainingCenterOpenButton and BusinessTripOpenButton are OfficeActionGrid children"),
 		TrainingSlot != nullptr && TripSlot != nullptr && TrainingIndex != INDEX_NONE && ChildIndexIn(ActionGrid, TripButton) != INDEX_NONE)) { return false; }
 
-	// Center 는 위·아래 패딩 차이를 통째로 이동량에 쓴다(LayoutUtils.h AlignChild) ― Top 이어야 패딩이 곧 화면 간격이다
-	TestTrue(TEXT("TrainingCenterOpenButton VAlign Top"), TrainingSlot->GetVerticalAlignment() == VAlign_Top);
-	TestTrue(TEXT("BusinessTripOpenButton VAlign Top"), TripSlot->GetVerticalAlignment() == VAlign_Top);
-	TestEqual(TEXT("BusinessTripOpenButton row == TrainingCenterOpenButton row + 1"), TripSlot->GetRow(), TrainingSlot->GetRow() + 1);
+	TestEqual(TEXT("BusinessTripOpenButton row == TrainingCenterOpenButton row"), TripSlot->GetRow(), TrainingSlot->GetRow());
+	TestEqual(TEXT("BusinessTripOpenButton column == TrainingCenterOpenButton column + 1"), TripSlot->GetColumn(), TrainingSlot->GetColumn() + 1);
+	TestTrue(TEXT("TrainingCenterOpenButton Fill/Fill"), TrainingSlot->GetHorizontalAlignment() == HAlign_Fill && TrainingSlot->GetVerticalAlignment() == VAlign_Fill);
+	TestTrue(TEXT("BusinessTripOpenButton Fill/Fill"), TripSlot->GetHorizontalAlignment() == HAlign_Fill && TripSlot->GetVerticalAlignment() == VAlign_Fill);
 	const FMargin TrainingPad = TrainingSlot->GetPadding();
 	const FMargin TripPad = TripSlot->GetPadding();
-	const float CellGap = TrainingPad.Bottom + TripPad.Top;
-	TestTrue(*FString::Printf(TEXT("gap between the two cells %.1f > 0"), CellGap), CellGap > 0.f);
+	TestTrue(TEXT("TrainingCenterOpenButton padding 12,12,0,42"), TrainingPad == FMargin(12.f, 12.f, 0.f, 42.f));
+	TestTrue(TEXT("BusinessTripOpenButton padding 0,12,12,42"), TripPad == FMargin(0.f, 12.f, 12.f, 42.f));
 
-	// 판 한 장이 두 칸을 덮는다: 연구소 행부터 두 칸·같은 열·버튼보다 앞 인덱스(= 뒤에 그려짐), 위 = 연구소 위, 아래 = 출장 아래 + 12
-	float PlateWidth = 0.f;
-	float PlateRight = 0.f;
+	// 판 한 장이 한 행 두 칸을 덮고 버튼보다 앞 인덱스(= 뒤에 그려짐), 두 버튼 바깥으로 사방 12 넓다
+	FMargin PlatePadding;
 	const TCHAR* const DockPlateNames[] = { TEXT("ActionDockPlateBG"), TEXT("ActionDockPlateLine") };
 	for (const TCHAR* Name : DockPlateNames)
 	{
@@ -452,23 +484,24 @@ bool FOfficeHudCleanupActionDockTest::RunTest(const FString& Parameters)
 		const int32 PlateIndex = ChildIndexIn(ActionGrid, DockPlate);
 		if (!TestTrue(*FString::Printf(TEXT("%s is an OfficeActionGrid child"), Name), PlateSlot != nullptr && PlateIndex != INDEX_NONE)) { continue; }
 		TestEqual(*FString::Printf(TEXT("%s row == TrainingCenterOpenButton row"), Name), PlateSlot->GetRow(), TrainingSlot->GetRow());
-		TestEqual(*FString::Printf(TEXT("%s row span"), Name), PlateSlot->GetRowSpan(), 2);
+		TestEqual(*FString::Printf(TEXT("%s row span"), Name), PlateSlot->GetRowSpan(), 1);
 		TestEqual(*FString::Printf(TEXT("%s column == TrainingCenterOpenButton column"), Name), PlateSlot->GetColumn(), TrainingSlot->GetColumn());
+		TestEqual(*FString::Printf(TEXT("%s column span"), Name), PlateSlot->GetColumnSpan(), 2);
 		TestTrue(*FString::Printf(TEXT("%s index %d < TrainingCenterOpenButton index %d"), Name, PlateIndex, TrainingIndex), PlateIndex < TrainingIndex);
 		TestTrue(*FString::Printf(TEXT("%s VAlign Fill"), Name), PlateSlot->GetVerticalAlignment() == VAlign_Fill);
 		const FMargin PlatePad = PlateSlot->GetPadding();
-		TestEqual(*FString::Printf(TEXT("%s top padding == TrainingCenterOpenButton top padding"), Name), PlatePad.Top, TrainingPad.Top);
+		TestEqual(*FString::Printf(TEXT("%s extends left of TrainingCenterOpenButton"), Name), TrainingPad.Left - PlatePad.Left, PlateOverhang);
+		TestEqual(*FString::Printf(TEXT("%s extends above TrainingCenterOpenButton"), Name), TrainingPad.Top - PlatePad.Top, PlateOverhang);
+		TestEqual(*FString::Printf(TEXT("%s extends right of BusinessTripOpenButton"), Name), TripPad.Right - PlatePad.Right, PlateOverhang);
 		TestEqual(*FString::Printf(TEXT("%s reaches below BusinessTripOpenButton by (Trip bottom pad %.1f - plate bottom pad %.1f)"), Name, TripPad.Bottom, PlatePad.Bottom),
-			TripPad.Bottom - PlatePad.Bottom, PlateBelowTrip);
-		TestEqual(*FString::Printf(TEXT("%s right padding == button right padding"), Name), PlatePad.Right, TrainingPad.Right);
-		// 두 행을 걸친 판의 원하는 높이는 반씩 나뉘어 각 행 높이의 하한이 된다(SGridPanel.cpp:446-450) ― 브러시가 높으면 행이 늘어나 버튼과 구분선이 칸 틈에서 밀린다
+			TripPad.Bottom - PlatePad.Bottom, PlateOverhang);
+		// 판의 원하는 높이는 행 높이의 하한이 된다(SGridPanel.cpp:446-450) ― 브러시가 높으면 행이 늘어나 버튼이 칸에서 밀린다
 		const float PlateBrushHeight = DockPlate->GetBrush().GetImageSize().Y;
 		TestTrue(*FString::Printf(TEXT("%s brush ImageSize.Y %.1f <= 1 (plate must not set the row heights)"), Name, PlateBrushHeight), PlateBrushHeight <= 1.f);
-		PlateWidth = DockPlate->GetBrush().GetImageSize().X;
-		PlateRight = PlatePad.Right;
+		PlatePadding = PlatePad;
 	}
 
-	// 구분선: 연구소 행 아래 끝(= 칸 사이 틈)에 붙어 두께 중심이 틈 가운데, 판 안쪽 좌우 16
+	// 구분선: 판과 같은 칸·같은 여백의 가운데에 2×72 세로선 ― 두 버튼 사이에 온다
 	const UImage* Divider = Tree->FindWidget<UImage>(TEXT("ActionDockDivider"));
 	if (TestNotNull(TEXT("ActionDockDivider is an Image"), Divider))
 	{
@@ -479,19 +512,13 @@ bool FOfficeHudCleanupActionDockTest::RunTest(const FString& Parameters)
 			TestTrue(*FString::Printf(TEXT("ActionDockDivider index %d < TrainingCenterOpenButton index %d"), DividerIndex, TrainingIndex), DividerIndex < TrainingIndex);
 			TestEqual(TEXT("ActionDockDivider row == TrainingCenterOpenButton row"), DividerSlot->GetRow(), TrainingSlot->GetRow());
 			TestEqual(TEXT("ActionDockDivider row span"), FMath::Max(1, DividerSlot->GetRowSpan()), 1);
-			TestTrue(TEXT("ActionDockDivider VAlign Bottom"), DividerSlot->GetVerticalAlignment() == VAlign_Bottom);
-			TestTrue(TEXT("ActionDockDivider HAlign Right"), DividerSlot->GetHorizontalAlignment() == HAlign_Right);
+			TestEqual(TEXT("ActionDockDivider column == TrainingCenterOpenButton column"), DividerSlot->GetColumn(), TrainingSlot->GetColumn());
+			TestEqual(TEXT("ActionDockDivider column span"), DividerSlot->GetColumnSpan(), 2);
+			TestTrue(TEXT("ActionDockDivider VAlign Center"), DividerSlot->GetVerticalAlignment() == VAlign_Center);
+			TestTrue(TEXT("ActionDockDivider HAlign Center"), DividerSlot->GetHorizontalAlignment() == HAlign_Center);
 			const FVector2f DividerSize = Divider->GetBrush().GetImageSize();
-			const FMargin DividerPad = DividerSlot->GetPadding();
-			// 행 아래 끝에서 잰 거리: 구분선 중심 = 아래 패딩 + 두께/2, 틈 중심 = (연구소 아래 패딩 - 출장 위 패딩)/2
-			const float DividerCentre = DividerPad.Bottom + DividerSize.Y * 0.5f;
-			const float GapCentre = (TrainingPad.Bottom - TripPad.Top) * 0.5f;
-			TestTrue(*FString::Printf(TEXT("ActionDockDivider centre %.2f == cell gap centre %.2f (from row 0 bottom)"), DividerCentre, GapCentre),
-				FMath::IsNearlyEqual(DividerCentre, GapCentre, 0.01f));
-			const float InsetRight = DividerPad.Right - PlateRight;
-			const float InsetLeft = PlateWidth - DividerSize.X - InsetRight;
-			TestTrue(*FString::Printf(TEXT("ActionDockDivider insets left %.1f / right %.1f == %.1f"), InsetLeft, InsetRight, DividerInset),
-				FMath::IsNearlyEqual(InsetLeft, DividerInset, 0.01f) && FMath::IsNearlyEqual(InsetRight, DividerInset, 0.01f));
+			TestTrue(*FString::Printf(TEXT("ActionDockDivider brush %.1fx%.1f == 2x72"), DividerSize.X, DividerSize.Y), DividerSize.Equals(FVector2f(2.f, 72.f)));
+			TestTrue(TEXT("ActionDockDivider padding == plate padding"), DividerSlot->GetPadding() == PlatePadding);
 		}
 	}
 

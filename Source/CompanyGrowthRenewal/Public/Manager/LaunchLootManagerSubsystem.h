@@ -7,6 +7,8 @@
 #include "Enum/ItemType.h"
 #include "LaunchLootManagerSubsystem.generated.h"
 
+struct FLaunchLootTable;
+
 // 출시 보상 미리보기 1종 — 같은 보상은 테이블 전체에서 병합, 확률은 테이블별 슬롯 1회당 %
 struct FLaunchLootPreviewEntry
 {
@@ -45,23 +47,35 @@ public:
 	// 티어 기준 등장 가능 보상 목록 (메인 보상 우선 정렬, 상태 없음) — 기획 보드 미리보기/확률표 UI 전용
 	TArray<FLaunchLootPreviewEntry> GetLootPreview(int32 Tier) const;
 
+	// 이 티어의 롤 후보인가(티어 구간·가중치). 롤·미리보기·확률 창이 같은 판정으로 분모를 만든다
+	static bool IsEntryRollable(const FLaunchLootTable& Entry, int32 Tier);
+
+	// 비례(bScaleWithProject) 행은 스케일 기준이 있을 때만 후보. RollLoot 와 확률 창이 같은 판정을 쓴다
+	static bool IsEntryScaleUsable(const FLaunchLootTable& Entry, int64 ScaleBasis);
+
+	// 출시 확정 롤의 스케일 기준 ― 출시 전리품은 티켓 고정수량 테이블이라 0(비례 행 제외)
+	static constexpr int64 LaunchLootScaleBasis = 0;
+
 	// 티어 구간 롤 보너스: T1~3=0 / T4~6=+1 / T7~10=+2
 	static int32 GetTierRollBonus(int32 Tier);
 
-	// TableKey 테이블을 (기본 롤 수 + ExtraRolls)회 롤해 지급하고 병합 결과 반환. bGrant=false 는 시뮬레이션(치트)
-	// bSaveAfterGrant=false 는 호출부가 직후에 저장할 때 — 켜두면 전체 세이브가 한 액션에 2회 이상 돈다
-	TArray<FMissionReward> RollAndGrant(FName TableKey, int32 Tier, int64 ScaleBasis, int32 ExtraRolls = 0, bool bGrant = true, bool bSaveAfterGrant = true);
+	// RollLoot 가 이 티어에서 굴리는 횟수 = 기본 롤 + 티어 보너스(Low 제외) + ExtraRolls
+	static int32 GetRollCount(FName TableKey, int32 Tier, int32 ExtraRolls = 0);
 
-	// 출시 확정 전용: 키 매핑 + 티어 보너스 + 결과 캐시 (보상 리빌 UI 가 GetLastLaunchLoot 로 동기 조회)
-	void RollLaunchLoot(int32 ReviewScore, int32 ProjectTier);
+	// RollLoot 한 번이 지급할 수 있는 아이템 총 개수 범위(롤 전부 합). 롤과 같은 후보 판정·롤 수와 DT 의 AmountMin/Max 를 쓴다.
+	// 후보가 없거나, 개수로 셀 수 없는 후보(재화·프로젝트 비례 행)가 섞이면 false
+	static bool ComputeItemQuantityRange(const TArray<FLaunchLootTable>& Entries, FName TableKey, int32 Tier, int64 ScaleBasis,
+		int64& OutMin, int64& OutMax);
 
-	// 결과 창에 공개한 보상을 그대로 지급. 호출부가 출시 상태와 함께 저장한다.
-	void GrantLaunchLoot(const TArray<FMissionReward>& Rewards);
+	// 위 범위를 DT_LaunchLoot 의 그 테이블에서 계산한다 (본사 보상 카드의 「랜덤 보상」 수량)
+	bool GetItemQuantityRange(FName TableKey, int32 Tier, int64& OutMin, int64& OutMax) const;
 
-	const TArray<FMissionReward>& GetLastLaunchLoot() const { return LastLaunchLoot; }
+	// TableKey 테이블을 (기본 롤 수 + ExtraRolls)회 롤한 병합 결과. 지급하지 않는다 ― 지급은 출처와 함께 GrantLoot
+	TArray<FMissionReward> RollLoot(FName TableKey, int32 Tier, int64 ScaleBasis, int32 ExtraRolls = 0) const;
 
-	// 롤을 돌지 않는 출시 경로(제조/최소점수 미달)가 이전 출시의 캐시를 보상 리빌 UI에 재노출하지 않게 하는 안전핀
-	void ClearLastLaunchLoot() { LastLaunchLoot.Reset(); }
+	// 굴린 보상을 지급한다. ServerSource = 서버 경제의 수령 출처(출시 = LaunchLoot, 인수 = Acquisition) ― 서버가 드랍 표 상한으로 검증한다.
+	// bSave=false 는 호출부가 직후에 저장할 때 — 켜두면 전체 세이브가 한 액션에 2회 이상 돈다
+	void GrantLoot(const TArray<FMissionReward>& Rewards, const FString& ServerSource, bool bSave);
 
 	// 인수/HQ 훅용 티어 컨텍스트 = 오피스 진행 티어 (미확보 시 1)
 	int32 GetProgressionTierContext() const;
@@ -69,8 +83,4 @@ public:
 private:
 	// 테이블별 기본 롤 수: Low/Mid 2, High 3
 	static int32 GetBaseRolls(FName TableKey);
-
-	void GrantRewards(const TArray<FMissionReward>& Rewards, bool bSave);
-
-	TArray<FMissionReward> LastLaunchLoot;
 };

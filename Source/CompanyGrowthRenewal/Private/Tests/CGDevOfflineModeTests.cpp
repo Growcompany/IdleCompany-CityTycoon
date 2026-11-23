@@ -53,6 +53,15 @@ bool FCGDevOfflineModeTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("Server testing uses its own save"), Save->GetActiveSaveSlotName(), FString(TEXT("GameSlot_Server")));
 	TestEqual(TEXT("Server testing uses separate portraits"), UCGDevSettings::GetPortraitFolderName(), FString(TEXT("Portraits_Server")));
 
+	const bool bPreviousLocalEconomy = Settings->bLocalEconomyInServerMode;
+	Settings->bLocalEconomyInServerMode = true;
+	TestFalse(TEXT("Development server mode keeps the economy on the device by default"), UCGDevSettings::IsServerEconomy());
+	Settings->bLocalEconomyInServerMode = false;
+	TestTrue(TEXT("Server economy can be opted into for authority testing"), UCGDevSettings::IsServerEconomy());
+	Settings->BackendMode = ECGBackendMode::Local;
+	TestFalse(TEXT("Offline mode never uses the server economy"), UCGDevSettings::IsServerEconomy());
+	Settings->bLocalEconomyInServerMode = bPreviousLocalEconomy;
+
 	Settings->BackendMode = PreviousMode;
 	return true;
 }

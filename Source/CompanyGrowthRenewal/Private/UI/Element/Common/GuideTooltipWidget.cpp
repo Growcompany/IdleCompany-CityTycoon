@@ -62,6 +62,11 @@ void UGuideTooltipWidget::SetTail(EGuideTooltipDir Dir, float Offset)
 	{
 		return;
 	}
+	if (bTailHidden)
+	{
+		TailBox->SetVisibility(TailVisibilityBeforeHide);
+		bTailHidden = false;
+	}
 	if (Dir == LastDir && FMath::IsNearlyEqual(Offset, LastOffset, 0.5f))
 	{
 		return;   // 같은 값 재대입 방어 ― Slate invalidate 누적 회피
@@ -92,4 +97,15 @@ void UGuideTooltipWidget::SetTail(EGuideTooltipDir Dir, float Offset)
 
 	LastDir = Dir;
 	LastOffset = Offset;
+}
+
+void UGuideTooltipWidget::HideTail()
+{
+	if (!TailBox || bTailHidden)
+	{
+		return;
+	}
+	TailVisibilityBeforeHide = TailBox->GetVisibility();
+	TailBox->SetVisibility(ESlateVisibility::Collapsed);
+	bTailHidden = true;
 }

@@ -10,137 +10,9 @@
 
 /**
  * WorldMapTypes
- * 월드맵 생산 시스템에서 사용하는 공용 USTRUCT 모음.
- *
- * Design rationale (아키텍처 결정):
- *  - USTRUCT 선택 이유: 40개 이상의 MiningFacility + 25개 이상의 FactoryLine.
- *    UObject 기반으로 하면 GC 부담이 크고 모바일 서스펜드/리줌에 불리함.
- *    USTRUCT로 하면 UPROPERTY(SaveGame)만으로 자동 직렬화.
- *  - Tick은 struct가 직접 안 돌리고, WorldMapManager가 중앙 Ticker로 처리.
- *  - 델리게이트는 struct에 두지 않음 (UObject가 아니므로). Manager가 broadcast.
+ * 월드맵 무역·시장·완성품 판매에서 사용하는 공용 타입 모음.
+ * 채광 상태는 MineManager, 공장 라인 상태는 WorldFactoryManager 쪽 데이터가 맡는다.
  */
-
-// ─────────────────────────────────────────────
-// 채광소 (나라 × 원자재 조합마다 1개 인스턴스)
-// ─────────────────────────────────────────────
-USTRUCT(BlueprintType)
-struct FMiningFacility
-{
-	GENERATED_BODY()
-
-	/** 채광 국가 */
-	UPROPERTY(SaveGame, BlueprintReadOnly, Category = "Mining")
-	ECountryType CountryType = ECountryType::Korea;
-
-	/** 채취 원자재 */
-	UPROPERTY(SaveGame, BlueprintReadOnly, Category = "Mining")
-	ERawMaterialType MaterialType = ERawMaterialType::IronOre;
-
-	/** 채광소 레벨 (자동 채취 속도 스케일) */
-	UPROPERTY(SaveGame, BlueprintReadOnly, Category = "Mining")
-	int32 Level = 1;
-
-	/** 분당 자동 채취량 (Level에 비례, 건설 직후 초기값) */
-	UPROPERTY(SaveGame, BlueprintReadOnly, Category = "Mining")
-	float AutoMineRatePerMin = 2.0f;
-
-	/** 저장 한도 (한도 초과 시 자동 채취 중단) */
-	UPROPERTY(SaveGame, BlueprintReadOnly, Category = "Mining")
-	int64 VaultCapacity = 200;
-
-	/** 현재 채광소에 쌓인 미수집 자원 */
-	UPROPERTY(SaveGame, BlueprintReadOnly, Category = "Mining")
-	int64 CurrentStorage = 0;
-
-	/** 분수초 누적기 (1개 단위로 떨어지지 않는 자투리) */
-	UPROPERTY(SaveGame)
-	float AccumulatorSec = 0.0f;
-
-	/** 부스트 종료 시각 (UTC). 이 시각 이전까지 x3 배속 */
-	UPROPERTY(SaveGame)
-	FDateTime BoostEndTime = FDateTime(0);
-
-	/** 부스트 쿨타임 종료 시각. 이 시각 이후 재사용 가능 */
-	UPROPERTY(SaveGame)
-	FDateTime BoostCooldownEnd = FDateTime(0);
-
-	/** 건설 여부 (false면 Tick에서 스킵) */
-	UPROPERTY(SaveGame, BlueprintReadOnly, Category = "Mining")
-	bool bConstructed = false;
-
-	/** 저장 한도 도달 알림 중복 방지 (Transient - 저장 안됨) */
-	UPROPERTY(Transient)
-	bool bFullNotified = false;
-
-	bool IsBoostActive(const FDateTime& Now) const { return Now < BoostEndTime; }
-	bool IsBoostReady(const FDateTime& Now) const { return Now >= BoostCooldownEnd; }
-	bool IsFull() const { return CurrentStorage >= VaultCapacity; }
-
-	FMiningFacility() = default;
-};
-
-// ─────────────────────────────────────────────
-// 공장 라인 (공장국 × LineIndex 마다 1개 인스턴스)
-// ─────────────────────────────────────────────
-USTRUCT(BlueprintType)
-struct FFactoryLine
-{
-	GENERATED_BODY()
-
-	/** 공장 국가 */
-	UPROPERTY(SaveGame, BlueprintReadOnly, Category = "Factory")
-	ECountryType CountryType = ECountryType::Korea;
-
-	/** 나라 내 라인 번호 (0~4) */
-	UPROPERTY(SaveGame, BlueprintReadOnly, Category = "Factory")
-	int32 LineIndex = 0;
-
-	/** 배정된 회사 타입 (None = 비어있음) */
-	UPROPERTY(SaveGame, BlueprintReadOnly, Category = "Factory")
-	ECompanyType AssignedCompanyType = ECompanyType::None;
-
-	/** 배정된 프로젝트 인덱스 (1~100) */
-	UPROPERTY(SaveGame, BlueprintReadOnly, Category = "Factory")
-	int32 AssignedProjectIndex = INDEX_NONE;
-
-	/** 배정된 생산 주문서 OrderID */
-	UPROPERTY(SaveGame, BlueprintReadOnly, Category = "Factory")
-	int32 AssignedOrderId = INDEX_NONE;
-
-	/** 남은 생산 수량 (0이면 주문 완료) */
-	UPROPERTY(SaveGame, BlueprintReadOnly, Category = "Factory")
-	int32 RemainingQuantity = 0;
-
-	/** 현재 유닛 진행률 0.0~1.0 */
-	UPROPERTY(SaveGame, BlueprintReadOnly, Category = "Factory")
-	float Progress = 0.0f;
-
-	/** 일시정지 여부 (원자재/에너지 부족) */
-	UPROPERTY(SaveGame, BlueprintReadOnly, Category = "Factory")
-	bool bPaused = false;
-
-	/** 부스트 종료 시각 */
-	UPROPERTY(SaveGame)
-	FDateTime BoostEndTime = FDateTime(0);
-
-	/** 부스트 쿨타임 종료 시각 */
-	UPROPERTY(SaveGame)
-	FDateTime BoostCooldownEnd = FDateTime(0);
-
-	/** 완성품에 찍힐 품질 등급 (오피스 스테이지 결과) */
-	UPROPERTY(SaveGame, BlueprintReadOnly, Category = "Factory")
-	EQualityGrade StampedGrade = EQualityGrade::C;
-
-	/** 라인 해금 여부 (공장 레벨로 결정) */
-	UPROPERTY(SaveGame, BlueprintReadOnly, Category = "Factory")
-	bool bUnlocked = false;
-
-	bool IsIdle() const { return AssignedProjectIndex == INDEX_NONE; }
-	bool IsBoostActive(const FDateTime& Now) const { return Now < BoostEndTime; }
-	bool IsBoostReady(const FDateTime& Now) const { return Now >= BoostCooldownEnd; }
-
-	FFactoryLine() = default;
-};
 
 // ─────────────────────────────────────────────
 // 무역 주문서 카테고리
@@ -189,6 +61,11 @@ struct FTradeOrder
 
 	UPROPERTY(SaveGame, BlueprintReadOnly, Category = "Trade")
 	FDateTime ExpireTime;
+
+	// 미검증 경제 시각(서버 시각 동기 전·포그라운드 복귀 뒤 첫 샘플 전)에 만든 주문 ― 드러난 공백 뒤에 생겼으므로
+	// 시계가 건너뛸 때 만료 시각도 건너뛴 폭 전체만큼 옮겨 남은 기간을 지킨다. 시각이 검증되면 내린다. 검증 전에 껐다 켜도 이어지도록 저장한다
+	UPROPERTY(SaveGame)
+	bool bCreatedOnUnverifiedTime = false;
 
 	/** 플레이어가 수락한 주문인지 여부 (수락 슬롯 최대 3개) */
 	UPROPERTY(SaveGame, BlueprintReadOnly, Category = "Trade")
@@ -278,25 +155,11 @@ struct FSellResult
 // ─────────────────────────────────────────────
 namespace WorldMapConstants
 {
-	// 부스트 지속시간 / 쿨타임
-	constexpr float MiningBoostDurationSec = 30.0f;
-	constexpr float MiningBoostCooldownSec = 300.0f;   // 5분
-	constexpr float MiningBoostMultiplier  = 3.0f;
-
-	constexpr float FactoryBoostDurationSec = 30.0f;
-	constexpr float FactoryBoostCooldownSec = 300.0f;
-	constexpr float FactoryBoostMultiplier  = 2.0f;
-
-	// 라인 해금 레벨 기준
-	constexpr int32 LineUnlockLevels[5] = { 1, 5, 10, 20, 50 };
-
 	// 월드맵 진입·잠금 안내·본사 해금 보상이 공유하는 HQ 레벨.
 	constexpr int32 WorldMapRequiredHQLevel = 3;
 
 	// 무역항 보너스
 	constexpr float USAPriceBonus      = 1.35f;  // 미국 +35% 단가
-	constexpr float SingaporeFeeBonus  = 0.50f;  // 싱가포르 수수료 -50%
-	constexpr float SingaporeSpeedBonus = 2.0f;  // 싱가포르 2배 속도
 
 	// 일괄 판매 보너스
 	constexpr float BulkBonus10  = 1.10f;

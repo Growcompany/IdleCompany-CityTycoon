@@ -52,6 +52,14 @@ void UBubbleElementWidget::SetIconTexture(UTexture2D* InTexture)
 	}
 }
 
+void UBubbleElementWidget::SetIconBrush(const FSlateBrush& InBrush)
+{
+	if (!IconImage) { return; }
+	IconImage->SetBrush(InBrush);
+	IconImage->SetVisibility(InBrush.GetResourceObject()
+		? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+}
+
 void UBubbleElementWidget::SetBubbleVisual(UMaterialInterface* InShell, UTexture2D* InBGTexture, UTexture2D* InIconTexture)
 {
 	if (InShell)

@@ -48,11 +48,18 @@ public:
 	// 명수가 줄어 해고될 때, 다음 문에 닿는 순간 빠진다.
 	void RequestRetireAfterCycle() { bRetireRequested = true; }
 
+	// 빠지기 전에 명수가 다시 늘면 해고를 거둬 계속 일하게 한다.
+	void CancelRetireRequest() { bRetireRequested = false; }
+
 	// 밤 모드 — 공장이 일출/일몰에 밀어 준다. 30명이 각자 시계를 구독하지 않게 공장이 한 번만 받아 전달한다.
 	void SetNightMode(bool bInNight);
 
 	// 보행 클립과 재생 속도. 공장이 평소/홀드에 따라 걷기↔뛰기로 갈아끼운다.
 	void SetGait(UAnimSequence* Clip, float PlayRate, float GroundSpeed, UAnimSequence* CarryClip = nullptr);
+
+	// 공장이 화면 밖이면 꺼서 틱마다의 위치·회전 갱신을 건너뛴다(진행도·수확은 계속 돈다).
+	// 다시 켜는 순간 현재 진행도의 자리로 바로 옮긴다.
+	void SetPoseUpdatesEnabled(bool bEnabled);
 
 protected:
 	virtual void BeginPlay() override;
@@ -175,6 +182,7 @@ private:
 	bool bNightMode = false;
 	bool bHarvestedThisLeg = false;
 	bool bCarryingThisLeg = false;
+	bool bPoseUpdatesEnabled = true;
 
 	FBrickLaborerPath Path;
 	float PathClearance = 130.f;

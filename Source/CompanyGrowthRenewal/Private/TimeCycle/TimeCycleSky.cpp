@@ -25,6 +25,13 @@ namespace
 	constexpr TCHAR E6ReflectionCubemapPath[] =
 		TEXT("/Game/CompanyGrowth/Resources/Materials/MainMap/TC_StudioReflect.TC_StudioReflect");
 
+	// 반사 캡처는 큐브맵을 강참조하므로, 메모리에 없으면 그 큐브맵을 쓰는 캡처도 월드에 없다(로드하지 않고 찾기만 한다).
+	const UTextureCube* FindLoadedE6ReflectionCubemap()
+	{
+		static const FSoftObjectPath CubemapPath(E6ReflectionCubemapPath);
+		return Cast<UTextureCube>(CubemapPath.ResolveObject());
+	}
+
 	bool IsFiniteColor(const FLinearColor& Color)
 	{
 		return FMath::IsFinite(Color.R)
@@ -475,7 +482,8 @@ void ATimeCycleSky::UpdateE6ReflectionCaptureVisibility(bool bShouldBeVisible)
 	if (!CaptureComponent)
 	{
 		UWorld* SkyWorld = GetWorld();
-		if (!SkyWorld)
+		const UTextureCube* E6Cubemap = FindLoadedE6ReflectionCubemap();
+		if (!SkyWorld || !E6Cubemap)
 		{
 			return;
 		}
@@ -485,8 +493,7 @@ void ATimeCycleSky::UpdateE6ReflectionCaptureVisibility(bool bShouldBeVisible)
 			UReflectionCaptureComponent* Candidate = It->GetCaptureComponent();
 			if (Candidate
 				&& Candidate->ReflectionSourceType == EReflectionSourceType::SpecifiedCubemap
-				&& Candidate->Cubemap
-				&& Candidate->Cubemap->GetPathName() == E6ReflectionCubemapPath)
+				&& Candidate->Cubemap == E6Cubemap)
 			{
 				CachedE6ReflectionCapture = Candidate;
 				CaptureComponent = Candidate;
@@ -670,7 +677,7 @@ void ATimeCycleSky::UpdateVisualLighting()
 		}
 		if (!FMath::IsNearlyEqual(LightingState.DirectionalTemperature, LastSunTemperature, 0.5f))
 		{
-			SunLight->Temperature = LightingState.DirectionalTemperature;
+			SunLight->SetTemperature(LightingState.DirectionalTemperature);
 			LastSunTemperature = LightingState.DirectionalTemperature;
 		}
 		if (bPitchChanged || bAzimuthChanged)

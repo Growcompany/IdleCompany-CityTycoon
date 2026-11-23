@@ -7,6 +7,8 @@
 #include "TimerManager.h"
 #include "Data/EmployeeStatsData.h"
 #include "Manager/EmployeeManager.h"
+#include "Manager/MissionManagerSubsystem.h"
+#include "Manager/SoundManagerSubsystem.h"
 #include "UI/Element/Buttons/ButtonWidget.h"
 
 namespace OfficeEmployeeStatRow
@@ -14,6 +16,8 @@ namespace OfficeEmployeeStatRow
 	// 직원창 능력치 카운트업과 같은 길이
 	constexpr float ValueCountDuration = 0.4f;
 	constexpr float ValueCountStep = 1.f / 30.f;
+	constexpr float HoldInitialDelay = 0.3f;
+	constexpr float HoldRepeatInterval = 0.1f;
 }
 
 void UOfficeEmployeeStatRowWidget::NativeOnInitialized()
@@ -40,6 +44,10 @@ void UOfficeEmployeeStatRowWidget::NativeConstruct()
 	}
 	if (InvestButton)
 	{
+		// 소리는 SP 가 들어간 순간 행이 낸다 ― 마지막 SP 를 쓰면 버튼이 꺼져 뗄 때 클릭음이 안 난다
+		InvestButton->SetPlayClickSound(false);
+		InvestButton->OnPressed().AddUObject(this, &ThisClass::HandleInvestPressed);
+		InvestButton->OnReleased().AddUObject(this, &ThisClass::StopInvestHold);
 		InvestButton->OnClicked().AddUObject(this, &ThisClass::HandleInvestClicked);
 	}
 	ApplyStaticContent();
@@ -48,8 +56,11 @@ void UOfficeEmployeeStatRowWidget::NativeConstruct()
 
 void UOfficeEmployeeStatRowWidget::NativeDestruct()
 {
+	StopInvestHold();
 	if (InvestButton)
 	{
+		InvestButton->OnPressed().RemoveAll(this);
+		InvestButton->OnReleased().RemoveAll(this);
 		InvestButton->OnClicked().RemoveAll(this);
 	}
 	StopValueCount();
@@ -90,6 +101,7 @@ void UOfficeEmployeeStatRowWidget::Configure(int32 InEmployeeId, EEmployeeStatIn
 	{
 		LastEffectiveValue = INDEX_NONE;
 		StopValueCount();
+		StopInvestHold();
 	}
 	EmployeeId = InEmployeeId;
 	Stat = InStat;
@@ -218,12 +230,62 @@ void UOfficeEmployeeStatRowWidget::Refresh()
 	}
 }
 
+bool UOfficeEmployeeStatRowWidget::TryInvest()
+{
+	// 화면 갱신은 AllocateStatPoint 의 OnEmployeeStatsChanged 를 받은 패널이 한다
+	if (!EmployeeManager || EmployeeId == INDEX_NONE || !EmployeeManager->AllocateStatPoint(EmployeeId, Stat))
+	{
+		return false;
+	}
+	if (USoundManagerSubsystem* SoundMgr = InvestButton ? GetGameInstance()->GetSubsystem<USoundManagerSubsystem>() : nullptr)
+	{
+		SoundMgr->PlayUISound(InvestButton->GetClickSoundTag());
+	}
+	return true;
+}
+
+void UOfficeEmployeeStatRowWidget::HandleInvestPressed()
+{
+	// 누름은 홀드 대기만 건다 ― 투자는 0.3초 뒤 홀드 틱이나 버튼 위에서 뗀 클릭이 한다
+	StopInvestHold();
+	bInvestHoldFired = false;
+	UWorld* HoldWorld = GetWorld();
+	if (!HoldWorld) return;
+	const UMissionManagerSubsystem* Missions = GetGameInstance()->GetSubsystem<UMissionManagerSubsystem>();
+	// 누른 순간의 튜토리얼 단계 ― 홀드 투자가 단계를 넘기면 다음 단계까지 밀고 가지 않는다
+	InvestHoldMissionID = Missions ? Missions->GetActiveMissionID() : NAME_None;
+	HoldWorld->GetTimerManager().SetTimer(InvestHoldTimer, this, &ThisClass::StepInvestHold,
+		OfficeEmployeeStatRow::HoldRepeatInterval, true, OfficeEmployeeStatRow::HoldInitialDelay);
+}
+
 void UOfficeEmployeeStatRowWidget::HandleInvestClicked()
 {
-	if (!EmployeeManager || EmployeeId == INDEX_NONE)
+	// 손 뗌(OnReleased)이 클릭보다 먼저 와서 홀드는 이미 멈춰 있다. 홀드가 터진 누름의 클릭은 투자하지 않는다
+	const bool bConsumedByHold = bInvestHoldFired;
+	bInvestHoldFired = false;
+	if (!bConsumedByHold)
 	{
-		return;
+		TryInvest();
 	}
-	// 화면 갱신은 AllocateStatPoint 의 OnEmployeeStatsChanged 를 받은 패널이 한다
-	EmployeeManager->AllocateStatPoint(EmployeeId, Stat);
+}
+
+void UOfficeEmployeeStatRowWidget::StopInvestHold()
+{
+	InvestHoldMissionID = NAME_None;
+	if (UWorld* World = GetWorld())
+	{
+		World->GetTimerManager().ClearTimer(InvestHoldTimer);
+	}
+}
+
+void UOfficeEmployeeStatRowWidget::StepInvestHold()
+{
+	bInvestHoldFired = true;
+	const UMissionManagerSubsystem* Missions = GetGameInstance()->GetSubsystem<UMissionManagerSubsystem>();
+	const auto MissionMoved = [this, Missions]() { return Missions && Missions->GetActiveMissionID() != InvestHoldMissionID; };
+	// 놓침 대비 ― 패널이 닫혀 손 뗌 이벤트가 안 와도 버튼이 더는 눌려 있지 않으면 멈춘다
+	if (!InvestButton || !InvestButton->IsPressed() || MissionMoved() || !TryInvest() || MissionMoved())
+	{
+		StopInvestHold();
+	}
 }

@@ -7,6 +7,7 @@
 #include "Data/GameSaveData.h"
 #include "Data/BuildingSaveData.h"
 #include "Data/ProjectBoardData.h"
+#include "Data/RewardGrant.h"
 #include "Table/LaunchLootTable.h"
 
 FName ULaunchLootManagerSubsystem::ReviewScoreToTableKey(int32 ReviewScore)
@@ -23,6 +24,18 @@ FString ULaunchLootManagerSubsystem::GetScoreBandLabel(int32 BandIndex)
 	return FString::Printf(TEXT("%d점 이상"), HighScoreThreshold);
 }
 
+bool ULaunchLootManagerSubsystem::IsEntryRollable(const FLaunchLootTable& Entry, int32 Tier)
+{
+	if (Entry.MinTier > 0 && Tier < Entry.MinTier) return false;
+	if (Entry.MaxTier > 0 && Tier > Entry.MaxTier) return false;
+	return Entry.Weight > 0;
+}
+
+bool ULaunchLootManagerSubsystem::IsEntryScaleUsable(const FLaunchLootTable& Entry, int64 ScaleBasis)
+{
+	return !Entry.bScaleWithProject || ScaleBasis > 0;
+}
+
 int32 ULaunchLootManagerSubsystem::GetTierRollBonus(int32 Tier)
 {
 	if (Tier >= 7) return 2;
@@ -33,6 +46,54 @@ int32 ULaunchLootManagerSubsystem::GetTierRollBonus(int32 Tier)
 int32 ULaunchLootManagerSubsystem::GetBaseRolls(FName TableKey)
 {
 	return (TableKey == FName(TEXT("High"))) ? 3 : 2;
+}
+
+int32 ULaunchLootManagerSubsystem::GetRollCount(FName TableKey, int32 Tier, int32 ExtraRolls)
+{
+	// Low 는 티어 롤 보너스 제외 — 재화 엔트리 제거(2026-08-12) 후 롤 수 = 아이템 개수가 되어,
+	// 보너스가 붙으면 평범 출시가 고티어에서 티켓 3~4장 확정이 되어 상위 테이블 가치를 역전한다
+	const int32 TierBonus = (TableKey == FName(TEXT("Low"))) ? 0 : GetTierRollBonus(Tier);
+	return GetBaseRolls(TableKey) + TierBonus + ExtraRolls;
+}
+
+bool ULaunchLootManagerSubsystem::ComputeItemQuantityRange(const TArray<FLaunchLootTable>& Entries, FName TableKey, int32 Tier,
+	int64 ScaleBasis, int64& OutMin, int64& OutMax)
+{
+	OutMin = OutMax = 0;
+	int64 PickMin = MAX_int64;
+	int64 PickMax = 0;
+	for (const FLaunchLootTable& Entry : Entries)
+	{
+		if (!IsEntryRollable(Entry, Tier) || !IsEntryScaleUsable(Entry, ScaleBasis))
+		{
+			continue;
+		}
+		if (Entry.ResourceType != EResourceType::None || Entry.bScaleWithProject)
+		{
+			return false;
+		}
+		// 롤과 같은 수량 규칙 ― 하한 1, 범위가 뒤집히면 하한으로 모은다
+		const int64 EntryMin = FMath::Max<int64>(1, Entry.AmountMin);
+		const int64 EntryMax = FMath::Max<int64>(EntryMin, Entry.AmountMax);
+		PickMin = FMath::Min(PickMin, EntryMin);
+		PickMax = FMath::Max(PickMax, EntryMax);
+	}
+	const int64 Rolls = GetRollCount(TableKey, Tier);
+	if (PickMax <= 0 || Rolls <= 0 || PickMax > MAX_int64 / Rolls)
+	{
+		return false;
+	}
+	OutMin = PickMin * Rolls;
+	OutMax = PickMax * Rolls;
+	return true;
+}
+
+bool ULaunchLootManagerSubsystem::GetItemQuantityRange(FName TableKey, int32 Tier, int64& OutMin, int64& OutMax) const
+{
+	OutMin = OutMax = 0;
+	const UTableManagerSubsystem* TableMgr = GetGameInstance()->GetSubsystem<UTableManagerSubsystem>();
+	const TArray<FLaunchLootTable>* Entries = TableMgr ? TableMgr->GetLaunchLootEntries(TableKey) : nullptr;
+	return Entries && ComputeItemQuantityRange(*Entries, TableKey, Tier, /*ScaleBasis=*/0, OutMin, OutMax);
 }
 
 int32 ULaunchLootManagerSubsystem::GetProgressionTierContext() const
@@ -78,14 +139,12 @@ TArray<FLaunchLootPreviewEntry> ULaunchLootManagerSubsystem::GetLootPreview(int3
 			continue;
 		}
 
-		// RollAndGrant 와 같은 티어 게이트 필터 (미리보기라 스케일 기준은 항상 유효로 본다)
+		// RollLoot 와 같은 티어 게이트 필터 (미리보기라 스케일 기준은 항상 유효로 본다)
 		TArray<const FLaunchLootTable*> Candidates;
 		int32 TotalWeight = 0;
 		for (const FLaunchLootTable& E : *Entries)
 		{
-			if (E.MinTier > 0 && Tier < E.MinTier) continue;
-			if (E.MaxTier > 0 && Tier > E.MaxTier) continue;
-			if (E.Weight <= 0) continue;
+			if (!IsEntryRollable(E, Tier)) continue;
 			Candidates.Add(&E);
 			TotalWeight += E.Weight;
 		}
@@ -143,7 +202,7 @@ TArray<FLaunchLootPreviewEntry> ULaunchLootManagerSubsystem::GetLootPreview(int3
 	return Out;
 }
 
-TArray<FMissionReward> ULaunchLootManagerSubsystem::RollAndGrant(FName TableKey, int32 Tier, int64 ScaleBasis, int32 ExtraRolls, bool bGrant, bool bSaveAfterGrant)
+TArray<FMissionReward> ULaunchLootManagerSubsystem::RollLoot(FName TableKey, int32 Tier, int64 ScaleBasis, int32 ExtraRolls) const
 {
 	TArray<FMissionReward> Result;
 
@@ -160,10 +219,8 @@ TArray<FMissionReward> ULaunchLootManagerSubsystem::RollAndGrant(FName TableKey,
 	int32 TotalWeight = 0;
 	for (const FLaunchLootTable& E : *Entries)
 	{
-		if (E.MinTier > 0 && Tier < E.MinTier) continue;
-		if (E.MaxTier > 0 && Tier > E.MaxTier) continue;
-		if (E.bScaleWithProject && ScaleBasis <= 0) continue;
-		if (E.Weight <= 0) continue;
+		if (!IsEntryRollable(E, Tier)) continue;
+		if (!IsEntryScaleUsable(E, ScaleBasis)) continue;
 		Candidates.Add(&E);
 		TotalWeight += E.Weight;
 	}
@@ -173,10 +230,7 @@ TArray<FMissionReward> ULaunchLootManagerSubsystem::RollAndGrant(FName TableKey,
 		return Result;
 	}
 
-	// Low 는 티어 롤 보너스 제외 — 재화 엔트리 제거(2026-08-12) 후 롤 수 = 아이템 개수가 되어,
-	// 보너스가 붙으면 평범 출시가 고티어에서 티켓 3~4장 확정이 되어 상위 테이블 가치를 역전한다
-	const int32 TierBonus = (TableKey == FName(TEXT("Low"))) ? 0 : GetTierRollBonus(Tier);
-	const int32 NumRolls = GetBaseRolls(TableKey) + TierBonus + ExtraRolls;
+	const int32 NumRolls = GetRollCount(TableKey, Tier, ExtraRolls);
 	for (int32 RollIdx = 0; RollIdx < NumRolls; ++RollIdx)
 	{
 		// 정수 가중 누적 롤 (FLootBoxRarityUtility::RollRandomRarity 패턴)
@@ -222,53 +276,21 @@ TArray<FMissionReward> ULaunchLootManagerSubsystem::RollAndGrant(FName TableKey,
 			(int32)Picked->ResourceType, (int32)Picked->ItemType, Amount);
 	}
 
-	if (bGrant)
-	{
-		GrantRewards(Result, bSaveAfterGrant);
-	}
 	return Result;
 }
 
-void ULaunchLootManagerSubsystem::GrantRewards(const TArray<FMissionReward>& Rewards, bool bSave)
+void ULaunchLootManagerSubsystem::GrantLoot(const TArray<FMissionReward>& Rewards, const FString& ServerSource, bool bSave)
 {
-	UResourceItemManager* ResMgr = GetGameInstance()->GetSubsystem<UResourceItemManager>();
-	UItemInventoryManager* ItemMgr = GetGameInstance()->GetSubsystem<UItemInventoryManager>();
+	if (Rewards.IsEmpty()) return;
 
-	// 보상별 저장을 생략하고 출시 보상 전체를 반영한 뒤 한 번 저장한다.
-	int32 GrantedCount = 0;
-	for (const FMissionReward& R : Rewards)
-	{
-		if (R.ResourceType != EResourceType::None && R.Amount > 0 && ResMgr)
-		{
-			ResMgr->StoreResource(R.ResourceType, R.Amount, /*bShouldSave=*/false);
-			++GrantedCount;
-		}
-		if (R.ItemType != EItemType::None && R.ItemAmount > 0 && ItemMgr)
-		{
-			ItemMgr->AddItem(R.ItemType, R.ItemAmount, /*bShouldSave=*/false);
-			++GrantedCount;
-		}
-	}
+	// 보상 전체를 한 출처로 묶는다 ― 서버 경제는 서버 몫(아이템)을 출처 수령으로 받고, 저널은 아래 저장(또는 호출부 저장)에 실린다
+	FRewardGrant::CommitRolled(GetGameInstance(), Rewards, { FRolledRewardSource{ ServerSource, Rewards } });
 
-	if (bSave && GrantedCount > 0)
+	if (bSave)
 	{
 		if (USaveLoadManager* SaveMgr = GetGameInstance()->GetSubsystem<USaveLoadManager>())
 		{
 			SaveMgr->SaveGameData();
 		}
 	}
-}
-
-void ULaunchLootManagerSubsystem::RollLaunchLoot(int32 ReviewScore, int32 ProjectTier)
-{
-	// 유일한 호출 경로인 StartLaunch() 가 RequestLaunchConfirm() 직후 SaveGameData() 를 부른다 — 여기서 또 저장하면 출시 1회에 2회
-	// ScaleBasis 0 = 비례(bScaleWithProject) 엔트리 제외. 출시 전리품은 티켓 고정수량 테이블이라 비례 행이 없다.
-	LastLaunchLoot = RollAndGrant(ReviewScoreToTableKey(ReviewScore), ProjectTier, /*ScaleBasis=*/0,
-		/*ExtraRolls=*/0, /*bGrant=*/true, /*bSaveAfterGrant=*/false);
-}
-
-void ULaunchLootManagerSubsystem::GrantLaunchLoot(const TArray<FMissionReward>& Rewards)
-{
-	LastLaunchLoot = Rewards;
-	GrantRewards(Rewards, false);
 }

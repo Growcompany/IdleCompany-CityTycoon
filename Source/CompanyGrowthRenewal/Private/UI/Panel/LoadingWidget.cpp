@@ -21,8 +21,8 @@ namespace
 		const TCHAR* Msg;
 	};
 	constexpr FLoadingStageMsg GLoadingStages[] = {
-		{ 0.35f, TEXT("데이터 연결중") },
-		{ 0.65f, TEXT("테이블 준비중") },
+		{ 0.35f, TEXT("데이터 확인 중") },
+		{ 0.65f, TEXT("게임 데이터 준비 중") },
 		{ 0.90f, TEXT("리소스 불러오는 중") },
 		{ 1.01f, TEXT("마무리 중") },
 	};

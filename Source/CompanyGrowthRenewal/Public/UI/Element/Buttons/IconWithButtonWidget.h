@@ -67,6 +67,13 @@ protected:
 	UPROPERTY(Transient)
 	bool bWellColorSet = false;
 
+	// SetCountText 로 주입된 자유 문구. PreConstruct 의 수량 기본값 적용(SetCount(Count))이 이 문구를 지우지 않게 기억한다
+	UPROPERTY(Transient)
+	FText CountTextOverride;
+
+	UPROPERTY(Transient)
+	bool bCountTextOverridden = false;
+
 	virtual void NativePreConstruct() override;
 
 public:
@@ -102,7 +109,7 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Icon")
 	void SetCountVisibility(ESlateVisibility InVisibility);
 
-	// 넉넉하면 "×필요", 모자라면 "보유/필요" + ShortageStyle. 누름은 막지 않는다 — 소유 패널이 부족 안내로 보낸다
+	// 보유/필요를 보조 줄에 표시한다. 부족하면 ShortageStyle, 누름은 소유 패널이 처리한다.
 	void SetItemCost(int32 Have, int32 Need);
 
 	// 아이콘 색상 틴트 설정

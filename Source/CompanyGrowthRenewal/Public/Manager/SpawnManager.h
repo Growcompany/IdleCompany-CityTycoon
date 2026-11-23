@@ -21,6 +21,8 @@ class AVacantPlotDressingManager;
 struct FInteractableInfo;
 struct FBuildingEntitySaveData;
 
+DECLARE_MULTICAST_DELEGATE_OneParam(FOnPlotOwned, FName /*PlotId*/);
+
 UCLASS()
 class COMPANYGROWTHRENEWAL_API USpawnManager : public UWorldSubsystem
 {
@@ -105,6 +107,9 @@ public:
 	// 그 한 곳으로 모아 두면 구매/시작소유/세이브복원/치트 어느 경로로 들어와도 원장이 비지 않는다.
 	void NoteOwnedPlot(FName InPlotId);
 
+	// 원장에 새로 들어간 PlotId 만 1회 방송한다(재소유·세이브 복원 Append 는 방송 안 함).
+	FOnPlotOwned OnPlotOwned;
+
 	// 세이브(gather) 단일 소스 — 소유 부지 PlotId 원장을 내보낸다.
 	void GatherOwnedPlotIds(TArray<FName>& OutOwnedPlotIds) const;
 
@@ -117,10 +122,17 @@ public:
 	// 건물 배치 프리뷰가 매 프레임 "현재 호버 부지"를 동적 판정하는 데 사용(PlacementHandler).
 	ACityPlotActor* GetOwnedPlotAt(const FVector& WorldPos) const;
 
+	// Connected usable land, with shared edges rather than the purchase-adjacency road gap.
+	void GetConnectedOwnedPlotRectangles(FName SeedPlotId, TArray<FBox2D>& OutRectangles,
+		TArray<FName>* OutPlotIds = nullptr) const;
+
+	// Full rectangle coverage, including its interior. OwningPlotId remains a representative save key.
+	bool IsFootprintOnOwnedPlots(const FVector2D& Center, const FVector2D& HalfExtent) const;
+
 	// PlotId 로 스폰된 부지 액터 조회(없으면 nullptr). 칸별 건축가능 마스크 조회 등 PlotId→액터 경로 재사용.
 	ACityPlotActor* GetSpawnedPlotById(FName InPlotId) const;
 
-	// 튜토리얼 M28 — 회사 키가 입주한 부지(DT_CityPlot.OccupantCompanyKeys). 스폰형·배치형 모두 SpawnedPlots 에 있어 한 번에 훑는다. 스트리밍 아웃이면 nullptr
+	// 튜토리얼 M27·M30 — 회사 키가 입주한 부지(DT_CityPlot.OccupantCompanyKeys). 스폰형·배치형 모두 SpawnedPlots 에 있어 한 번에 훑는다. 스트리밍 아웃이면 nullptr
 	ACityPlotActor* FindPlotByOccupantKey(int32 CompanyKey) const;
 
 	AVacantPlotDressingManager* GetVacantPlotDressingManager() const
@@ -140,8 +152,9 @@ public:
 	// ⚠ AlreadyPlanned = 아직 스폰 전이라 GetBuildingsOnPlot 에 안 잡히는 예정 위치들.
 	//    시더가 좌표를 먼저 다 계산하고 나중에 일괄 스폰하므로, 이걸 안 넘기면 같은 부지의 두 번째 건물이
 	//    첫 번째와 같은 자리를 받아 조용히 겹친다.
+	// bIgnoreExistingBuildings = 곧 철거할 빌딩을 장애물로 보지 않는다(시더가 지우기 전에 배치 가능성을 확인할 때).
 	bool FindFreeFootprintOnPlot(FName InPlotId, FVector2D Footprint, FTransform& OutTransform,
-		const TArray<FVector>& AlreadyPlanned = TArray<FVector>()) const;
+		const TArray<FVector>& AlreadyPlanned = TArray<FVector>(), bool bIgnoreExistingBuildings = false) const;
 
 	// 가격 배지 대상 — "소유 부지 사각형과의 경계 간극 ≤ PlotAdjacencyGap 인 미소유 부지"를 수집한다.
 	// 간극 기반(격자 인덱스 아님)이라 off-grid 타일·크기가 제각각인 부지에도 견고.

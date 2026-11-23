@@ -20,9 +20,11 @@ class UInGameLayerWidget;
 class UOfficeLayerWidget;
 class UOfficeMainWidget;
 class ULegacyWorldMapLayerWidget;
+class UCommonActivatableWidget;
 class UNotificationContainerWidget;
 class UNotificationElementWidget;
 class UConfirmCancelWidget;
+class UAccountNoticeModalWidget;
 enum class EResourceType : uint8;
 struct FMissionReward;
 
@@ -65,6 +67,9 @@ public:
     UPROPERTY()
     ULegacyWorldMapLayerWidget* UILegacyWorldMapLayer = nullptr;
 
+    UPROPERTY()
+    TObjectPtr<UCommonActivatableWidget> UISkylineScreen = nullptr;
+
     // Base UI 초기화 완료 시점 알림 델리게이트
     FOnUIInitialized OnInitializeSuccess;
 
@@ -93,6 +98,9 @@ public:
 
     UOfficeMainWidget* GetOfficeMain() const;
 
+    // 월드를 누른 지점에 탭 링 1회 — 지금 떠 있는 도시/사무실 레이어에 그린다. AbsolutePosition = Slate 절대좌표
+    void SpawnTapRing(const FVector2D& AbsolutePosition);
+
     UUIBase* GetUIBase() const;
 
     // 오프라인 정산 모달 표시 시도 (멱등) — 보류 리포트 + UI 준비가 모두 성립할 때만 1회 표시.
@@ -112,9 +120,14 @@ public:
     // WorldMap Level의 메인위젯 생성
     void ShowWorldMapUI();
 
+    // SkylineMap 은 스카이라인 화면 하나만 띄운다 (HUD·하단 바 없음)
+    void ShowSkylineUI();
+
+    bool IsSkylineScreenShown() const;
+
     // 알림 표시 (타입별 색상 자동 적용)
     UFUNCTION(BlueprintCallable, Category = "UI|Notification")
-    void ShowNotification(const FText& Message, float Duration = 3.0f, ENotificationType Type = ENotificationType::Normal);
+    void ShowNotification(const FText& Message, float Duration = 3.0f, ENotificationType Type = ENotificationType::Normal, bool bPlaySound = true);
 
     void ShowBottomNotification(const FText& Message, float Duration = 2.0f);
 
@@ -181,6 +194,8 @@ public:
     void ShowFundsToast(int64 Delta, float Duration = 2.0f);
 
     void ShowRewardToast(const TArray<FMissionReward>& Rewards, const FText& Title, bool bShowTitle);
+    // 지급이 끝난 패키지 보상을 이름·수량과 함께 기존 보상창으로 표시한다.
+    void ShowPackageRewards(const TArray<FMissionReward>& Rewards, const FText& Title);
     // 보상 띠가 화면 가운데를 가로지르는 동안 튜토리얼 말풍선을 접는 데 쓴다
     bool IsRewardToastShown() const;
 
@@ -204,15 +219,30 @@ public:
     void SetPendingPanelTab(FName InTab) { PendingPanelTab = InTab; }
     FName ConsumePendingPanelTab() { const FName Out = PendingPanelTab; PendingPanelTab = NAME_None; return Out; }
 
-    // 접속·하루 첫 한가한 순간에 출석(받을 것이 있으면) → 새 공지 창을 하루 한 번씩 스스로 연다. 튜토리얼 중엔 열지 않는다
+    // 튜토리얼 후속은 우편 → 공지 → 출석, 이후 접속은 출석 → 공지를 하루 한 번씩 연다.
     void StartEntryPopups();
+    bool IsTutorialEndSequencePending() const;
     // 도시 기본 화면만 떠 있고 다른 창·확인창·연출·전환이 없다
     bool IsCityScreenIdle() const;
     const FEntryPopupSaveData& GetEntryPopupData() const { return EntryPopupSave; }
-    void SetEntryPopupData(const FEntryPopupSaveData& InData) { EntryPopupSave = InData; }
+    void SetEntryPopupData(const FEntryPopupSaveData& InData)
+    {
+        EntryPopupSave = InData;
+        bTutorialEndToastShown = false;
+        EntryPopupIdleSince = -1.0;
+        EntryPopupToastWaitSince = -1.0;
+        ResumeEntryPopups();
+    }
 
     // 오피스 제품 선택의 「공장으로 이동」 — 다음 도시 UI 생성 직후 세계지도를 열고 이 나라에 초점을 맞춘다(1회 소비).
     void RequestWorldMapOnCityReturn(ECountryType FocusCountry);
+
+    // 계정 안내 창(인증 매니저의 안내 표시자)을 UIBase 와 함께 화면에 숨겨 둔다 — 없으면 인증 안내가 공용 확인 창으로 뜬다
+    void EnsureAccountNoticePresenter();
+
+    // Google 연결 유도 배너의 「나중에」는 이번 실행 동안만 유효하다(레벨을 옮겨 HUD 가 새로 생겨도 유지)
+    bool IsGoogleLinkBannerDismissed() const { return bGoogleLinkBannerDismissed; }
+    void DismissGoogleLinkBannerForSession() { bGoogleLinkBannerDismissed = true; }
 
 private:
     void TryOpenPendingWorldMap();
@@ -220,15 +250,19 @@ private:
     ECountryType PendingWorldMapCountry = ECountryType::None;
 
     void TickEntryPopups();
+    // 남은 창이 없어 멈춘 판정 타이머를 다시 켠다 ― 창이 생길 수 있는 변화(날짜·서버 시각·출석·공지·우편·세이브 로드)에서만 불린다.
+    // 첫 도시 진입(StartEntryPopups) 전에는 아무것도 하지 않는다
+    void ResumeEntryPopups();
     bool OpenEntryPopup(EEntryPopup Popup);
+    bool bEntryPopupsStarted = false;
     FTimerHandle EntryPopupTimer;
     FEntryPopupSaveData EntryPopupSave;
     double EntryPopupIdleSince = -1.0;
     double EntryPopupToastWaitSince = -1.0;
-    // 이번 세션에 튜토리얼을 하고 있었다 ― 끝난 직후엔 출석 하나만 띄운다
-    bool bTutorialSeenThisSession = false;
+    bool bTutorialEndToastShown = false;
 
     TWeakObjectPtr<class URewardRevealPresentationWidget> LastRewardToast;
+    TWeakObjectPtr<class URewardRevealPresentationWidget> LastPackageRewardReveal;
 
     // 탭 힌트는 창이 열리며 1회 소비된다 — 남겨두면 다음 오픈이 엉뚱한 탭으로 뜬다
     FName PendingPanelTab = NAME_None;
@@ -257,6 +291,8 @@ private:
 
     // 거부 알림 문구별 마지막 표시 시각 (FPlatformTime::Seconds 기준 — 레벨 전환에도 리셋되지 않는다)
     TMap<FString, double> RejectNotifyTimes;
+    // 이보다 오래된 기록은 억제에 쓰이지 않아 지운다. 호출부 쿨다운(기본 0.4초)보다 넉넉히 길게 둔다
+    static constexpr double RejectNotifyRetentionSec = 10.0;
 
     // 알림 컨테이너 위젯
     UPROPERTY()
@@ -271,6 +307,12 @@ private:
     // 현재 열린 대화상자
     UPROPERTY()
     UConfirmCancelWidget* CurrentDialog = nullptr;
+
+    // 계정 안내 표시자 — 레벨을 옮기면 뷰포트에서 빠지므로 다음 UIBase 생성 때 다시 만든다
+    UPROPERTY()
+    TObjectPtr<UAccountNoticeModalWidget> AccountNoticePresenter = nullptr;
+
+    bool bGoogleLinkBannerDismissed = false;
 
     // 알림 컨테이너 생성 또는 반환
     UNotificationContainerWidget* GetOrCreateNotificationContainer();

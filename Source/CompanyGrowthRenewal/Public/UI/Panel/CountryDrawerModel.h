@@ -8,6 +8,7 @@
 class UCostActionButtonWidget;
 
 struct FCountryInfoTable;
+struct FMineIntakeState;
 
 // 국가 서랍 한 장의 규칙. 위젯 없이 시험하려고 뺐고, 표시 문자열도 여기 한 곳에만 둔다.
 namespace CountryDrawer
@@ -30,7 +31,14 @@ namespace CountryDrawer
 	COMPANYGROWTHRENEWAL_API FText FactoryTitle(const FText& IndustryName);
 	COMPANYGROWTHRENEWAL_API FText FactorySummary(int32 Slots, int32 Running, int32 Ready);
 	COMPANYGROWTHRENEWAL_API FText MineTitle(bool bAllOil, int32 LineCount);
-	COMPANYGROWTHRENEWAL_API FText MineSummary(const TArray<FText>& ResourceNames, bool bAutoClaim, int64 Capacity);
+	COMPANYGROWTHRENEWAL_API FText MineSummary(const TArray<FText>& ResourceNames, int64 Capacity);
+	// 광산 요약 카드 = 「자동 입고」 + 「분당 +N개 · 원자재 창고로 바로」
+	COMPANYGROWTHRENEWAL_API FText MineIntakeTitle();
+	COMPANYGROWTHRENEWAL_API FText MineIntakeSummary(float RatePerMinute);
+	// 광산 줄 오른쪽 위 = 「가득까지 6시간 20분」 / 「창고 가득 · 채광 멈춤」
+	COMPANYGROWTHRENEWAL_API FText MineInfoText(const FMineIntakeState& State);
+	// 광산 줄 막대 = 「1,240 / 2,000개」
+	COMPANYGROWTHRENEWAL_API FText MineBarText(int64 Stock, int64 Cap);
 	COMPANYGROWTHRENEWAL_API FText PortTitle(const FText& CountryName);
 	COMPANYGROWTHRENEWAL_API FText PortSummary(float PriceMultiplier, int32 OrderCount);
 
@@ -58,14 +66,12 @@ namespace CountryDrawer
 	// 강화 슬롯 잠금 덮개는 해금 조건 전용이다 ― 최대 레벨은 잠금이 아니라 회색 「최대」 버튼으로 보인다.
 	COMPANYGROWTHRENEWAL_API bool UpgradeSlotLocked(bool bMaxed);
 	COMPANYGROWTHRENEWAL_API FText MaxLevelLabel();
-	// 즉시 완료 확인 창의 제목이자 확인 버튼 라벨
+	// 가속 창의 제목과 보석 방법 설명
 	COMPANYGROWTHRENEWAL_API FText InstantFinishTitle();
-	COMPANYGROWTHRENEWAL_API FText CancelLabel();
-	COMPANYGROWTHRENEWAL_API FText InstantFinishMessage(int32 Diamonds, int64 RemainingQty, bool bMine);
+	COMPANYGROWTHRENEWAL_API FText InstantFinishMessage(int64 RemainingQty, bool bMine);
 	COMPANYGROWTHRENEWAL_API FText ProductionLimitBand(const FText& ResourceName, int64 Have, int32 MaxQty);
 
 	COMPANYGROWTHRENEWAL_API FText ClaimFactoryLabel();
-	COMPANYGROWTHRENEWAL_API FText ClaimMineLabel();
 	COMPANYGROWTHRENEWAL_API FText SellAllLabel();
 	COMPANYGROWTHRENEWAL_API FText EmptyLineName();
 	COMPANYGROWTHRENEWAL_API FText StartLineLabel();
@@ -79,9 +85,6 @@ namespace CountryDrawer
 	// 서랍 버튼 흰 칩 숫자 = 진한 잉크 #1B2330(자원 UIColor 는 리튬·다이아 원석처럼 흰 칩에 안 읽힌다), 받을 것(받기·모두 받기·모두 판매) = 「+」
 	COMPANYGROWTHRENEWAL_API void StyleChipCount(UCostActionButtonWidget* Button, bool bIncoming);
 	COMPANYGROWTHRENEWAL_API FText GoodsQuantity(int64 Quantity);
-	COMPANYGROWTHRENEWAL_API FText NoQuickStartOrder();
-	COMPANYGROWTHRENEWAL_API FText QuickStartDetail();
-	COMPANYGROWTHRENEWAL_API FText QuickStartQuantity(int32 Quantity);
 
 	struct FQuickStartCandidate
 	{

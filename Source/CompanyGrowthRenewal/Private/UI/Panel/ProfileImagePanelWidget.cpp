@@ -6,7 +6,7 @@
 #include "Manager/TableManagerSubsystem.h"
 #include "Manager/SaveLoadManager.h"
 #include "Manager/RankingManagerSubsystem.h"
-#include "Manager/PlayFabManagerSubsystem.h"
+#include "Manager/FirebaseAuthSubsystem.h"
 #include "Manager/UIManagerSubsystem.h"
 #include "Table/ProfileImageData.h"
 #include "Enum/WidgetType.h"
@@ -44,6 +44,10 @@ void UProfileImagePanelWidget::NativeDestruct()
 	if (TileGroup)
 	{
 		TileGroup->OnSelectedButtonBaseChanged.RemoveAll(this);
+		// 선택 필수인 채로 비우면 엔진이 남은 타일을 재선택한다(선택음 또는 ensure)
+		TileGroup->SetSelectionRequired(false);
+		TileGroup->RemoveAll();
+		TileGroup = nullptr;
 	}
 	if (UCloseButtonWidget* PanelCloseButton = ModalFrame ? ModalFrame->GetCloseButton() : nullptr)
 	{
@@ -71,15 +75,7 @@ void UProfileImagePanelWidget::NativeOnActivated()
 
 void UProfileImagePanelWidget::NativeOnDeactivated()
 {
-	if (TileGroup)
-	{
-		TileGroup->OnSelectedButtonBaseChanged.RemoveAll(this);
-		TileGroup->RemoveAll();
-	}
-	if (ImageCardContainer)
-	{
-		ImageCardContainer->ClearChildren();
-	}
+	ClearTiles();
 
 	// 메뉴 체인은 다음 창이 닫힐 때까지 UI 모드를 유지한다 ― 단독 모달이므로 여기서 해제(짝: MenuPanel 은 이어 열 때 생략)
 	if (AMainMapPlayerController* PC = Cast<AMainMapPlayerController>(GetWorld() ? GetWorld()->GetFirstPlayerController() : nullptr))
@@ -92,14 +88,28 @@ void UProfileImagePanelWidget::NativeOnDeactivated()
 	Super::NativeOnDeactivated();
 }
 
+void UProfileImagePanelWidget::ClearTiles()
+{
+	if (TileGroup)
+	{
+		TileGroup->OnSelectedButtonBaseChanged.RemoveAll(this);
+		// 선택 필수인 채로 비우면 엔진이 남은 타일을 하나씩 재선택하므로(선택음) 비우는 동안만 푼다
+		TileGroup->SetSelectionRequired(false);
+		TileGroup->RemoveAll();
+		TileGroup->SetSelectionRequired(true);
+	}
+	if (ImageCardContainer)
+	{
+		ImageCardContainer->ClearChildren();
+	}
+}
+
 void UProfileImagePanelWidget::BuildTileGrid()
 {
 	if (!ImageCardContainer || !TableMgr || !TileGroup) return;
 
 	// 선택 복원이 저장/업로드를 튀기지 않도록, 델리게이트는 그리드를 다 세운 뒤에 붙인다.
-	TileGroup->OnSelectedButtonBaseChanged.RemoveAll(this);
-	TileGroup->RemoveAll();
-	ImageCardContainer->ClearChildren();
+	ClearTiles();
 
 	TSubclassOf<UUserWidget> TileClass = TableMgr->GetWidgetClass(EWidgetType::ProfileAvatarTile);
 	if (!TileClass) return;
@@ -166,10 +176,10 @@ void UProfileImagePanelWidget::ApplyProfileImage(int32 ImageID)
 		}
 	}
 
-	// 다른 플레이어에게도 보이도록 랭킹 프로필 갱신
+	// 다른 플레이어에게도 보이도록 서버 보고로 프로필 미러를 갱신한다(보드에는 다음 재구성 때 반영)
 	if (URankingManagerSubsystem* RankingMgr = GetGameInstance()->GetSubsystem<URankingManagerSubsystem>())
 	{
-		RankingMgr->UploadRankingProfile();
+		RankingMgr->ReportToServer(/*bForce=*/true);
 	}
 
 	if (UUIManagerSubsystem* UIMgr = GetGameInstance()->GetSubsystem<UUIManagerSubsystem>())
@@ -204,12 +214,9 @@ void UProfileImagePanelWidget::RefreshPreview(int32 ImageID)
 	if (PreviewNameText)
 	{
 		FString DisplayName;
-		if (UPlayFabManagerSubsystem* PlayFabMgr = GetGameInstance()->GetSubsystem<UPlayFabManagerSubsystem>())
+		if (const UFirebaseAuthSubsystem* AuthMgr = GetGameInstance()->GetSubsystem<UFirebaseAuthSubsystem>())
 		{
-			if (PlayFabMgr->IsLoggedIn())
-			{
-				DisplayName = PlayFabMgr->GetUserInfo().DisplayName;
-			}
+			DisplayName = AuthMgr->GetDisplayName();
 		}
 		PreviewNameText->SetText(FText::FromString(DisplayName.IsEmpty() ? TEXT("Player") : DisplayName));
 	}

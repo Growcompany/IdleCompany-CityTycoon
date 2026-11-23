@@ -4,12 +4,14 @@
 
 #include "Blueprint/WidgetTree.h"
 #include "CommonTextBlock.h"
+#include "Components/Border.h"
 #include "Components/HorizontalBox.h"
 #include "Components/HorizontalBoxSlot.h"
 #include "Components/ListView.h"
 #include "Components/ProgressBar.h"
 #include "Components/ScrollBox.h"
-#include "Components/TextBlock.h"
+#include "Components/VerticalBox.h"
+#include "Components/VerticalBoxSlot.h"
 #include "Components/WidgetSwitcher.h"
 #include "Data/GameClockRules.h"
 #include "Data/LiveOpsRules.h"
@@ -107,6 +109,7 @@ void UNewsPanelWidget::NativeConstruct()
 		ContentSwitcher->SetActiveWidgetIndex(0);
 	}
 	TabGroup->SelectButtonAtIndex(0);
+	ApplyTabInks(0);
 
 	// 목록 두 개는 선택을 가진다 — 상세 패널이 그 선택을 따라간다
 	if (BannerList)
@@ -126,19 +129,21 @@ void UNewsPanelWidget::NativeConstruct()
 		MilestoneList->OnEntryWidgetGenerated().AddUObject(this, &UNewsPanelWidget::HandleEntryGenerated);
 	}
 
-	// 디자인타임 샘플(HotTimeWindowsBox_Sample)의 폰트·잉크 — 첫 채움이 샘플을 지우므로 미리 떠 둔다 (보상 칩 선례)
+	// 샘플 행의 정적 외형을 보관한 뒤 동적 행 호스트를 비운다.
 	if (HotTimeWindowsBox)
 	{
-		for (int32 Index = 0; Index < HotTimeWindowsBox->GetChildrenCount(); ++Index)
+		bHotTimeRowStyleCached = HotTimeSampleRow && HotTimeSampleTime && HotTimeSampleMultiplier;
+		if (bHotTimeRowStyleCached)
 		{
-			if (const UTextBlock* Sample = Cast<UTextBlock>(HotTimeWindowsBox->GetChildAt(Index)))
-			{
-				HotTimeChipFont = Sample->GetFont();
-				HotTimeChipInk = Sample->GetColorAndOpacity();
-				bHotTimeChipStyleCached = true;
-				break;
-			}
+			HotTimeRowBrush = HotTimeSampleRow->Background;
+			HotTimeRowPadding = HotTimeSampleRow->GetPadding();
+			HotTimeRowBrushColor = HotTimeSampleRow->GetBrushColor();
+			HotTimeTimeFont = HotTimeSampleTime->GetFont();
+			HotTimeTimeInk = HotTimeSampleTime->GetColorAndOpacity();
+			HotTimeMultiplierFont = HotTimeSampleMultiplier->GetFont();
+			HotTimeMultiplierInk = HotTimeSampleMultiplier->GetColorAndOpacity();
 		}
+		HotTimeWindowsBox->ClearChildren();
 	}
 }
 
@@ -147,8 +152,11 @@ void UNewsPanelWidget::NativeDestruct()
 	if (TabGroup)
 	{
 		TabGroup->OnSelectedButtonBaseChanged.RemoveAll(this);
+		// 선택 필수인 채로 비우면 엔진이 남은 버튼을 다시 선택한다(클릭음·ensure) — 필수 해제가 먼저다
+		TabGroup->SetSelectionRequired(false);
 		// 풀에서 재사용되는 창이라 등록을 안 풀면 같은 버튼이 다음 오픈의 새 그룹과 옛 그룹 양쪽에 남는다
 		TabGroup->RemoveAll();
+		TabGroup = nullptr;
 	}
 	if (BannerList)
 	{
@@ -184,7 +192,8 @@ void UNewsPanelWidget::NativeOnActivated()
 			TGuardValue<bool> RefreshGuard(bSuppressRefresh, true);
 			if (UIMgr->ConsumePendingPanelTab() == TEXT("Notice") && TabGroup)
 			{
-				TabGroup->SelectButtonAtIndex(NoticeTabIndex);
+				// 시작 탭을 고르는 것은 탭 클릭이 아니다 — 창이 열리는 소리 위에 탭 누름 소리가 겹치지 않게 무음
+				TabGroup->SelectButtonAtIndex(NoticeTabIndex, /*bAllowSound=*/false);
 			}
 		}
 	}
@@ -206,12 +215,27 @@ void UNewsPanelWidget::NativeOnDeactivated()
 
 void UNewsPanelWidget::HandleTabChanged(UCommonButtonBase* /*Button*/, int32 ButtonIndex)
 {
+	ApplyTabInks(ButtonIndex);
 	if (ContentSwitcher)
 	{
 		ContentSwitcher->SetActiveWidgetIndex(ButtonIndex);
 	}
 
 	RefreshAll();
+}
+
+void UNewsPanelWidget::ApplyTabInks(int32 SelectedIndex)
+{
+	UIconWithButtonWidget* const Tabs[] = { EventTab, NoticeTab };
+	for (int32 Index = 0; Index < UE_ARRAY_COUNT(Tabs); ++Index)
+	{
+		if (Tabs[Index])
+		{
+			const bool bSelected = Index == SelectedIndex;
+			Tabs[Index]->SetTextColor(bSelected ? RailInkSelected : RailInkNormal);
+			Tabs[Index]->SetIconColor(bSelected ? RailIconSelected : RailIconNormal);
+		}
+	}
 }
 
 void UNewsPanelWidget::HandleContentChanged()
@@ -527,6 +551,10 @@ void UNewsPanelWidget::FillEventDetail(UEventBannerItem* BannerItem)
 		{
 			ProgressBarBox->SetVisibility(ESlateVisibility::Collapsed);
 		}
+		if (ProgressBandSize)
+		{
+			ProgressBandSize->SetVisibility(ESlateVisibility::Collapsed);
+		}
 		if (HotTimeWindowsBox)
 		{
 			HotTimeWindowsBox->SetVisibility(ESlateVisibility::Collapsed);
@@ -561,6 +589,11 @@ void UNewsPanelWidget::FillEventDetail(UEventBannerItem* BannerItem)
 	const FLiveOpsEventProgress Progress = LiveOps->GetEventProgress(Def.Id);
 	const bool bHasMilestones = Def.Milestones.Num() > 0;
 	const int64 Target = NextThreshold(Def, Progress.Points);
+	if (ProgressBandSize)
+	{
+		ProgressBandSize->SetVisibility(bHasMilestones
+			? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+	}
 
 	if (ProgressLabelText)
 	{
@@ -588,28 +621,58 @@ void UNewsPanelWidget::FillEventDetail(UEventBannerItem* BannerItem)
 	bSelectedHasHotTime = Def.HotTime.Num() > 0;
 	if (HotTimeWindowsBox)
 	{
-		HotTimeWindowsBox->SetVisibility(bSelectedHasHotTime ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
-
 		HotTimeWindowsBox->ClearChildren();
-		for (int32 Index = 0; Index < Def.HotTime.Num(); ++Index)
+		HotTimeWindowsBox->SetVisibility(bSelectedHasHotTime && bHotTimeRowStyleCached
+			? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+		if (bSelectedHasHotTime && !bHotTimeRowStyleCached)
 		{
-			const FLiveOpsHotTimeWindow& Window = Def.HotTime[Index];
-			UCommonTextBlock* ChipText = WidgetTree ? WidgetTree->ConstructWidget<UCommonTextBlock>() : nullptr;
-			if (!ChipText)
+			UE_LOG(LogTemp, Warning, TEXT("[NewsPanel] HotTime sample row/text binding missing"));
+		}
+		if (bSelectedHasHotTime && bHotTimeRowStyleCached && WidgetTree)
+		{
+			UVerticalBox* WindowRows = WidgetTree->ConstructWidget<UVerticalBox>();
+			if (UHorizontalBoxSlot* RowsSlot = HotTimeWindowsBox->AddChildToHorizontalBox(WindowRows))
 			{
-				break;
+				RowsSlot->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
 			}
-			if (bHotTimeChipStyleCached)
+			for (int32 Index = 0; Index < Def.HotTime.Num(); ++Index)
 			{
-				ChipText->SetFont(HotTimeChipFont);
-				ChipText->SetColorAndOpacity(HotTimeChipInk);
-			}
-			ChipText->SetText(FText::FromString(FString::Printf(TEXT("%02d:00~%02d:00 ×%.1f"),
-				Window.StartHourKst, Window.EndHourKst, Window.Multiplier)));
-			if (UHorizontalBoxSlot* ChipSlot = HotTimeWindowsBox->AddChildToHorizontalBox(ChipText))
-			{
-				ChipSlot->SetVerticalAlignment(VAlign_Center);
-				ChipSlot->SetPadding(FMargin(Index > 0 ? 20.f : 0.f, 0.f, 0.f, 0.f));
+				const FLiveOpsHotTimeWindow& Window = Def.HotTime[Index];
+				UBorder* WindowBorder = WidgetTree->ConstructWidget<UBorder>();
+				WindowBorder->SetBrush(HotTimeRowBrush);
+				WindowBorder->SetBrushColor(HotTimeRowBrushColor);
+				WindowBorder->SetPadding(HotTimeRowPadding);
+				if (UVerticalBoxSlot* RowBoxSlot = WindowRows->AddChildToVerticalBox(WindowBorder))
+				{
+					RowBoxSlot->SetPadding(FMargin(0.f, Index > 0 ? HotTimeRowSpacing : 0.f, 0.f, 0.f));
+				}
+
+				UHorizontalBox* RowContents = WidgetTree->ConstructWidget<UHorizontalBox>();
+				WindowBorder->SetContent(RowContents);
+				UCommonTextBlock* TimeText = WidgetTree->ConstructWidget<UCommonTextBlock>();
+				TimeText->SetFont(HotTimeTimeFont);
+				TimeText->SetColorAndOpacity(HotTimeTimeInk);
+				TimeText->SetText(FText::Format(
+					NSLOCTEXT("NewsPanel", "HotTimeWindowTime", "한국 시간 {0} ― {1}"),
+					FText::FromString(FString::Printf(TEXT("%02d:00"), Window.StartHourKst)),
+					FText::FromString(FString::Printf(TEXT("%02d:00"), Window.EndHourKst))));
+				if (UHorizontalBoxSlot* TimeSlot = RowContents->AddChildToHorizontalBox(TimeText))
+				{
+					TimeSlot->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
+					TimeSlot->SetVerticalAlignment(VAlign_Center);
+				}
+
+				UCommonTextBlock* MultiplierText = WidgetTree->ConstructWidget<UCommonTextBlock>();
+				MultiplierText->SetFont(HotTimeMultiplierFont);
+				MultiplierText->SetColorAndOpacity(HotTimeMultiplierInk);
+				MultiplierText->SetText(FText::Format(
+					NSLOCTEXT("NewsPanel", "HotTimeMultiplier", "수익 ×{0}"),
+					FText::AsNumber(Window.Multiplier)));
+				if (UHorizontalBoxSlot* MultiplierSlot = RowContents->AddChildToHorizontalBox(MultiplierText))
+				{
+					MultiplierSlot->SetSize(FSlateChildSize(ESlateSizeRule::Automatic));
+					MultiplierSlot->SetVerticalAlignment(VAlign_Center);
+				}
 			}
 		}
 	}

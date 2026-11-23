@@ -50,4 +50,8 @@ struct FIndustryProfileRow : public FTableRowBase
 	// 수주(클라 발주) 매력도.
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "IndustryProfile|Balance")
 	float CommissionAppeal = 1.f;
+
+	// 재출시 수익 비율(최고 출시작의 초당 평균 수익 대비). 0 이면 이 산업은 재출시하지 않는다.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "IndustryProfile|Balance", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+	float RerunRevenueScale = 1.0f;
 };

@@ -23,8 +23,7 @@ class COMPANYGROWTHRENEWAL_API UEmployeeIdCardMiniWidget : public UCommonUserWid
 	GENERATED_BODY()
 
 public:
-	void SetCardData(const FGachaResultData& Result, int32 IdOrdinal,
-		const FText& DeptDisplayName, const FString& RankDisplayName);
+	void SetCardData(const FGachaResultData& Result, int32 IdOrdinal);
 	void SetPhotoMaterial(UMaterialInstanceDynamic* MID);
 	bool SetPhotoTexture(UTexture2D* Texture);
 
@@ -33,16 +32,10 @@ protected:
 
 	// WBP 트리는 Task 9 에서 주입 — 전부 Optional + 호출부 null 가드
 	UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
-	UTextBlock* BandLabel;
-
-	UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
 	UTextBlock* NameText;
 
 	UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
-	UTextBlock* DeptText;
-
-	UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
-	UTextBlock* RarityText;
+	UImage* DepartmentIcon;
 
 	UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
 	UImage* PhotoImage;

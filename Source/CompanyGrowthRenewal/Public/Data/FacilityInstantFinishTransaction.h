@@ -35,4 +35,8 @@ struct FFacilityInstantFinishTransaction
 
 	UPROPERTY(SaveGame)
 	int64 Amount = 0;
+
+	// 광산 채우기 전용 — 견적 때 창고 남은 칸. 결제 사이 보유량이 바뀌어도 이 수량만 넣는다.
+	UPROPERTY(SaveGame)
+	int64 Quantity = 0;
 };

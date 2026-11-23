@@ -10,14 +10,12 @@
 // 상태 변경 델리게이트
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnEmployeeStateChanged, EEmployeeState, OldState, EEmployeeState, NewState);
 
-// 인사 완료 델리게이트 (RecruitmentGameMode에서 바인딩)
-DECLARE_DYNAMIC_MULTICAST_DELEGATE(FOnGreetingFinished);
-
 // 버프 변경 델리게이트 (Bubble/Overlay 갱신용)
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnBuffChanged, bool, bAnyActive);
 
 class UFatigueConfig;
 class UOfficeStageProgressManager;
+struct FEmployeeInstance;
 
 // 피로 슬랙 루프 단계 (내부 — Slacking 도달 → 텔레그래프(캐치 윈도우) → 늘어짐 → 드물게 번아웃 배회 → 복귀).
 // 개발(Stage) 중에만 동작. Slumping 까지는 자리 유지, Bolting 은 자리 이탈해 배회(움직이는 캐치 타깃).
@@ -84,7 +82,7 @@ public:
 	UPROPERTY(BlueprintReadOnly, Category = "Behavior|Animation")
 	float Speed = 0.0f;
 
-	// 외부에서 초기화를 직접 제어할 때 true (RecruitmentMap 등)
+	// 외부에서 초기화를 직접 제어할 때 true (채용 입장·캡처 무대 등)
 	UPROPERTY()
 	bool bSkipAutoInit = false;
 
@@ -253,10 +251,6 @@ public:
 	UPROPERTY(BlueprintAssignable, Category = "Behavior|Events")
 	FOnEmployeeStateChanged OnStateChanged;
 
-	// 인사 완료 시 호출
-	UPROPERTY(BlueprintAssignable, Category = "Behavior|Events")
-	FOnGreetingFinished OnGreetingFinished;
-
 	//========================================
 	// 주요 함수
 	//========================================
@@ -313,10 +307,6 @@ public:
 
 	UFUNCTION(BlueprintCallable, Category = "Behavior|Animation")
 	void OnStandToSitComplete();
-
-	// 인사 시작 (RecruitmentGameMode에서 호출)
-	UFUNCTION(BlueprintCallable, Category = "Behavior|Greeting")
-	void StartGreeting();
 
 	// 인사 완료 콜백 (AnimNotify에서 호출)
 	UFUNCTION(BlueprintCallable, Category = "Behavior|Greeting")
@@ -382,6 +372,10 @@ private:
 
 	// Owner 직원의 Stamina 스탯 조회 — EmployeeManager 경유, 실패 시 0
 	int32 GetOwnerStamina() const;
+
+	// Owner 직원 레코드(읽기 전용). 직원 배열에서 찾은 위치를 기억해 두고, 그 칸의 ID 가 맞을 때만 다시 쓴다 — 어긋나면 처음부터 찾는다.
+	const FEmployeeInstance* FindOwnerEmployee() const;
+	mutable int32 OwnerEmployeeIndexHint = INDEX_NONE;
 
 	// Idle 모드로 전환 시 애니메이션 시퀀스 실행
 	void StartIdleTransitionSequence();

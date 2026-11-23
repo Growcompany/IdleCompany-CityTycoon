@@ -43,6 +43,8 @@ void ADecorationActor::BeginPlay()
 		for (UStaticMeshComponent* DecorationMesh : DecorationMeshes)
 		{
 			DecorationMesh->SetLightingChannels(false, true, false);
+			// 장식 가구는 직원이 올라서는 발판이 아니라 우회할 장애물이다.
+			DecorationMesh->CanCharacterStepUpOn = ECB_No;
 		}
 	}
 }
@@ -91,16 +93,6 @@ void ADecorationActor::RecalcBoxExtent()
 
 	// Overlap 정보 즉시 업데이트 (스폰 직후 충돌 감지용)
 	BoxComponent->UpdateOverlaps();
-}
-
-bool ADecorationActor::CanPlaceOnSurface(EDecorationSurface Surface) const
-{
-	return AllowedSurface == Surface;
-}
-
-bool ADecorationActor::IsUnlocked(int32 CurrentLevel) const
-{
-	return CurrentLevel >= UnlockLevel;
 }
 
 bool ADecorationActor::BlocksPlacementWith(const AActor* OtherActor) const

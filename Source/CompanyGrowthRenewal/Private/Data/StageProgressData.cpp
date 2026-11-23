@@ -70,7 +70,7 @@ namespace
 	 *
 	 * 1회 방출 점수에 Overflow(=SpeedFactor x WorkInterval)가 곱해지고 방출 빈도가 1/WorkInterval 이라
 	 * 케이던스가 상쇄된다 → 초당 = BaseOutput x affinity x ScoreNormInterval x SpeedFactor.
-	 * 직능 배분이 affinity 제곱인 이유 = 선택 확률이 affinity 비례인 데다 점수에 그 affinity 가 다시 곱해진다.
+	 * 직원은 주 직능에만 기여하므로 주 직능이 활성이 아닌 직원은 0 이다.
 	 */
 	bool AccumulateExpectedScores(
 		const TArray<FEstimateWorkerInput>& Workers, const TArray<int32>& Weights,
@@ -89,20 +89,13 @@ namespace
 
 		for (const FEstimateWorkerInput& Worker : Workers)
 		{
+			const int32 Slot = Worker.PrimarySlot;
+			if (!Weights.IsValidIndex(Slot) || Weights[Slot] <= 0) { continue; }
 			const FWorkWindow Window = FatigueConfig ? EstimateWorkWindow(Worker, DurationSec, *FatigueConfig,
 				bSuppressEquipmentDown)
 				: FWorkWindow{DurationSec, DurationSec};
-			float SumAff = 0.f;
-			TArray<float> Aff;
-			Aff.Init(0.f, Weights.Num());
-			for (int32 i = 0; i < Weights.Num(); ++i)
-			{
-				if (Weights[i] <= 0) { continue; }
-				const int32 Pts = Worker.DisciplinePoints.IsValidIndex(i) ? Worker.DisciplinePoints[i] : 0;
-				Aff[i] = UOfficeStageProgressManager::DisciplineAffinity(Pts);
-				SumAff += Aff[i];
-			}
-			if (SumAff <= 0.f) { continue; }
+			const int32 Pts = Worker.DisciplinePoints.IsValidIndex(Slot) ? Worker.DisciplinePoints[Slot] : 0;
+			const float Aff = UOfficeStageProgressManager::DisciplineAffinity(Pts);
 
 			const float PerSec = UEmployeeTypeHelper::CalculateBaseOutput(Worker.Level)
 				* UEmployeeBehaviorComponent::ScoreNormInterval * PerWorkerOutputScale * Worker.OutputScale;
@@ -113,23 +106,16 @@ namespace
 			const float WorkInterval = FMath::Clamp(UEmployeeBehaviorComponent::BaseWorkInterval /
 				FMath::Max(0.01f, Worker.WorkSpeedFactor), UEmployeeBehaviorComponent::MinWorkInterval,
 				UEmployeeBehaviorComponent::BaseWorkInterval);
-			for (int32 i = 0; i < Weights.Num(); ++i)
+			OutGot[Slot] += PerSec * Window.WeightedSeconds * Aff * CritMean;
+			if (FatigueConfig)
 			{
-				if (Weights[i] <= 0) { continue; }
-				const float PickProb = Aff[i] / SumAff;
-				OutGot[i] += PerSec * Window.WeightedSeconds * PickProb * Aff[i] * CritMean;
-				if (FatigueConfig)
-				{
-					// 랜덤 팩터, 직능 선택, 크리의 히트별 분산을 합산한다.
-					const float PerHit = PerSec * WorkInterval * Aff[i];
-					const float VariancePerHit = FMath::Max(0.f,
-						PickProb * CritSecond * Worker.RandomFactorSecondMoment -
-						FMath::Square(PickProb * CritMean));
-					ScoreVariance[i] += PerHit * PerHit * Window.SquaredWeightedSeconds /
-						WorkInterval * VariancePerHit;
-					ScoreVariance[i] += FMath::Square(PerSec * PickProb * Aff[i] * CritMean) *
-						Window.BoltTimeVariance;
-				}
+				// 랜덤 팩터와 크리의 히트별 분산을 합산한다.
+				const float PerHit = PerSec * WorkInterval * Aff;
+				const float VariancePerHit = FMath::Max(0.f,
+					CritSecond * Worker.RandomFactorSecondMoment - FMath::Square(CritMean));
+				ScoreVariance[Slot] += PerHit * PerHit * Window.SquaredWeightedSeconds /
+					WorkInterval * VariancePerHit;
+				ScoreVariance[Slot] += FMath::Square(PerSec * Aff * CritMean) * Window.BoltTimeVariance;
 			}
 		}
 		if (FatigueConfig)

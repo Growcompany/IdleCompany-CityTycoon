@@ -383,7 +383,7 @@ void UBusinessTripPanelWidget::RefreshJudgement()
 		}
 		if (HaveText)
 		{
-			HaveText->SetText(NSLOCTEXT("BusinessTrip", "HaveNone", "카드를 고르면 판정이 보입니다"));
+			HaveText->SetText(NSLOCTEXT("BusinessTrip", "HaveNone", "출장 카드를 선택하면 조건을 확인할 수 있습니다."));
 			HaveText->SetColorAndOpacity(FSlateColor(HaveOkColor));
 		}
 		if (HintText) HintText->SetText(NSLOCTEXT("BusinessTrip", "HintNoCard", "카드를 고르면 이 건물 직원 중에서 보낼 사람을 고를 수 있습니다."));
@@ -527,7 +527,7 @@ FText UBusinessTripPanelWidget::MakeDepartBlockedLabel(bool bInServerTimeOk, EDi
 	case EDispatchBlockReason::SlotBusy:
 		return NSLOCTEXT("BusinessTrip", "DepartBusy", "출장 진행 중");
 	case EDispatchBlockReason::CompanyLocked:
-		return NSLOCTEXT("BusinessTrip", "DepartLocked", "회사 레벨 부족");
+		return NSLOCTEXT("BusinessTrip", "DepartLocked", "기획 보드 단계 부족");
 	case EDispatchBlockReason::CrewCountMismatch:
 		return InCrewShort > 0
 			? FText::Format(NSLOCTEXT("BusinessTrip", "DepartCrewShort", "직원 {0}명 부족"), FText::AsNumber(InCrewShort))
@@ -565,7 +565,7 @@ void UBusinessTripPanelWidget::RefreshProgressPane()
 		FBusinessTripCrewView View;
 		View.Name = Employee->EmployeeName;
 		View.bBuildingTeam = (Employee->AssignedBuildingIndex == BuildingIndex);
-		View.Portrait = UEmployeeRosterCardWidget::LoadPortraitTexture(EmployeeID, PortraitSize);
+		View.Portrait = UEmployeeRosterCardWidget::GetCachedPortrait(EmployeeID, PortraitSize);
 		Crew.Add(View);
 	}
 
@@ -595,8 +595,8 @@ void UBusinessTripPanelWidget::RefreshProgressPane()
 	if (HintTextB)
 	{
 		HintTextB->SetText(bClaimable
-			? NSLOCTEXT("BusinessTrip", "HintClaim", "도착했습니다. [수령]을 누르면 경험치와 드랍을 받습니다.")
-			: NSLOCTEXT("BusinessTrip", "HintRunning", "보낸 직원은 돌아올 때까지 책상에 기여하지 않습니다."));
+			? NSLOCTEXT("BusinessTrip", "HintClaim", "도착했습니다. [수령]을 누르면 경험치와 보상을 받습니다.")
+			: NSLOCTEXT("BusinessTrip", "HintRunning", "출장 보낸 직원은 돌아올 때까지 사무실에서 일하지 않습니다."));
 	}
 }
 

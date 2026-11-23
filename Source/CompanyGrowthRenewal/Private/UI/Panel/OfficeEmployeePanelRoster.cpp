@@ -1,6 +1,7 @@
 #include "UI/Panel/OfficeEmployeePanelWidget.h"
 
-#include "Components/ComboBoxString.h"
+#include "Components/Button.h"
+#include "Components/PanelWidget.h"
 #include "Components/ScrollBox.h"
 #include "Components/Spacer.h"
 #include "Blueprint/WidgetTree.h"
@@ -14,8 +15,10 @@
 #include "Manager/EmployeeManager.h"
 #include "Manager/TableManagerSubsystem.h"
 #include "Manager/UIManagerSubsystem.h"
+#include "Manager/SoundManagerSubsystem.h"
 #include "UI/Element/Buttons/ButtonWidget.h"
 #include "UI/Element/Employee/EmployeeBadgeCardWidget.h"
+#include "UI/Element/Employee/OfficeRosterFilterRowWidget.h"
 
 using namespace OfficeEmployeeRoster;
 
@@ -64,15 +67,30 @@ int32 UOfficeEmployeePanelWidget::FindFirstTodoEmployeeId(const UObject* WorldCo
 
 void UOfficeEmployeePanelWidget::BindRosterControls()
 {
-	if (FilterCombo) FilterCombo->OnSelectionChanged.AddDynamic(this, &ThisClass::HandleFilterChanged);
+	if (FilterButton) FilterButton->OnClicked.AddDynamic(this, &ThisClass::HandleFilterButtonClicked);
+	if (FilterMenuCatcher) FilterMenuCatcher->OnClicked.AddDynamic(this, &ThisClass::HandleFilterCatcherClicked);
+	for (UOfficeRosterFilterRowWidget* Row : FilterMenuRows)
+	{
+		if (Row)
+		{
+			Row->OnFilterRowPicked.RemoveAll(this);
+			Row->OnFilterRowPicked.AddUObject(this, &ThisClass::HandleFilterRowPicked);
+		}
+	}
 	if (SortCycleButton) SortCycleButton->OnClicked().AddUObject(this, &ThisClass::HandleSortCycleClicked);
 	if (BulkLevelUpButton) BulkLevelUpButton->OnClicked().AddUObject(this, &ThisClass::HandleBulkLevelUpClicked);
 	UpdateSortLabel();
+	ApplyFilterMenuShown(false);
 }
 
 void UOfficeEmployeePanelWidget::UnbindRosterControls()
 {
-	if (FilterCombo) FilterCombo->OnSelectionChanged.RemoveDynamic(this, &ThisClass::HandleFilterChanged);
+	if (FilterButton) FilterButton->OnClicked.RemoveDynamic(this, &ThisClass::HandleFilterButtonClicked);
+	if (FilterMenuCatcher) FilterMenuCatcher->OnClicked.RemoveDynamic(this, &ThisClass::HandleFilterCatcherClicked);
+	for (UOfficeRosterFilterRowWidget* Row : FilterMenuRows)
+	{
+		if (Row) Row->OnFilterRowPicked.RemoveAll(this);
+	}
 	if (SortCycleButton) SortCycleButton->OnClicked().RemoveAll(this);
 	if (BulkLevelUpButton) BulkLevelUpButton->OnClicked().RemoveAll(this);
 }
@@ -80,6 +98,7 @@ void UOfficeEmployeePanelWidget::UnbindRosterControls()
 void UOfficeEmployeePanelWidget::ResetRosterView()
 {
 	// 다시 열면 전체 · 할 일 순 — 지난번 거르기에 가려 고른 직원이 안 보이는 일을 막는다
+	CloseFilterMenu();
 	ActiveRosterFilter = FFilterOption();
 	RosterSortMode = ESortMode::Todo;
 	UpdateSortLabel();
@@ -123,9 +142,9 @@ void UOfficeEmployeePanelWidget::RebuildFilterOptions(const TArray<FEmployeeInst
 	UTableManagerSubsystem* TableMgr = GI ? GI->GetSubsystem<UTableManagerSubsystem>() : nullptr;
 
 	TArray<FFilterOption> Options;
-	TArray<FString> Labels;
+	TArray<FText> Labels;
 	Options.Add(FFilterOption());
-	Labels.Add(NSLOCTEXT("OfficeEmployeePanel", "FilterAll", "전체").ToString());
+	Labels.Add(NSLOCTEXT("OfficeEmployeePanel", "FilterAll", "전체"));
 
 	// 직능은 이 건물에 있는 것만 — 표시명 SOT = DT_DisciplineDisplay (헤더 직능과 같은 주 직능 판정)
 	TSet<int32> PresentSlots;
@@ -151,48 +170,52 @@ void UOfficeEmployeePanelWidget::RebuildFilterOptions(const TArray<FEmployeeInst
 			continue;
 		}
 		Options.Add(FFilterOption{ EFilterKind::Discipline, DisciplineSlot });
-		Labels.Add(Name.ToString());
+		Labels.Add(Name);
 	}
 	Options.Add(FFilterOption{ EFilterKind::LevelUpReady, INDEX_NONE });
-	Labels.Add(NSLOCTEXT("OfficeEmployeePanel", "FilterLevelUp", "레벨업 가능").ToString());
+	Labels.Add(NSLOCTEXT("OfficeEmployeePanel", "FilterLevelUp", "레벨업 가능"));
 	if (Bench.Num() > 0)
 	{
 		Options.Add(FFilterOption{ EFilterKind::Bench, INDEX_NONE });
-		Labels.Add(NSLOCTEXT("OfficeEmployeePanel", "FilterBench", "대기").ToString());
+		Labels.Add(NSLOCTEXT("OfficeEmployeePanel", "FilterBench", "대기"));
 	}
 
 	if (!Options.Contains(ActiveRosterFilter))
 	{
 		ActiveRosterFilter = FFilterOption();
 	}
-	const int32 ActiveIndex = Options.IndexOfByKey(ActiveRosterFilter);
-	if (!FilterCombo)
+
+	// 메뉴 행 오른쪽 인원 수 = 그 거르기를 통과하는 직원 수 (목록과 같은 판정)
+	TArray<int32> Counts;
+	Counts.Reserve(Options.Num());
+	for (const FFilterOption& Option : Options)
 	{
-		RosterFilterOptions = MoveTemp(Options);
-		return;
+		int32 Count = 0;
+		for (const FEmployeeInstance& Employee : Seated) Count += PassesRosterFilterOption(Option, Employee, false) ? 1 : 0;
+		for (const FEmployeeInstance& Employee : Bench) Count += PassesRosterFilterOption(Option, Employee, true) ? 1 : 0;
+		Counts.Add(Count);
 	}
-	if (Options != RosterFilterOptions || FilterCombo->GetOptionCount() != Options.Num())
+
+	RosterFilterOptions = MoveTemp(Options);
+	RosterFilterLabels = MoveTemp(Labels);
+	RosterFilterCounts = MoveTemp(Counts);
+	RefreshFilterLabel();
+	if (bFilterMenuOpen)
 	{
-		RosterFilterOptions = MoveTemp(Options);
-		FilterCombo->ClearOptions();
-		for (const FString& Label : Labels)
-		{
-			FilterCombo->AddOption(Label);
-		}
-		// ClearOptions 는 표시만 비우고 선택 문자열을 남긴다 — 같은 문자열 재선택은 무시되므로 한 번 다른 칸을 거친다
-		FilterCombo->SetSelectedIndex(ActiveIndex == 0 ? 1 : 0);
-	}
-	if (FilterCombo->GetSelectedIndex() != ActiveIndex)
-	{
-		FilterCombo->SetSelectedIndex(ActiveIndex);
+		RebuildFilterMenu();
 	}
 }
 
 bool UOfficeEmployeePanelWidget::PassesRosterFilter(const FEmployeeInstance& Employee, bool bOnBench) const
 {
-	switch (ActiveRosterFilter.Kind)
+	return PassesRosterFilterOption(ActiveRosterFilter, Employee, bOnBench);
+}
+
+bool UOfficeEmployeePanelWidget::PassesRosterFilterOption(const FFilterOption& Filter, const FEmployeeInstance& Employee, bool bOnBench) const
+{
+	switch (Filter.Kind)
 	{
-	case EFilterKind::Discipline:   return GetPrimaryDisciplineSlot(Employee) == ActiveRosterFilter.DisciplineSlot;
+	case EFilterKind::Discipline:   return GetPrimaryDisciplineSlot(Employee) == Filter.DisciplineSlot;
 	// 레벨업 가능 = 모두 레벨업 대상과 같은 범위(일하는 직원)
 	case EFilterKind::LevelUpReady: return !bOnBench && RosterReadyIds.Contains(Employee.EmployeeID);
 	case EFilterKind::Bench:        return bOnBench;
@@ -426,7 +449,7 @@ int32 UOfficeEmployeePanelWidget::LevelUpAllReady()
 		TGuardValue<bool> BulkGuard(bBulkLevelingUp, true);
 		for (const FEmployeeInstance& Employee : Targets)
 		{
-			if (!EmployeeManager->CanLevelUpEmployee(Employee.EmployeeID) || !EmployeeManager->LevelUpEmployee(Employee.EmployeeID))
+			if (!EmployeeManager->CanLevelUpEmployee(Employee.EmployeeID) || !EmployeeManager->LevelUpEmployee(Employee.EmployeeID, false))
 			{
 				continue;
 			}
@@ -441,24 +464,148 @@ int32 UOfficeEmployeePanelWidget::LevelUpAllReady()
 	RefreshRoster();
 	RefreshHeader();
 	RefreshGrowth();
+	bool bPlayedLevelUpSound = false;
+	if (USoundManagerSubsystem* SoundManager = GetGameInstance() ? GetGameInstance()->GetSubsystem<USoundManagerSubsystem>() : nullptr)
+	{
+		bPlayedLevelUpSound = SoundManager->PlayActionSound(TEXT("Employee_LevelUp")) != nullptr;
+	}
 	if (UUIManagerSubsystem* UIMgr = GetGameInstance() ? GetGameInstance()->GetSubsystem<UUIManagerSubsystem>() : nullptr)
 	{
 		UIMgr->ShowNotification(FText::Format(NSLOCTEXT("OfficeEmployeePanel", "BulkLevelUpDone", "{0}명을 레벨업했습니다"),
-			FText::AsNumber(LeveledCount)), 3.0f, ENotificationType::Success);
+			FText::AsNumber(LeveledCount)), 3.0f, ENotificationType::Success, !bPlayedLevelUpSound);
 	}
 	return LeveledCount;
 }
 
 // ===== 핸들러 =====
 
-void UOfficeEmployeePanelWidget::HandleFilterChanged(FString SelectedItem, ESelectInfo::Type SelectionType)
+void UOfficeEmployeePanelWidget::HandleFilterButtonClicked()
 {
-	// 코드가 옵션을 다시 채우며 고르는 것(Direct)은 사용자 선택이 아니다
-	if (SelectionType == ESelectInfo::Direct || !FilterCombo)
+	if (bFilterMenuOpen)
+	{
+		CloseFilterMenu();
+	}
+	else
+	{
+		OpenFilterMenu();
+	}
+}
+
+void UOfficeEmployeePanelWidget::HandleFilterCatcherClicked()
+{
+	CloseFilterMenu();
+}
+
+void UOfficeEmployeePanelWidget::HandleFilterRowPicked(int32 OptionIndex)
+{
+	CloseFilterMenu();
+	SetRosterFilterIndex(OptionIndex);
+}
+
+// ===== 거르기 드롭다운 =====
+
+void UOfficeEmployeePanelWidget::RefreshFilterLabel()
+{
+	if (!FilterLabelText)
 	{
 		return;
 	}
-	SetRosterFilterIndex(FilterCombo->GetSelectedIndex());
+	const int32 ActiveIndex = RosterFilterOptions.IndexOfByKey(ActiveRosterFilter);
+	FilterLabelText->SetText(RosterFilterLabels.IsValidIndex(ActiveIndex) ? RosterFilterLabels[ActiveIndex] : FText::GetEmpty());
+}
+
+void UOfficeEmployeePanelWidget::ApplyFilterMenuShown(bool bShown)
+{
+	bFilterMenuOpen = bShown;
+	if (FilterMenu) FilterMenu->SetVisibility(bShown ? ESlateVisibility::SelfHitTestInvisible : ESlateVisibility::Collapsed);
+	if (FilterMenuCatcher) FilterMenuCatcher->SetVisibility(bShown ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
+	if (FilterButtonOpenRing) FilterButtonOpenRing->SetVisibility(bShown ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+}
+
+void UOfficeEmployeePanelWidget::OpenFilterMenu()
+{
+	if (bFilterMenuOpen)
+	{
+		return;
+	}
+	ApplyFilterMenuShown(true);
+	RebuildFilterMenu();
+}
+
+bool UOfficeEmployeePanelWidget::CloseFilterMenu()
+{
+	const bool bWasOpen = bFilterMenuOpen;
+	if (bWasOpen)
+	{
+		ApplyFilterMenuShown(false);
+	}
+	return bWasOpen;
+}
+
+UOfficeRosterFilterRowWidget* UOfficeEmployeePanelWidget::AcquireFilterMenuRow(int32 PoolIndex)
+{
+	if (FilterMenuRows.IsValidIndex(PoolIndex))
+	{
+		return FilterMenuRows[PoolIndex];
+	}
+	UTableManagerSubsystem* TableMgr = GetGameInstance() ? GetGameInstance()->GetSubsystem<UTableManagerSubsystem>() : nullptr;
+	const TSubclassOf<UUserWidget> Found = TableMgr ? TableMgr->GetWidgetClass(EWidgetType::OfficeRosterFilterRow) : nullptr;
+	if (!Found || !Found->IsChildOf(UOfficeRosterFilterRowWidget::StaticClass()))
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[OfficeEmployeePanel] OfficeRosterFilterRow 클래스 미등록 — DT_WidgetClass 확인"));
+		return nullptr;
+	}
+	UOfficeRosterFilterRowWidget* Row = CreateWidget<UOfficeRosterFilterRowWidget>(this, Found);
+	if (!Row)
+	{
+		return nullptr;
+	}
+	Row->OnFilterRowPicked.AddUObject(this, &ThisClass::HandleFilterRowPicked);
+	FilterMenuRows.Add(Row);
+	return Row;
+}
+
+void UOfficeEmployeePanelWidget::RebuildFilterMenu()
+{
+	if (!FilterMenuList)
+	{
+		return;
+	}
+	const int32 ActiveIndex = RosterFilterOptions.IndexOfByKey(ActiveRosterFilter);
+	int32 PoolIndex = 0;
+	bool bHeaderPlaced = false;
+	bool bDividerPlaced = false;
+	FilterMenuList->ClearChildren();
+	for (int32 OptionIndex = 0; OptionIndex < RosterFilterOptions.Num(); ++OptionIndex)
+	{
+		const EFilterKind Kind = RosterFilterOptions[OptionIndex].Kind;
+		if (Kind == EFilterKind::Discipline && !bHeaderPlaced)
+		{
+			bHeaderPlaced = true;
+			if (UOfficeRosterFilterRowWidget* Header = AcquireFilterMenuRow(PoolIndex++))
+			{
+				Header->ConfigureHeader(NSLOCTEXT("OfficeEmployeePanel", "FilterGroupDiscipline", "분야"));
+				FilterMenuList->AddChild(Header);
+			}
+		}
+		if ((Kind == EFilterKind::LevelUpReady || Kind == EFilterKind::Bench) && !bDividerPlaced)
+		{
+			bDividerPlaced = true;
+			if (UOfficeRosterFilterRowWidget* Divider = AcquireFilterMenuRow(PoolIndex++))
+			{
+				Divider->ConfigureDivider();
+				FilterMenuList->AddChild(Divider);
+			}
+		}
+		if (UOfficeRosterFilterRowWidget* Row = AcquireFilterMenuRow(PoolIndex++))
+		{
+			Row->ConfigureOption(OptionIndex,
+				RosterFilterLabels.IsValidIndex(OptionIndex) ? RosterFilterLabels[OptionIndex] : FText::GetEmpty(),
+				RosterFilterCounts.IsValidIndex(OptionIndex) ? RosterFilterCounts[OptionIndex] : 0,
+				OptionIndex == ActiveIndex);
+			FilterMenuList->AddChild(Row);
+		}
+	}
 }
 
 void UOfficeEmployeePanelWidget::HandleSortCycleClicked()

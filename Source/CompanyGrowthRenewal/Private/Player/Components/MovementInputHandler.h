@@ -150,12 +150,6 @@ private:
 	bool bWasSingleTouch = false;  // 직전 프레임이 싱글터치였는지
 
 
-	// Cursor
-	float EdgeMoveDistance = 50.0f;
-	void GetEdgeMove(FVector& Direction, float& Strength);
-	void CursorDistFromViewportCenter(FVector2D mousePosFromViewportCenter, FVector& Direction, float& Strength) const;
-
-
 	// Input
 
 	UPROPERTY(EditDefaultsOnly, Category = "Input", meta = (AllowPrivateAccess = "true"))

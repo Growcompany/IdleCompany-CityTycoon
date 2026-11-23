@@ -20,8 +20,7 @@ enum class ECountryType : uint8
 	Australia	UMETA(DisplayName = "호주"),
 	Canada		UMETA(DisplayName = "캐나다"),
 	Brazil		UMETA(DisplayName = "브라질"),
-	Saudi		UMETA(DisplayName = "사우디"),
-	Singapore	UMETA(DisplayName = "싱가포르")
+	Saudi		UMETA(DisplayName = "사우디")
 };
 
 /**
@@ -42,7 +41,6 @@ inline const TCHAR* ToCountryCode(ECountryType Country)
 	case ECountryType::Canada:      return TEXT("CA");
 	case ECountryType::Brazil:      return TEXT("BR");
 	case ECountryType::Saudi:       return TEXT("SA");
-	case ECountryType::Singapore:   return TEXT("SG");
 	default:                        return TEXT("");
 	}
 }

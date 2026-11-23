@@ -94,7 +94,7 @@ namespace
 		double Bonus = 0.0;
 		if (const UBuildingTraitManagerSubsystem* Traits = Instance->GetSubsystem<UBuildingTraitManagerSubsystem>())
 		{
-			Bonus = Traits->GetAggregatedTraitPercent(BuildingID, EBuildingTraitTarget::ProductionCount);
+			Bonus = Traits->GetAggregatedTraitPercent(BuildingID, EBuildingTraitTarget::ProductionEfficiency);
 		}
 		Out.UnitCosts = ManufacturingReservationRules::DiscountedCosts(Recipe.DevelopmentPointCosts, Bonus);
 		return ManufacturingReservationRules::HasValidCosts(Out.UnitCosts);
@@ -228,14 +228,6 @@ int32 UProductionOrderManager::CreateTestOrder(ECompanyType InCompanyType, int32
 	ActiveOrders.Add(NewOrder);
 	OnOrderCreated.Broadcast(InSourceBuildingID, NewOrder);
 
-	if (IsManufacturingType(NewOrder.CompanyType))
-	{
-		if (UWorldMapManager* WorldMapMgr = GetGameInstance() ? GetGameInstance()->GetSubsystem<UWorldMapManager>() : nullptr)
-		{
-			WorldMapMgr->EnqueueProductionOrder(NewOrder);
-		}
-	}
-
 	UE_LOG(LogTemp, Log, TEXT("[ProductionOrderManager] CreateTestOrder: ID=%d, Product=%s, Qty=%d"),
 		NewOrder.OrderID, *NewOrder.ProductName, NewOrder.Quantity);
 
@@ -360,7 +352,7 @@ int32 UProductionOrderManager::GetMaxProducible(const FProductionOrder& Order,
 	const FProductRecipeTable Recipe = TableMgr->GetProductRecipe(Order.CompanyType, Order.ProjectIndex, bRecipeOk);
 	if (!bRecipeOk)
 	{
-		// Recipe 누락은 어뷰즈 통로 — fail-closed (ProductionCard 의 bRecipeMissing 과 같은 판단)
+		// Recipe 누락은 어뷰즈 통로 — fail-closed
 		UE_LOG(LogTemp, Warning,
 			TEXT("[ProductionOrder] DT_Recipe 누락 — CompanyType=%d, ProjectIndex=%d"),
 			static_cast<int32>(Order.CompanyType), Order.ProjectIndex);

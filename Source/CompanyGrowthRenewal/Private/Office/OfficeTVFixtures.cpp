@@ -551,6 +551,11 @@ namespace OfficeTVFixtures
 		const FString Only = Args.Num() > 1 ? Args[1] : FString();
 
 		UOfficeTVScreenWidget* Screen = CreateWidget<UOfficeTVScreenWidget>(World, ScreenClass);
+		if (!Screen)
+		{
+			UE_LOG(LogTemp, Error, TEXT("[OfficeTVFixtures] Screen widget could not be created (world %s)"), World ? *World->GetName() : TEXT("null"));
+			return;
+		}
 		// Fixtures use game projects, so the screen wears the game industry's accent and medals.
 		Screen->ApplyIndustry(ECompanyType::Game);
 		UTextureRenderTarget2D* Target = NewObject<UTextureRenderTarget2D>();

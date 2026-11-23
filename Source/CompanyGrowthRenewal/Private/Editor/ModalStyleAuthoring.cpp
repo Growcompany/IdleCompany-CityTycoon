@@ -118,6 +118,12 @@ namespace CGRModalStyleAuthoring
 			Fail(TEXT("DT_WidgetClass failed to load or has a different row struct."));
 			return;
 		}
+		// 이 에디터에서 남이 고치다 만 행까지 같이 저장되지 않게 한다
+		if (Table->GetOutermost()->IsDirty())
+		{
+			Fail(TEXT("DT_WidgetClass has unsaved edits; save or discard them first. No rows changed or saved."));
+			return;
+		}
 		TMap<FName, FWidgetDataTable> BeforeRows;
 		for (const TPair<FName, uint8*>& Pair : Table->GetRowMap())
 		{

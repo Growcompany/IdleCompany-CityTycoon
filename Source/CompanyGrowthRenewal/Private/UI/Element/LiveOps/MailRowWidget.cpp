@@ -8,6 +8,8 @@
 #include "Components/HorizontalBox.h"
 #include "Components/ListView.h"
 #include "Data/MailboxRules.h"
+#include "Data/MailPackageRules.h"
+#include "Engine/Texture2D.h"
 #include "UI/Element/Buttons/ButtonWidget.h"
 #include "UI/Element/Cards/ItemCardSlotWidget.h"
 #include "UI/Element/Common/RewardChipUtils.h"
@@ -49,13 +51,6 @@ void UMailRowWidget::NativeConstruct()
 		ClaimButton->OnClicked().AddUObject(this, &UMailRowWidget::HandleClaimClicked);
 	}
 
-	if (FirstRewardCard)
-	{
-		// 카드 기본값(밀집 그리드 144)은 행보다 크다 — 배치처가 컨텍스트 규격을 주입한다
-		FirstRewardCard->SetCardSize(FVector2D(96.f, 96.f), FVector2D(96.f, 96.f));
-		FirstRewardCard->SetLabelFontSize(24);
-	}
-
 	PlateSizer.Bind(RowPlateBG, RowPlateLine);
 }
 
@@ -85,16 +80,23 @@ void UMailRowWidget::NativeOnListItemObjectSet(UObject* ListItemObject)
 	}
 
 	const FMailEntry& Entry = Item->Entry;
+	const bool bPackage = FMailPackageRules::IsPackage(Entry);
+	const UWidgetBlueprintGeneratedClass* WidgetClass = Cast<UWidgetBlueprintGeneratedClass>(GetClass());
+	const UWidgetBlueprintGeneratedClass* TreeClass = WidgetClass ? WidgetClass->FindWidgetTreeOwningClass() : nullptr;
+	const UWidgetTree* AuthoredTree = TreeClass ? TreeClass->GetWidgetTreeArchetype() : nullptr;
 
 	if (TitleText)
 	{
-		TitleText->SetText(Entry.Title);
+		TitleText->SetText(bPackage ? Entry.PackageTitle : Entry.Title);
 	}
 	if (SubText)
 	{
-		SubText->SetText(FText::FromString(FString::Printf(
+		const FText SenderAndExpiry = FText::FromString(FString::Printf(
 			TEXT("%s · %s"), *MailSenderLabel(Entry),
-			*MailExpireLabel(Entry, Item->NowUnix, Item->bServerTimeValid))));
+			*MailExpireLabel(Entry, Item->NowUnix, Item->bServerTimeValid)));
+		SubText->SetText(bPackage ? FText::Format(
+			NSLOCTEXT("Mailbox", "PackageKinds", "보상 {0}종 · {1}"),
+			FText::AsNumber(FMailPackageRules::CountRewardKinds(Entry.Rewards)), SenderAndExpiry) : SenderAndExpiry);
 	}
 	if (BodyText)
 	{
@@ -104,7 +106,13 @@ void UMailRowWidget::NativeOnListItemObjectSet(UObject* ListItemObject)
 
 	if (FirstRewardCard)
 	{
-		if (Entry.Rewards.Num() > 0)
+		if (bPackage)
+		{
+			FirstRewardCard->SetIconResource(Entry.PackageIcon.IsNull() ? nullptr : Entry.PackageIcon.LoadSynchronous());
+			FirstRewardCard->SetLabel(FText::GetEmpty());
+			FirstRewardCard->SetVisibility(ESlateVisibility::HitTestInvisible);
+		}
+		else if (Entry.Rewards.Num() > 0)
 		{
 			// 카드는 첫 보상의 첫 표시 항목만 얹는다 — 나머지는 RewardBox 칩이 받는다
 			FirstRewardCard->SetIconResource(CGRewardChip::ResolveIcon(GetGameInstance(), Entry.Rewards[0]));
@@ -119,9 +127,25 @@ void UMailRowWidget::NativeOnListItemObjectSet(UObject* ListItemObject)
 		}
 	}
 
-	if (RewardBox && WidgetTree)
+	if (RewardBox)
 	{
+		RewardBox->SetVisibility(bPackage ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
+	}
+	if (RewardBox && WidgetTree && !bPackage)
+	{
+		const UCommonTextBlock* AuthoredQty = AuthoredTree
+			? Cast<UCommonTextBlock>(AuthoredTree->FindWidget(TEXT("RewardBox_SampleQty"))) : nullptr;
 		CGRewardChip::RenderIcons(*WidgetTree, GetGameInstance(), *RewardBox, Entry.Rewards);
+		if (AuthoredQty)
+		{
+			for (int32 ChildIndex = 0; ChildIndex < RewardBox->GetChildrenCount(); ++ChildIndex)
+			{
+				if (UCommonTextBlock* QuantityText = Cast<UCommonTextBlock>(RewardBox->GetChildAt(ChildIndex)))
+				{
+					QuantityText->SetColorAndOpacity(AuthoredQty->GetColorAndOpacity());
+				}
+			}
+		}
 	}
 
 	if (ClaimButton)
@@ -134,9 +158,6 @@ void UMailRowWidget::NativeOnListItemObjectSet(UObject* ListItemObject)
 		{
 			ClaimButton->SetStyle(ClaimStyle);
 		}
-		const UWidgetBlueprintGeneratedClass* WidgetClass = Cast<UWidgetBlueprintGeneratedClass>(GetClass());
-		const UWidgetBlueprintGeneratedClass* TreeClass = WidgetClass ? WidgetClass->FindWidgetTreeOwningClass() : nullptr;
-		const UWidgetTree* AuthoredTree = TreeClass ? TreeClass->GetWidgetTreeArchetype() : nullptr;
 		const UButtonWidget* AuthoredButton = AuthoredTree
 			? Cast<UButtonWidget>(AuthoredTree->FindWidget(ClaimButton->GetFName())) : nullptr;
 		if (AuthoredButton)

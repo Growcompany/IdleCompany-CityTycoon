@@ -18,6 +18,7 @@ class UCommonTextBlock;
 class UImage;
 class ABrickFactory;
 class UUpgradeSlot;
+class UMaterialInterface;
 enum class EResourceType : uint8;
 struct FFactoryUpgradeDefinition;
 struct FFactoryCostCurve;
@@ -51,6 +52,9 @@ protected:
 	// DT 기반 동적 슬롯 컨테이너 (WBP의 CommonHierarchicalScrollBox)
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
 	UScrollBox* UpgradeSlotContainer;
+
+	UPROPERTY(EditDefaultsOnly, Category = Appearance)
+	TObjectPtr<UMaterialInterface> UpgradeIconPlateMaterial = nullptr;
 
 	// 강화 배율 선택기 (공용 부품 — 공장 패널은 탭이 없어 상시 표시, 가시성 토글 불필요)
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
@@ -123,7 +127,10 @@ public:
 	UWidget* GetFactoryExpansionUpgradeTarget() const;
 	// 튜토리얼 M8 — 작업속도·생산능력 강화 버튼
 	UWidget* GetUpgradeTarget(EFactoryUpgradeType Type) const;
-	UWidget* GetFirstAffordableUpgradeTarget() const;
+	// 단건 비교 안내는 실제 구매 배율도 한 번으로 맞춘다.
+	UWidget* GetSingleUpgradeModeTarget() const;
+	// bIncludeShort = 살 수 있는 것이 없으면 재화만 모자란 첫 강화 버튼을 준다(성장 도움말이 기다림을 짚는다)
+	UWidget* GetFirstAffordableUpgradeTarget(bool bIncludeShort = false) const;
 
 	void RequestClose();
 

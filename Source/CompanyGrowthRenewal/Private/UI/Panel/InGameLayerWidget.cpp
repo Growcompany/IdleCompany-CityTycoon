@@ -20,6 +20,7 @@
 #include "CommonButtonBase.h"
 #include "Components/CanvasPanel.h"
 #include "Components/CanvasPanelSlot.h"
+#include "Components/SizeBox.h"
 #include "Blueprint/UserWidget.h"
 
 // Subsystem 헤더
@@ -31,21 +32,24 @@
 #include "UI/Element/Effects/FloatingNumberWidget.h"
 #include "UI/Element/Effects/SelectionChevronWidget.h"
 #include "UI/Element/Effects/FactoryBoostWidget.h"
+#include "UI/Element/Effects/TapRingWidget.h"
 #include "Global/GlobalUtilFunctions.h"
 #include <Kismet/GameplayStatics.h>
 #include <Blueprint/WidgetLayoutLibrary.h>
 #include "GameFramework/PlayerController.h"
-#include "Rendering/DrawElements.h"
 
 #include "Manager/ResourceItemManager.h"
 #include "Manager/SaveLoadManager.h"
 #include "Manager/SoundManagerSubsystem.h"
 #include "UI/UISoundTags.h"
-#include "Manager/PlayFabManagerSubsystem.h"
+#include "Manager/FirebaseAuthSubsystem.h"
 #include "Components/Image.h"
 #include "Components/TextBlock.h"
 #include "Manager/ProjectOperationManager.h"
+#include "Manager/ItemInventoryManager.h"
+#include "UI/Element/Common/ConfirmCancelWidget.h"
 #include "Manager/EntityManager.h"
+#include "Manager/MissionManagerSubsystem.h"
 #include "Entity/Building/BuildingBaseActor.h"
 #include "UI/Element/Chat/BubbleContainerWidget.h"
 #include "UI/Element/Common/CoinFlyoutContainerWidget.h"
@@ -68,15 +72,29 @@
 #include "Player/Components/InteractableInputHandler.h"
 
 
+void UInGameLayerWidget::SyncTrackerTopSpacer()
+{
+	// 접힌 TopBlock 은 desired size 를 갱신하지 않는다 — 같은 세로 상자 안이던 때처럼 0으로 붙인다
+	const float TopHeight = TopBlock->GetVisibility() == ESlateVisibility::Collapsed ? 0.f : TopBlock->GetDesiredSize().Y;
+	if (!FMath::IsNearlyEqual(TopHeight, SyncedTrackerTopHeight))
+	{
+		SyncedTrackerTopHeight = TopHeight;
+		TrackerTopSpacer->SetHeightOverride(TopHeight);
+	}
+}
+
 void UInGameLayerWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTime)
 {
 	Super::NativeTick(MyGeometry, InDeltaTime);
+	LastNativeTickFrame = GFrameCounter;
 
-	UpdateScreenRings(InDeltaTime);
+	SyncTrackerTopSpacer();
 	UpdateSelectionMarker(InDeltaTime);
-
-	// 홀드 중 캔버스 크기가 바뀌면 최초 누름점의 비율로 위치를 다시 맞춘다.
-	UpdateFactoryBoostPosition();
+	if (LaborerHirePopup && !LaborerHirePopup->IsWorldPlaying())
+	{
+		LaborerHirePopup = nullptr;
+		LaborerHirePopupCount = 0;
+	}
 
 	// 가격 배지 위치는 매 틱 재투영(카메라 추적) — 부지는 고정이지만 화면 위 위치는 카메라 이동마다 바뀌므로 필수.
 	// 멤버십/가격/자금색은 아래 주기 타이머 + 소유 변경 이벤트에서만 갱신(매 틱 DT 조회/문자열 생성 회피).
@@ -99,14 +117,6 @@ void UInGameLayerWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTi
 			bVaultGaugeInitialRefreshPending = false;
 			RefreshVaultGauges();
 		}
-	}
-
-	// 예약 대상이 카메라 이동으로 화면에 들어오는 첫 프레임을 놓치지 않도록 준비될 때까지만 재평가한다.
-	if (!bVaultGaugeInitialRefreshPending
-		&& TutorialReservedGaugeBuildingIndex != INDEX_NONE
-		&& GetVaultGaugeWidgetForBuilding(TutorialReservedGaugeBuildingIndex) == nullptr)
-	{
-		bVaultGaugeReevalPending = true;
 	}
 
 	// 주기적 버블 전체 재평가 (CompanyType/EmployeeCount 전용 델리게이트 미구현 대응)
@@ -157,18 +167,10 @@ void UInGameLayerWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTi
 	FlushPendingAmountPopups(InDeltaTime);
 }
 
-// ========== 스크린 링 FX ==========
+// ========== 탭 링 / 선택 마커 ==========
 
 namespace
 {
-	// 튜닝 상수 — 모바일: 손가락이 터치점을 가리므로 손가락 폭(~60px)보다 크게
-	constexpr float TapRingDuration = 0.5f;
-	constexpr float TapRingStartRadius = 18.f;
-	constexpr float TapRingEndRadius = 78.f;
-
-	// 글로우 텍스처의 링이 라인 반경과 겹치도록 박스 확대 배율 (ring_a 기준, 시각루프로 튜닝)
-	constexpr float RingGlowScale = 1.35f;
-
 	// 선택/배치 셰브론 (지붕 중심 위 이중 V 위젯 — 슬롯 배치)
 	constexpr float MarkerLiftY = 30.f;        // 지붕 앵커에서 위로 띄우는 양(px)
 	constexpr float MarkerBobAmp = 10.f;       // 바운스 진폭(px)
@@ -185,44 +187,35 @@ namespace
 	const FLinearColor PlacementInvalidEchoColor(0.95f, 0.16f, 0.10f, 0.45f);
 }
 
-void UInGameLayerWidget::SpawnTapRing()
+void UInGameLayerWidget::SpawnTapRing(const FVector2D& AbsolutePosition)
 {
-	FScreenRingFX Ring;
-	Ring.AbsPos = UGlobalUtilFunctions::GetPointerAbsolutePosition();
-	ActiveRings.Add(Ring);
+	if (!TapRing && InGameCanvas)
+	{
+		TapRing = UTapRingWidget::CreateInCanvas(*this, *InGameCanvas);
+	}
+	if (TapRing)
+	{
+		TapRing->SpawnRing(AbsolutePosition);
+	}
 }
 
 void UInGameLayerWidget::BeginFactoryBoost(float Multiplier)
 {
-	if (!InGameCanvas || !TableMgr)
+	if (!InGameCanvas)
 	{
 		return;
 	}
 
 	if (!FactoryBoostWidget)
 	{
-		TSubclassOf<UUserWidget> BoostClass = TableMgr->GetWidgetClass(EWidgetType::FactoryBoost);
-		if (!BoostClass)
-		{
-			UE_LOG(LogTemp, Warning,
-				TEXT("[InGameLayer] FactoryBoost 위젯 클래스 미등록(DT_WidgetClass 행 + UIE_FactoryBoost 확인)."));
-			return;
-		}
-
-		FactoryBoostWidget = CreateWidget<UFactoryBoostWidget>(this, BoostClass);
+		FactoryBoostWidget = UFactoryBoostWidget::CreateInCanvas(*this, *InGameCanvas, 50);
 		if (!FactoryBoostWidget)
 		{
 			return;
 		}
-
-		if (UCanvasPanelSlot* BoostSlot = InGameCanvas->AddChildToCanvas(FactoryBoostWidget))
-		{
-			BoostSlot->SetAutoSize(true);
-			BoostSlot->SetAlignment(FVector2D(0.5f, 1.0f));
-			BoostSlot->SetZOrder(50);
-		}
 	}
 
+	FVector2D PressAbsolute = FVector2D::ZeroVector;
 	bool bHasPressAnchor = false;
 	if (const APlayerController* PC = GetOwningPlayer())
 	{
@@ -230,112 +223,24 @@ void UInGameLayerWidget::BeginFactoryBoost(float Multiplier)
 		{
 			if (const UInteractableInputHandler* Handler = Camera->InteractableInputHandler)
 			{
-				bHasPressAnchor = Handler->TryGetFactoryHoldAnchor(FactoryBoostAnchorAbsolute);
+				bHasPressAnchor = Handler->TryGetFactoryHoldAnchor(PressAbsolute);
 			}
 		}
 	}
 	if (!bHasPressAnchor)
 	{
-		FactoryBoostAnchorAbsolute = UGlobalUtilFunctions::GetPointerAbsolutePosition();
+		PressAbsolute = UGlobalUtilFunctions::GetPointerAbsolutePosition();
 	}
-	bFactoryBoostAnchorResolved = false;
-	FactoryBoostLastCanvasSize = FVector2D::ZeroVector;
 
-	FactoryBoostWidget->BeginBoost(Multiplier, FactoryBoostAnchorAbsolute);
-	FactoryBoostWidget->ForceLayoutPrepass();
-	UpdateFactoryBoostPosition();
+	FactoryBoostWidget->BeginBoost(Multiplier, PressAbsolute);
 }
 
 void UInGameLayerWidget::EndFactoryBoost()
 {
-	bFactoryBoostAnchorResolved = false;
-	FactoryBoostLastCanvasSize = FVector2D::ZeroVector;
 	if (FactoryBoostWidget)
 	{
 		FactoryBoostWidget->EndBoost();
 	}
-}
-
-void UInGameLayerWidget::UpdateFactoryBoostPosition()
-{
-	if (!FactoryBoostWidget || !InGameCanvas ||
-		FactoryBoostWidget->GetVisibility() == ESlateVisibility::Collapsed)
-	{
-		return;
-	}
-
-	const FGeometry CanvasGeo = InGameCanvas->GetCachedGeometry();
-	const FVector2D CanvasSize = CanvasGeo.GetLocalSize();
-	if (CanvasSize.X <= 48.f || CanvasSize.Y <= 48.f)
-	{
-		return;
-	}
-
-	if (!bFactoryBoostAnchorResolved)
-	{
-		const FVector2D CanvasLocal = CanvasGeo.AbsoluteToLocal(FactoryBoostAnchorAbsolute);
-		FactoryBoostAnchorNormalized = FVector2D(CanvasLocal.X / CanvasSize.X, CanvasLocal.Y / CanvasSize.Y);
-		bFactoryBoostAnchorResolved = true;
-	}
-	if (FactoryBoostLastCanvasSize.Equals(CanvasSize, 0.5f))
-	{
-		return;
-	}
-
-	FactoryBoostWidget->ForceLayoutPrepass();
-	const FVector2D DesiredSize = FactoryBoostWidget->GetDesiredSize();
-	if (DesiredSize.X <= 0.f || DesiredSize.Y <= 0.f)
-	{
-		return;
-	}
-
-	constexpr float ScreenMargin = 24.f;
-	constexpr float FingerGap = 100.f;
-	const float Scale = FMath::Min(1.f, FMath::Min(
-		(CanvasSize.X - 2.f * ScreenMargin) / DesiredSize.X,
-		(CanvasSize.Y - 2.f * ScreenMargin) / DesiredSize.Y));
-	const FVector2D VisualSize = DesiredSize * Scale;
-	const FVector2D PressPos(
-		FactoryBoostAnchorNormalized.X * CanvasSize.X,
-		FactoryBoostAnchorNormalized.Y * CanvasSize.Y);
-	const float HalfWidth = VisualSize.X * 0.5f;
-	const float MinX = ScreenMargin + HalfWidth;
-	const float MaxX = CanvasSize.X - ScreenMargin - HalfWidth;
-	const float MinBottom = ScreenMargin + VisualSize.Y;
-	const float MaxBottom = CanvasSize.Y - ScreenMargin;
-	float CenterX = FMath::Clamp(PressPos.X, MinX, MaxX);
-	float BottomY = 0.f;
-
-	if (PressPos.Y - FingerGap >= MinBottom)
-	{
-		BottomY = PressPos.Y - FingerGap;
-	}
-	else if (PressPos.Y + FingerGap + VisualSize.Y <= MaxBottom)
-	{
-		BottomY = PressPos.Y + FingerGap + VisualSize.Y;
-	}
-	else
-	{
-		BottomY = FMath::Clamp(PressPos.Y + VisualSize.Y * 0.5f, MinBottom, MaxBottom);
-		if (PressPos.X + FingerGap + VisualSize.X <= CanvasSize.X - ScreenMargin)
-		{
-			CenterX = PressPos.X + FingerGap + HalfWidth;
-		}
-		else if (PressPos.X - FingerGap - VisualSize.X >= ScreenMargin)
-		{
-			CenterX = PressPos.X - FingerGap - HalfWidth;
-		}
-	}
-
-	FactoryBoostWidget->SetRenderTransformPivot(FVector2D(0.5f, 0.5f));
-	FactoryBoostWidget->SetRenderScale(FVector2D(Scale, Scale));
-	if (UCanvasPanelSlot* BoostSlot = Cast<UCanvasPanelSlot>(FactoryBoostWidget->Slot))
-	{
-		const float LayoutBottom = FMath::Clamp(BottomY, MinBottom, MaxBottom)
-			+ (DesiredSize.Y - VisualSize.Y) * 0.5f;
-		BoostSlot->SetPosition(FVector2D(CenterX, LayoutBottom));
-	}
-	FactoryBoostLastCanvasSize = CanvasSize;
 }
 
 void UInGameLayerWidget::SetSelectedBuildingMarker(ABuildingBaseActor* Building)
@@ -357,6 +262,21 @@ void UInGameLayerWidget::SetSelectedBuildingMarker(ABuildingBaseActor* Building)
 	{
 		MarkerChevron->SetVisibility(ESlateVisibility::Collapsed);
 	}
+}
+
+void UInGameLayerWidget::SetSuppressedForEmployeePanel(bool bSuppressed)
+{
+	if (bSuppressedForEmployeePanel == bSuppressed) return;
+	if (bSuppressed)
+	{
+		VisibilityBeforeEmployeePanel = GetVisibility();
+		SetVisibility(ESlateVisibility::Collapsed);
+	}
+	else
+	{
+		SetVisibility(VisibilityBeforeEmployeePanel);
+	}
+	bSuppressedForEmployeePanel = bSuppressed;
 }
 
 void UInGameLayerWidget::SetPlacementBuildingMarker(ABuildingBaseActor* Building, UPlacementHandler* PlacementHandler)
@@ -482,121 +402,17 @@ void UInGameLayerWidget::UpdateSelectionMarker(float DeltaTime)
 	MarkerChevron->SetVisibility(ESlateVisibility::HitTestInvisible);
 }
 
-void UInGameLayerWidget::UpdateScreenRings(float DeltaTime)
-{
-	for (int32 i = ActiveRings.Num() - 1; i >= 0; --i)
-	{
-		ActiveRings[i].Elapsed += DeltaTime;
-		if (ActiveRings[i].Elapsed >= TapRingDuration)
-		{
-			ActiveRings.RemoveAtSwap(i);
-		}
-	}
-
-}
-
-namespace
-{
-	// 호(arc)를 라인 세그먼트로 드로잉 (텍스처 불필요). 스크린 공간은 Y-down 이라 각도 증가 = 시계방향
-	void DrawScreenArc(FSlateWindowElementList& OutDrawElements, int32 Layer, const FGeometry& Geo,
-		const FVector2D& LocalCenter, float Radius, float StartAngleRad, float SweepRad,
-		const FLinearColor& Color, float Thickness)
-	{
-		const int32 NumSegments = FMath::Max(2, FMath::CeilToInt(32.f * SweepRad / (2.f * PI)));
-		TArray<FVector2D> Points;
-		Points.Reserve(NumSegments + 1);
-		for (int32 i = 0; i <= NumSegments; ++i)
-		{
-			const float Angle = StartAngleRad + (SweepRad * i) / NumSegments;
-			Points.Add(LocalCenter + FVector2D(FMath::Cos(Angle), FMath::Sin(Angle)) * Radius);
-		}
-		FSlateDrawElement::MakeLines(OutDrawElements, Layer, Geo.ToPaintGeometry(), Points,
-			ESlateDrawEffect::None, Color, true, Thickness);
-	}
-
-	void DrawScreenRing(FSlateWindowElementList& OutDrawElements, int32 Layer, const FGeometry& Geo,
-		const FVector2D& LocalCenter, float Radius, const FLinearColor& Color, float Thickness)
-	{
-		DrawScreenArc(OutDrawElements, Layer, Geo, LocalCenter, Radius, 0.f, 2.f * PI, Color, Thickness);
-	}
-
-	float RingEaseOutCubic(float A)
-	{
-		const float T = 1.f - A;
-		return 1.f - T * T * T;
-	}
-
-	// 소프트 글로우 텍스처를 링 중심 박스로 드로잉 (라인 링 아래 레이어 — 브러시 미지정 시 no-op)
-	void DrawScreenGlow(FSlateWindowElementList& OutDrawElements, int32 Layer, const FGeometry& Geo,
-		const FVector2D& LocalCenter, float Radius, const FSlateBrush* Brush, const FLinearColor& Color)
-	{
-		if (!Brush || !Brush->GetResourceObject())
-		{
-			return;
-		}
-		FSlateDrawElement::MakeBox(OutDrawElements, Layer,
-			Geo.ToPaintGeometry(FVector2f(Radius * 2.f, Radius * 2.f),
-				FSlateLayoutTransform(FVector2f(LocalCenter - FVector2D(Radius, Radius)))),
-			Brush, ESlateDrawEffect::None, Color);
-	}
-}
-
-int32 UInGameLayerWidget::NativePaint(const FPaintArgs& Args, const FGeometry& AllottedGeometry, const FSlateRect& MyCullingRect,
-	FSlateWindowElementList& OutDrawElements, int32 LayerId, const FWidgetStyle& InWidgetStyle, bool bParentEnabled) const
-{
-	int32 MaxLayer = Super::NativePaint(Args, AllottedGeometry, MyCullingRect, OutDrawElements, LayerId, InWidgetStyle, bParentEnabled);
-
-	if (ActiveRings.Num() == 0)
-	{
-		return MaxLayer;
-	}
-	const int32 GlowLayer = MaxLayer + 1;   // 텍스처 글로우 (라인 아래)
-	const int32 RingLayer = MaxLayer + 2;   // 라인 링
-
-	// AbsPos(커서) 는 데스크톱 절대공간인데 OnPaint 의 AllottedGeometry 는 윈도우 공간
-	// (SWidget::Paint 가 WindowToDesktopTransform 을 더해 DesktopGeometry 를 따로 만듦) —
-	// 변환은 데스크톱 공간 지오메트리로, 드로잉은 페인트 지오메트리로 (로컬 공간은 둘이 동일)
-	const FGeometry& DesktopGeo = GetTickSpaceGeometry();
-
-	// 탭: 크림톤 리플
-	for (const FScreenRingFX& Ring : ActiveRings)
-	{
-		const FVector2D LocalCenter = DesktopGeo.AbsoluteToLocal(Ring.AbsPos);
-		const float T = FMath::Clamp(Ring.Elapsed / TapRingDuration, 0.f, 1.f);
-		const float E = RingEaseOutCubic(T);
-		DrawScreenGlow(OutDrawElements, GlowLayer, AllottedGeometry, LocalCenter,
-			FMath::Lerp(TapRingStartRadius, TapRingEndRadius, E) * RingGlowScale,
-			&RingGlowBrush, FLinearColor(1.f, 0.95f, 0.8f, (1.f - T) * 0.5f));
-		DrawScreenRing(OutDrawElements, RingLayer, AllottedGeometry, LocalCenter,
-			FMath::Lerp(TapRingStartRadius, TapRingEndRadius, E),
-			FLinearColor(1.f, 0.95f, 0.8f, (1.f - T) * 0.9f), FMath::Lerp(5.f, 2.f, T));
-	}
-
-	return RingLayer;
-}
-
-
 void UInGameLayerWidget::NativeConstruct()
 {
 	Super::NativeConstruct();
 
+	// 첫 페인트 전에 퀘스트 판 자리를 잡아 두지 않으면 한 프레임 동안 화면 맨 위에 붙어 보인다
+	TopBlock->ForceLayoutPrepass();
+	SyncTrackerTopSpacer();
+
 	UGameInstance* GI = GetWorld()->GetGameInstance();
 	TableMgr = GI->GetSubsystem<UTableManagerSubsystem>();
 	UResourceItemManager* RMgr = GI->GetSubsystem<UResourceItemManager>();
-
-	// 링 글로우 텍스처 주입 — DT_UIVFXTexture 단일 진실 (행 없으면 빈 브러시 = 라인 전용)
-	if (TableMgr)
-	{
-		FUIVFXTexRow VFXRow;
-		if (TableMgr->GetUIVFXTexRow(TEXT("RingGlow"), VFXRow) && !VFXRow.Texture.IsNull())
-		{
-			if (UTexture2D* GlowTex = VFXRow.Texture.LoadSynchronous())
-			{
-				RingGlowBrush.SetResourceObject(GlowTex);
-				RingGlowBrush.ImageSize = VFXRow.ImageSize;
-			}
-		}
-	}
 
 	// BindWidget된 리소스 위젯들을 TMap에 등록
 	auto RegisterResource = [&](UResourceWidget* Widget, EResourceType Type)
@@ -608,7 +424,7 @@ void UInGameLayerWidget::NativeConstruct()
 		ResourceWidgets.Add(Type, Widget);
 		if (RMgr)
 		{
-			Widget->SetValue(RMgr->GetResourceAmount(Type));
+			Widget->SetOwnedValue(RMgr->GetResourceAmount(Type));
 		}
 	};
 
@@ -733,28 +549,23 @@ void UInGameLayerWidget::NativeConstruct()
 	// 기본 크기고, 투영이 전부 실패해 후보 0으로 끝난다. 캔버스가 실제 크기를 가진 뒤 NativeTick 이 실행한다.
 	bVaultGaugeInitialRefreshPending = true;
 
-	// 프로필 닉네임 표시 (PlayFab 로그인 완료 시)
+	// 프로필 닉네임 표시 ― 정본은 인증 세션의 표시 이름. 세션 응답·이름 변경마다 다시 그린다
 	if (PlayerNameText)
 	{
-		if (UPlayFabManagerSubsystem* PlayFabMgr = GI->GetSubsystem<UPlayFabManagerSubsystem>())
+		if (UFirebaseAuthSubsystem* AuthMgr = GI->GetSubsystem<UFirebaseAuthSubsystem>())
 		{
-			if (PlayFabMgr->IsLoggedIn())
+			const TWeakObjectPtr<UFirebaseAuthSubsystem> WeakAuth(AuthMgr);
+			const auto ApplyName = [this, WeakAuth]()
 			{
-				const FString& Name = PlayFabMgr->GetUserInfo().DisplayName;
-				PlayerNameText->SetText(FText::FromString(Name.IsEmpty() ? TEXT("Player") : Name));
-			}
-			else
-			{
-				// 로그인 완료 시 닉네임 갱신
-				PlayFabMgr->OnLoginComplete.AddWeakLambda(this, [this, PlayFabMgr](bool bSuccess)
+				const UFirebaseAuthSubsystem* Auth = WeakAuth.Get();
+				if (PlayerNameText && Auth)
 				{
-					if (bSuccess && PlayerNameText)
-					{
-						const FString& Name = PlayFabMgr->GetUserInfo().DisplayName;
-						PlayerNameText->SetText(FText::FromString(Name.IsEmpty() ? TEXT("Player") : Name));
-					}
-				});
-			}
+					const FString& Name = Auth->GetDisplayName();
+					PlayerNameText->SetText(FText::FromString(Name.IsEmpty() ? TEXT("Player") : Name));
+				}
+			};
+			ApplyName();
+			AuthMgr->OnProfileChanged.AddWeakLambda(this, ApplyName);
 		}
 	}
 
@@ -791,6 +602,12 @@ void UInGameLayerWidget::NativeConstruct()
 
 void UInGameLayerWidget::NativeDestruct()
 {
+	if (LaborerHirePopup)
+	{
+		LaborerHirePopup->RemoveFromParent();
+		LaborerHirePopup = nullptr;
+		LaborerHirePopupCount = 0;
+	}
 	if (UWorld* World = GetWorld())
 	{
 		World->GetTimerManager().ClearTimer(IconRecalcTimerHandle);
@@ -853,6 +670,12 @@ void UInGameLayerWidget::NativeDestruct()
 		if (USaveLoadManager* SaveMgr = GI->GetSubsystem<USaveLoadManager>())
 		{
 			SaveMgr->OnHQLevelUp.RemoveDynamic(this, &UInGameLayerWidget::HandleHQLevelUp);
+		}
+
+		// 닉네임 갱신 구독 — 재구성마다 같은 람다가 쌓이지 않게 뗀다
+		if (UFirebaseAuthSubsystem* AuthMgr = GI->GetSubsystem<UFirebaseAuthSubsystem>())
+		{
+			AuthMgr->OnProfileChanged.RemoveAll(this);
 		}
 	}
 
@@ -942,8 +765,8 @@ void UInGameLayerWidget::HandleResourceChanged(EResourceType Type, int64 NewValu
 	{
 		if (*FoundWidget)
 		{
-			(*FoundWidget)->SetValue(NewValue);
-			UE_LOG(LogTemp, Log, TEXT("[InGameLayerWidget] Updated ResourceWidget[%d] to %lld"), (int32)Type, NewValue);
+			(*FoundWidget)->SetOwnedValue(NewValue);
+			UE_LOG(LogTemp, Verbose, TEXT("[InGameLayerWidget] Updated ResourceWidget[%d] to %lld"), (int32)Type, NewValue);
 		}
 	}
 	else
@@ -972,6 +795,38 @@ void UInGameLayerWidget::SpawnGainPopup(EResourceType Type, int64 DeltaAmount)
 void UInGameLayerWidget::SpawnSpendPopup(EResourceType Type, int64 DeltaAmount)
 {
 	SpawnAmountPopup(Type, DeltaAmount, /*bSpend=*/true);
+}
+
+void UInGameLayerWidget::PlayLaborerHireFeedback(AActor* Laborer, int32 AddedCount)
+{
+	if (!IsValid(Laborer) || AddedCount <= 0 || !EffectCanvas) return;
+
+	const FLinearColor Color = FLinearColor::FromSRGBColor(FColor(250, 237, 178));
+	const bool bCoalescing = LaborerHirePopup && LaborerHirePopup->IsWorldPlaying()
+		&& LaborerHirePopupFactory.Get() == Laborer->GetOwner();
+	LaborerHirePopupFactory = Laborer->GetOwner();
+	LaborerHirePopupCount = bCoalescing ? LaborerHirePopupCount + AddedCount : AddedCount;
+	const FText Label = FText::Format(NSLOCTEXT("FactoryPanel", "LaborerHirePopup", "인부 +{0}"),
+		FText::AsNumber(LaborerHirePopupCount));
+	if (bCoalescing)
+	{
+		LaborerHirePopup->PlayWorld(Laborer, Label, Color);
+	}
+	else
+	{
+		if (LaborerHirePopup) LaborerHirePopup->RemoveFromParent();
+		LaborerHirePopup = UFloatingNumberWidget::SpawnWorld(this, EffectCanvas, Laborer, Label, Color);
+		if (!LaborerHirePopup) LaborerHirePopupCount = 0;
+	}
+}
+
+void UInGameLayerWidget::CancelLaborerHireFeedback(AActor* Factory)
+{
+	if (LaborerHirePopupFactory.Get() != Factory) return;
+	if (LaborerHirePopup) LaborerHirePopup->RemoveFromParent();
+	LaborerHirePopup = nullptr;
+	LaborerHirePopupCount = 0;
+	LaborerHirePopupFactory.Reset();
 }
 
 void UInGameLayerWidget::SpawnWorldMoneyIncome(const FVector& WorldLocation, int64 Amount)
@@ -1009,13 +864,19 @@ void UInGameLayerWidget::SpawnWorldMoneyIncome(const FVector& WorldLocation, int
 	StreamCoinFlyout->SpawnStreamCoin(SourceAbsolute, UIE_Resource_Money->GetCachedIconScreenPos(), CachedStreamCoinTexture);
 }
 
+namespace
+{
+	// 벽돌 획득 숫자가 번갈아 뜨는 칩 아래 자리(기본 자리 기준 캔버스 px). 어느 두 자리도 가로·세로가 함께 어긋난다
+	const FVector2D BrickGainScatterOffsets[] = {
+		FVector2D(0.f, 0.f), FVector2D(-52.f, 12.f), FVector2D(-26.f, 24.f) };
+}
+
 void UInGameLayerWidget::SpawnAmountPopup(EResourceType Type, int64 Amount, bool bSpend)
 {
 	if (Amount <= 0) return;
 
 	// 스팸 게이트 — 같은 (Type, bSpend) 는 0.2s 배치 윈도우로 합산 후 1회 스폰 (BrickCollect 의 BatchTotal 패턴)
-	const uint32 BatchKey = (static_cast<uint32>(Type) << 1) | (bSpend ? 1u : 0u);
-	FPendingAmountPopup& Pending = PendingAmountPopups.FindOrAdd(BatchKey);
+	FPendingAmountPopup& Pending = PendingAmountPopups.FindOrAdd(AmountPopupKey(Type, bSpend));
 	if (Pending.Accum <= 0)
 	{
 		Pending.Type = Type;
@@ -1047,9 +908,8 @@ void UInGameLayerWidget::SpawnAmountPopupNow(EResourceType Type, int64 Amount, b
 	UResourceWidget* Counter = GetResourceWidget(Type);
 	if (!Counter || !EffectCanvas) return;
 
-	// 아이콘 중앙 스크린 좌표 — 코인 플라이아웃 타겟과 동일. 아이콘 위에서 떠오름.
+	// 칩이 아직 배치 전이면 띄우지 않는다(아이콘 좌표 캐시도 함께 갱신 ― 코인·벽돌 플라이아웃 타겟)
 	if (!Counter->CalculateIconScreenPos()) return;
-	const FVector2D IconAbs = Counter->GetCachedIconScreenPos();
 
 	// 지출=레드 / 획득=DT_Resource.UIColor (카운터 텍스트와 같은 타입색 SOT — 하드코딩 웜톤 금지)
 	FLinearColor Color = FLinearColor(1.0f, 0.78f, 0.45f, 1.0f);
@@ -1067,12 +927,38 @@ void UInGameLayerWidget::SpawnAmountPopupNow(EResourceType Type, int64 Amount, b
 		}
 	}
 
-	const FText Num = UGlobalUtilFunctions::FormatExactNumber(Amount);
+	// 같은 칩·같은 부호 숫자가 아직 떠 있으면 새로 띄우지 않고 합계로 바꾼다 ― 연타로 들어와도 숫자끼리 안 겹친다
+	// 벽돌 획득은 예외: 공장이 쉬지 않고 보내 합치면 숫자가 끝없이 커지므로, 들어온 양 그대로 자리를 바꿔 가며 따로 띄운다
+	const bool bScatter = Type == EResourceType::Brick && !bSpend;
+	const FLiveAmountPopup* Opposite = LiveAmountPopups.Find(AmountPopupKey(Type, !bSpend));
+	const bool bOppositeShown = Opposite && Opposite->Widget.IsValid() && Opposite->Widget->IsScreenPlaying();
+	const int32 FreeRow = (bOppositeShown && Opposite->Row == 0) ? 1 : 0;
+	FLiveAmountPopup& Live = LiveAmountPopups.FindOrAdd(AmountPopupKey(Type, bSpend));
+	UFloatingNumberWidget* Existing = Live.Widget.Get();
+	const bool bMerge = !bScatter && Existing && Existing->IsScreenPlaying();
+	Live.Total = bMerge ? Live.Total + Amount : Amount;
+
+	const FText Num = UGlobalUtilFunctions::FormatExactNumber(Live.Total);
 	const FText Text = bSpend
 		? FText::Format(NSLOCTEXT("FloatingNumber", "SpendFmt", "-{0}"), Num)
 		: FText::Format(NSLOCTEXT("FloatingNumber", "GainFmt", "+{0}"), Num);
 
-	UFloatingNumberWidget::Spawn(this, EffectCanvas, IconAbs, Text, Color, GainPopupStackIndex++);
+	if (bMerge)
+	{
+		Existing->Extend(Text);
+		return;
+	}
+	FVector2D Offset = FVector2D::ZeroVector;
+	if (bScatter)
+	{
+		// 직전 자리는 건너뛴다 ― 연달아 뜬 두 숫자가 같은 자리에 겹치지 않는다
+		const int32 SlotCount = static_cast<int32>(UE_ARRAY_COUNT(BrickGainScatterOffsets));
+		BrickGainScatterSlot = (BrickGainScatterSlot + FMath::RandRange(1, SlotCount - 1)) % SlotCount;
+		Offset = BrickGainScatterOffsets[BrickGainScatterSlot]
+			+ FVector2D(FMath::FRandRange(-6.f, 6.f), FMath::FRandRange(-3.f, 3.f));
+	}
+	Live.Row = FreeRow;
+	Live.Widget = UFloatingNumberWidget::Spawn(this, EffectCanvas, *Counter, Text, Color, FreeRow, Offset);
 }
 
 FVector2D UInGameLayerWidget::GetBrickIconScreenPosition() const
@@ -1089,15 +975,7 @@ FVector2D UInGameLayerWidget::GetBrickIconScreenPosition() const
 	return FVector2D::ZeroVector;
 }
 
-namespace
-{
-	// 벽돌 착지음 배치 간 감쇠 스펙 (확정: x0.7, 하한 0.35, 0.8s 리셋) — 만렙 생산간격 0.2s = 초당 5발 대응
-	constexpr float BrickLandSoundDecayMult = 0.7f;
-	constexpr float BrickLandSoundMinVolume = 0.35f;
-	constexpr double BrickLandSoundResetSeconds = 0.8;
-}
-
-void UInGameLayerWidget::PlayBrickCollectionFeedback(int32 Amount, float LandSoundVolume)
+void UInGameLayerWidget::PlayBrickCollectionFeedback(int32 Amount)
 {
 	if (Amount <= 0) return;
 
@@ -1106,31 +984,11 @@ void UInGameLayerWidget::PlayBrickCollectionFeedback(int32 Amount, float LandSou
 		UIE_Resource_Brick->PlayBump(0.05f);
 	}
 	SpawnGainPopup(EResourceType::Brick, Amount);
-
-	if (UGameInstance* GI = GetGameInstance())
-	{
-		if (USoundManagerSubsystem* SM = GI->GetSubsystem<USoundManagerSubsystem>())
-		{
-			SM->PlayUISoundWithParams(CGUISoundTags::RewardBrick, LandSoundVolume, FMath::FRandRange(0.94f, 1.06f));
-		}
-	}
 }
 
 void UInGameLayerWidget::SpawnBrickCollectAt(FVector2D Startpos, EResourceType TargetResourceType, int CollectAmount, bool bSourceProjected)
 {
 	if (CollectAmount <= 0) return;
-
-	// 착지음 감쇠는 화면 안 비행과 화면 밖 즉시 적립이 같은 생산 배치 순서를 공유한다.
-	const double NowSeconds = GetWorld() ? static_cast<double>(GetWorld()->GetTimeSeconds()) : 0.0;
-	if (NowSeconds - LastBrickLandSoundTime >= BrickLandSoundResetSeconds)
-	{
-		BrickLandSoundVolume = 1.0f;
-	}
-	else
-	{
-		BrickLandSoundVolume = FMath::Max(BrickLandSoundVolume * BrickLandSoundDecayMult, BrickLandSoundMinVolume);
-	}
-	LastBrickLandSoundTime = NowSeconds;
 
 	auto CreditWithoutFlight = [this, CollectAmount]()
 	{
@@ -1141,10 +999,13 @@ void UInGameLayerWidget::SpawnBrickCollectAt(FVector2D Startpos, EResourceType T
 				RMgr->CollectFactoryBricks(CollectAmount);
 			}
 		}
-		PlayBrickCollectionFeedback(CollectAmount, BrickLandSoundVolume);
+		PlayBrickCollectionFeedback(CollectAmount);
 	};
 
-	if (!bSourceProjected || !EffectCanvas || !TableMgr)
+	// 월드 타이머(생산)는 같은 프레임의 Slate 틱보다 먼저 돌므로, 틱 중인 HUD 라면 직전 프레임 기록이 있다.
+	// 그보다 오래됐으면 가려진 HUD 라 비행 위젯이 도착하지 못하고 쌓이기만 한다.
+	const bool bHudTicking = GFrameCounter <= LastNativeTickFrame + 2;
+	if (!bSourceProjected || !EffectCanvas || !TableMgr || !bHudTicking)
 	{
 		CreditWithoutFlight();
 		return;
@@ -1228,21 +1089,13 @@ void UInGameLayerWidget::SpawnBrickCollectAt(FVector2D Startpos, EResourceType T
 		return;
 	}
 
-	if (UGameInstance* GI = GetGameInstance())
-	{
-		if (USoundManagerSubsystem* SM = GI->GetSubsystem<USoundManagerSubsystem>())
-		{
-			SM->PlayUISound(CGUISoundTags::BrickPop);
-		}
-	}
-
 	for (int32 i = 0; i < IconCount; ++i)
 	{
 		const bool bLast = (i == IconCount - 1);
 		UCanvasPanelSlot* SlotIcon = Cast<UCanvasPanelSlot>(BrickWidgets[i]->Slot);
 		UBrickCollectWidget* BrickW = BrickWidgets[i];
 		BrickW->InitCollect(CanvasLocalStart, CanvasLocalTarget, SlotIcon, bLast ? PerIcon + Remainder : PerIcon,
-			i * BrickBurstStagger, bLast, CollectAmount, BrickLandSoundVolume);
+			i * BrickBurstStagger, bLast, CollectAmount);
 	}
 }
 
@@ -1477,6 +1330,8 @@ void UInGameLayerWidget::RefreshPlotPriceBadges()
 		bool bOk = false;
 		const FCityPlotData PlotData = TblMgr->GetCityPlotData(Plot->GetPlotId(), bOk);
 		if (!bOk) continue;
+		// 회사가 입주한 부지는 도시 지도가 안내한다 — 땅 위에는 지금 살 수 있는 부지만 띄운다.
+		if (Acquisition && !Acquisition->ArePlotOccupantsCleared(Plot->GetPlotId())) continue;
 
 		FVector2D CanvasLocal;
 		const bool bOnScreen = ProjectPlotAnchorToCanvas(Plot, CanvasLocal);
@@ -1522,6 +1377,21 @@ void UInGameLayerWidget::RefreshPlotPriceBadges()
 			PlotPriceBadgePool[i]->SetVisibility(ESlateVisibility::Collapsed);
 		}
 	}
+}
+
+UWidget* UInGameLayerWidget::GetVisiblePlotBadgeButton(const ACityPlotActor* Plot) const
+{
+	if (!Plot) return nullptr;
+	const int32 Count = FMath::Min(ActivePlotBadgeCount, PlotPriceBadgePool.Num());
+	for (int32 i = 0; i < Count; ++i)
+	{
+		const UPlotPriceBadgeWidget* Badge = PlotPriceBadgePool[i];
+		if (Badge && Badge->GetPlot() == Plot && Badge->GetVisibility() == ESlateVisibility::Visible)
+		{
+			return Badge->GetBadgeButtonWidget();
+		}
+	}
+	return nullptr;
 }
 
 // 매 틱 — 활성 배지(인접-미소유)만 부지 앵커를 재투영해 화면 위치를 갱신(카메라 추적). 가격/자금색은 손대지 않음.
@@ -1645,7 +1515,7 @@ bool UInGameLayerWidget::ProjectBuildingGaugeGeometry(const ABuildingBaseActor* 
 	FVector2D EdgeLocal;
 	if (ProjectOne(AnchorWorld + FVector(Extent.X, 0.0f, 0.0f), EdgeLocal))
 	{
-		OutScreenWidth = FMath::Abs(EdgeLocal.X - OutCanvasLocal.X) * 2.0f;
+		OutScreenWidth = static_cast<float>(FMath::Abs(EdgeLocal.X - OutCanvasLocal.X) * 2.0f);
 	}
 
 	// NaN 이 후보 배열에 들어가면 DistSq 정렬의 strict weak ordering 이 깨져 TArray::Sort 가 UB 가 된다
@@ -1706,6 +1576,14 @@ void UInGameLayerWidget::EvaluateGauge(UProjectOperationManager* OpMgr, int32 Bu
 		{
 			bHasOp = true;
 			OutProgress = ComputeOperationProgress(Op->ElapsedTime, Op->TotalOperationTime);
+		}
+		else if (OpMgr->IsRerunActive(BuildingID))
+		{
+			// 재출시는 남은 시간이 끝나 가는 정도로 읽는다 ― 1회분 길이 = 최고 출시 기록의 운영 시간
+			const FBestLaunchRecord* Record = OpMgr->GetBestLaunchRecord(BuildingID);
+			bHasOp = true;
+			OutProgress = ComputeRerunProgress(OpMgr->GetRerunRemainingSeconds(BuildingID),
+				Record ? Record->OperationSeconds : 0.0f);
 		}
 	}
 	OutHealth = ClassifyGaugeHealth(OutProgress, bHasOp);
@@ -1773,9 +1651,7 @@ void UInGameLayerWidget::RefreshVaultGauges()
 		ApplyBubbleLiftForActiveGauges();
 	};
 
-	// Hidden에서는 일반 게이지를 모두 숨기되, 설명 중인 단일 예약 대상만 기존 풀에 남긴다.
-	if (CurrentVaultGaugeLOD == EVaultGaugeLOD::Hidden
-		&& TutorialReservedGaugeBuildingIndex == INDEX_NONE)
+	if (CurrentVaultGaugeLOD == EVaultGaugeLOD::Hidden)
 	{
 		HideAll();
 		return;
@@ -1814,14 +1690,9 @@ void UInGameLayerWidget::RefreshVaultGauges()
 		}
 
 		const int32 Index = Building->GetBuildingIndex();
-		if (!ShouldIncludeGaugeAtLOD(CurrentVaultGaugeLOD, Index, TutorialReservedGaugeBuildingIndex))
-		{
-			continue;
-		}
 
 		// 금고 상태는 Bar 와 직교 — 만액 버블과 공존한다(2026-08-12 축 전환)
-		const bool bHasActiveOperation = OpMgr->HasActiveOperation(Index);
-		if (!ShouldDisplayVaultGauge(bHasActiveOperation))
+		if (!ShouldDisplayVaultGauge(OpMgr->HasActiveOperation(Index), OpMgr->IsRerunActive(Index)))
 		{
 			continue;
 		}
@@ -1830,9 +1701,8 @@ void UInGameLayerWidget::RefreshVaultGauges()
 		float OpProgress = 0.0f;
 		EvaluateGauge(OpMgr, Index, Health, OpProgress);
 		const bool bSelected = MarkerBuilding.Get() == Building;
-		const bool bTutorialReserved = Index == TutorialReservedGaugeBuildingIndex;
 		const EVaultGaugePresentation Presentation = ResolveGaugePresentation(
-			CurrentVaultGaugeLOD, bSelected, bTutorialReserved);
+			CurrentVaultGaugeLOD, bSelected);
 		if (Presentation == EVaultGaugePresentation::Pearl && Health == EGaugeHealth::Idle)
 		{
 			continue;
@@ -1854,7 +1724,7 @@ void UInGameLayerWidget::RefreshVaultGauges()
 	// ---- 2) 중앙 근접 정렬 + 캡 절단 ----
 	const FVector2D CanvasSize = InGameCanvas->GetCachedGeometry().GetLocalSize();
 	const FVector2D ScreenCenter = CanvasSize * 0.5f;
-	SelectGaugesByProximity(Cands, ScreenCenter, MaxConcurrentGauges, TutorialReservedGaugeBuildingIndex);
+	SelectGaugesByProximity(Cands, ScreenCenter, MaxConcurrentGauges);
 
 	// ---- 3) 값·색 주입 ----
 	int32 Used = 0;
@@ -2067,49 +1937,6 @@ void UInGameLayerWidget::RefreshRevenueRateChip()
 	RevenueRateChip->SetRate(RateOpMgr->GetCompanyNetPerSec());
 }
 
-UWidget* UInGameLayerWidget::GetTutorialRevenueBubbleWidget(int32 BuildingIndex) const
-{
-	return BubbleContainer ? BubbleContainer->GetBubbleWidgetForAnchor(BuildingIndex) : nullptr;
-}
-
-UWidget* UInGameLayerWidget::GetRevenueRateChipWidget() const
-{
-	return RevenueRateChip;
-}
-
-UWidget* UInGameLayerWidget::GetVaultGaugeWidgetForBuilding(int32 BuildingIndex) const
-{
-	// 후보 i 번째가 풀 i 번째 위젯 — RefreshVaultGauges 가 세우는 대응이다
-	const int32 Idx = ActiveGaugeCandidates.IndexOfByPredicate(
-		[BuildingIndex](const FGaugeCandidate& C) { return C.BuildingIndex == BuildingIndex; });
-	if (Idx == INDEX_NONE || !VaultGaugePool.IsValidIndex(Idx))
-	{
-		return nullptr;
-	}
-	UVaultGaugeWidget* Gauge = VaultGaugePool[Idx];
-	return (Gauge && Gauge->GetVisibility() != ESlateVisibility::Collapsed) ? Gauge : nullptr;
-}
-
-void UInGameLayerWidget::ReserveTutorialVaultGauge(int32 BuildingIndex)
-{
-	if (BuildingIndex == INDEX_NONE)
-	{
-		return;
-	}
-	TutorialReservedGaugeBuildingIndex = BuildingIndex;
-	bVaultGaugeReevalPending = true;
-}
-
-void UInGameLayerWidget::ReleaseTutorialVaultGauge()
-{
-	if (TutorialReservedGaugeBuildingIndex == INDEX_NONE)
-	{
-		return;
-	}
-	TutorialReservedGaugeBuildingIndex = INDEX_NONE;
-	bVaultGaugeReevalPending = true;
-}
-
 UWidget* UInGameLayerWidget::GetBubbleWidgetForBuilding(int32 BuildingIndex) const
 {
 	return BubbleContainer ? BubbleContainer->GetBubbleWidgetForBuilding(BuildingIndex) : nullptr;
@@ -2150,8 +1977,9 @@ EBubbleType UInGameLayerWidget::EvaluateBubbleTypeForBuilding(int32 BuildingInde
 
 	// 두 산업 경로 모두 오피스에서 개발한다. 제조업의 공장 생산은 다음 개발 착수를 막지 않는다.
 	const ECompanyType CompanyType = Building->GetCompanyType();
+	// 재출시 중인 회사는 운영 중과 같이 본다(불 켜진 창문으로 보인다)
 	if ((IsProjectType(CompanyType) || IsManufacturingType(CompanyType))
-		&& !OpMgr->HasActiveOperation(BuildingIndex))
+		&& !OpMgr->HasActiveOperation(BuildingIndex) && !OpMgr->IsRerunActive(BuildingIndex))
 	{
 		return EBubbleType::NoProject;
 	}
@@ -2205,7 +2033,8 @@ bool UInGameLayerWidget::ShouldWindowLightBeOn(ABuildingBaseActor* Building, UPr
 		return true;
 	}
 
-	return OpMgr && OpMgr->HasActiveOperation(Building->GetBuildingIndex());
+	return OpMgr && (OpMgr->HasActiveOperation(Building->GetBuildingIndex())
+		|| OpMgr->IsRerunActive(Building->GetBuildingIndex()));
 }
 
 // ============================================================
@@ -2222,14 +2051,40 @@ void UInGameLayerWidget::HandleBubbleAction(int32 BuildingIndex, EBubbleType Typ
 	switch (Type)
 	{
 	case EBubbleType::ReportPending:
-		// 결산 확인 지점 — MainMap 엔 결산 UI가 없어 관리패널 진입이 동선 (오피스 입장 시 OfficeMainWidget 이 pending 결산 모달 자동 표시)
-		ExecuteBuildingInteraction(BuildingIndex);
+		// 결산은 사무실에서만 볼 수 있다(입장하면 OfficeMainWidget 이 대기 중인 결산 창을 띄운다) ― 관리 패널을 거치지 않고 바로 들어간다.
+		// 튜토리얼·안내 중에는 걸음이 관리 패널의 [사무실 입장]을 짚으므로 기존 동선을 유지한다.
+		if (!TryEnterOfficeFromBubble(BuildingIndex))
+		{
+			ExecuteBuildingInteraction(BuildingIndex);
+		}
 		break;
 	default:
-		// NoProject 포함 — 부지 가격 배지는 BubbleContainer 가 아닌 전용 위젯(UPlotPriceBadgeWidget)이라 이 경로로 안 옴.
+		// 부지 가격 배지는 BubbleContainer 가 아닌 전용 위젯(UPlotPriceBadgeWidget)이라 이 경로로 안 옴.
 		ExecuteBuildingInteraction(BuildingIndex);
 		break;
 	}
+}
+
+bool UInGameLayerWidget::TryEnterOfficeFromBubble(int32 BuildingIndex)
+{
+	UWorld* World = GetWorld();
+	UCGGameInstance* GI = Cast<UCGGameInstance>(GetGameInstance());
+	if (!World || !GI || GI->IsVisitMode())
+	{
+		return false;
+	}
+	const UMissionManagerSubsystem* MissionMgr = GI->GetSubsystem<UMissionManagerSubsystem>();
+	if (!MissionMgr || !MissionMgr->IsTutorialCompleted() || MissionMgr->HasActiveMission() || MissionMgr->IsGuideGateBlocking())
+	{
+		return false;
+	}
+	const AMainMapPlayerController* MainPC = Cast<AMainMapPlayerController>(World->GetFirstPlayerController());
+	if (!MainPC || MainPC->GetCurrentInputMode() != EInputMode::Normal)
+	{
+		return false;
+	}
+	UEntityManager* EntityMgr = World->GetSubsystem<UEntityManager>();
+	return EntityMgr && GI->EnterOffice(EntityMgr->GetBuildingByIndex(BuildingIndex));
 }
 
 void UInGameLayerWidget::HandleBuildingIncomeStreamed(int32 BuildingIndex, int64 Amount)
@@ -2303,8 +2158,8 @@ void UInGameLayerWidget::FlushPendingIncomeStream()
 			continue;
 		}
 
-		// 게이지와 같은 술어(IsProjectType + 운영중) — 소수부 잔돈이 운영 종료 직후 유령 팝업이 떠오르지 않게 한다
-		if (!IsProjectType(Building->GetCompanyType()) || !OpMgr->HasActiveOperation(Index))
+		if (!ShouldStreamIncomePopup(IsProjectType(Building->GetCompanyType()),
+				OpMgr->HasActiveOperation(Index), OpMgr->IsRerunActive(Index)))
 		{
 			continue;
 		}
@@ -2560,44 +2415,6 @@ void UInGameLayerWidget::ExecuteAllVaultCollection()
 
 	UE_LOG(LogTemp, Log, TEXT("[InGameLayerWidget] ExecuteAllVaultCollection - Total=%lld, Coins=%d"),
 		Total, CoinAnimTotalCoins);
-}
-
-void UInGameLayerWidget::BeginMoneyDripFocus()
-{
-	bSuppressMoneyUpdate = true;
-}
-
-void UInGameLayerWidget::EndMoneyDripFocus()
-{
-	bSuppressMoneyUpdate = false;
-
-	// 억제 동안 놓친 변동 흡수 — 실보유액으로 동기화
-	if (UCGGameInstance* GI = Cast<UCGGameInstance>(GetWorld()->GetGameInstance()))
-	{
-		if (UResourceItemManager* RMgr = GI->GetSubsystem<UResourceItemManager>())
-		{
-			if (UIE_Resource_Money)
-			{
-				UIE_Resource_Money->SetValue(RMgr->GetResourceAmount(EResourceType::Money));
-			}
-		}
-	}
-}
-
-void UInGameLayerWidget::PlayMoneyDripLanding(int64 Delta)
-{
-	if (Delta <= 0 || !UIE_Resource_Money) return;
-
-	if (UCGGameInstance* GI = Cast<UCGGameInstance>(GetWorld()->GetGameInstance()))
-	{
-		if (UResourceItemManager* RMgr = GI->GetSubsystem<UResourceItemManager>())
-		{
-			UIE_Resource_Money->SetValueAnimated(RMgr->GetResourceAmount(EResourceType::Money));
-		}
-	}
-	// 드립 착지 신호 — 절반 강도 펀치 (기본 0.08은 1초 케이던스에 과했음, 사용자 피드백 왕복으로 확정)
-	UIE_Resource_Money->PlayBump(0.05f);
-	SpawnGainPopup(EResourceType::Money, Delta);
 }
 
 void UInGameLayerWidget::ExecuteBuildingInteraction(int32 BuildingIndex)

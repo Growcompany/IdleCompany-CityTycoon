@@ -5,7 +5,7 @@
 #include "UI/Element/Office/PitchTierTabWidget.h"
 #include "UI/Element/Office/PitchTileWidget.h"
 #include "UI/Element/Cards/ItemCardWidget.h"
-#include "UI/Element/Common/LaunchLootOddsWidget.h"
+#include "UI/Panel/ProbabilityInfo/ProbabilityInfoPanelWidget.h"
 #include "Manager/TableManagerSubsystem.h"
 #include "Components/ProgressBar.h"
 #include "Blueprint/WidgetLayoutLibrary.h"
@@ -17,6 +17,7 @@
 #include "Components/UniformGridPanel.h"
 #include "Components/UniformGridSlot.h"
 #include "Components/VerticalBoxSlot.h"
+#include "Components/WidgetSwitcher.h"
 #include "Framework/Application/SlateApplication.h"
 #include "Fonts/FontMeasure.h"
 #include "Groups/CommonButtonGroupBase.h"
@@ -589,6 +590,15 @@ static bool ReadTileDefaultColor(const UPitchTileWidget& Tile, const TCHAR* Prop
 	return true;
 }
 
+static bool ReadTileDefaultFloat(const UPitchTileWidget& Tile, const TCHAR* PropertyName, float& OutValue)
+{
+	const FFloatProperty* Property = FindFProperty<FFloatProperty>(Tile.GetClass(), PropertyName);
+	const UPitchTileWidget* Defaults = Tile.GetClass()->GetDefaultObject<UPitchTileWidget>();
+	if (!Property || !Defaults) return false;
+	OutValue = Property->GetPropertyValue_InContainer(Defaults);
+	return true;
+}
+
 static bool HasExpectedPlateColor(const UPitchTileWidget& Tile, const FTileFixture& Fixture)
 {
 	const UBorder* PlateBorder = Cast<UBorder>(Tile.GetWidgetFromName(TEXT("Plate")));
@@ -599,6 +609,11 @@ static bool HasExpectedPlateColor(const UPitchTileWidget& Tile, const FTileFixtu
 	if (Fixture.Verdict == PitchBoardText::ETileVerdict::Locked)
 	{
 		return PlateBorder->GetBrushColor().Equals(Base, 0.001f);
+	}
+	// 상태 띠 변형은 구운 판 면을 그대로 쓴다(판정 워시 없음).
+	if (Tile.GetWidgetFromName(TEXT("ProjectStatusSwitcher")) || Tile.GetWidgetFromName(TEXT("ProductBandSwitcher")))
+	{
+		return PlateBorder->GetBrushColor().Equals(FLinearColor::White, 0.001f);
 	}
 	FLinearColor Wash;
 	const TCHAR* WashProperty = Fixture.Verdict == PitchBoardText::ETileVerdict::Pass ? TEXT("TileTintPass")
@@ -613,8 +628,8 @@ static TSharedPtr<FJsonObject> InspectTileFixture(UPitchTileWidget& Tile, UPitch
 {
 	TSharedPtr<FJsonObject> Record = MakeShared<FJsonObject>();
 	Record->SetStringField(TEXT("case"), Fixture.Name);
-	const UCommonTextBlock* Release = Cast<UCommonTextBlock>(Tile.GetWidgetFromName(TEXT("Text_ReleaseState")));
-	const UBorder* StampFrame = Cast<UBorder>(Tile.GetWidgetFromName(TEXT("ReleaseStampFrame")));
+	const UWidgetSwitcher* StatusBand = Cast<UWidgetSwitcher>(Tile.GetWidgetFromName(TEXT("ProjectStatusSwitcher")));
+	const UWidget* GradeUnknown = Tile.GetWidgetFromName(TEXT("GradeUnknownPlate"));
 	const UCommonTextBlock* Grade = Cast<UCommonTextBlock>(Tile.GetWidgetFromName(TEXT("Text_Badge")));
 	const UCommonTextBlock* Name = Cast<UCommonTextBlock>(Tile.GetWidgetFromName(TEXT("Text_Name")));
 	const UCommonTextBlock* Combo = Cast<UCommonTextBlock>(Tile.GetWidgetFromName(TEXT("Text_Combo")));
@@ -634,16 +649,24 @@ static TSharedPtr<FJsonObject> InspectTileFixture(UPitchTileWidget& Tile, UPitch
 		&& (GradeBadge->Background.GetResourceObject() != nullptr) == bGradeVisible
 		&& (Grade->GetFont().FontMaterial != nullptr) == bGradeVisible;
 	const bool bGradeSlot = GradeSize
-		&& GradeSize->GetVisibility() == (bGradeVisible ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+		&& GradeSize->GetVisibility() == (bGradeVisible ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed)
+		&& IsVisibleThroughParents(GradeSize) == bGradeVisible;
 	const bool bReleaseVisible = !bLocked;
 	const bool bRecommendVisible = Fixture.bRecommended && !bLocked;
-	const bool bGroupVisibility = ReleaseGroup && Sticker && VerdictRow && StampFrame
+	// 미개발 = 띠 0·「?」 / 개발 완료+등급 = 띠 1·배지 / 개발 완료+등급 없음 = 띠 1·빈칸 / 잠김 = 띠·「?」 숨김.
+	const bool bUnknownGradeVisible = !bLocked && !Fixture.bShipped;
+	const int32 ExpectedBandIndex = Fixture.bShipped ? 1 : 0;
+	const bool bStatusBand = StatusBand && GradeUnknown
+		&& StatusBand->GetVisibility() == (bReleaseVisible ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed)
+		&& IsVisibleThroughParents(StatusBand) == bReleaseVisible
+		&& (!bReleaseVisible || StatusBand->GetActiveWidgetIndex() == ExpectedBandIndex)
+		&& GradeUnknown->GetVisibility() == (bUnknownGradeVisible ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed)
+		&& IsVisibleThroughParents(GradeUnknown) == bUnknownGradeVisible;
+	const bool bGroupVisibility = ReleaseGroup && Sticker && VerdictRow
 		&& ReleaseGroup->GetVisibility() == (bReleaseVisible ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed)
-		&& StampFrame->GetVisibility() == (bReleaseVisible ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed)
 		&& Sticker->GetVisibility() == (bRecommendVisible ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed)
 		&& VerdictRow->GetVisibility() == (bReleaseVisible ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed)
 		&& IsVisibleThroughParents(ReleaseGroup) == bReleaseVisible
-		&& IsVisibleThroughParents(StampFrame) == bReleaseVisible
 		&& IsVisibleThroughParents(Sticker) == bRecommendVisible
 		&& IsVisibleThroughParents(VerdictRow) == bReleaseVisible;
 	const bool bHasMetadata = Fixture.Verdict != PitchBoardText::ETileVerdict::Wait && !bLocked;
@@ -653,27 +676,13 @@ static TSharedPtr<FJsonObject> InspectTileFixture(UPitchTileWidget& Tile, UPitch
 		&& !Tile.GetWidgetFromName(TEXT("Text_Tagline"))
 		&& !Tile.GetWidgetFromName(TEXT("Text_ExpectedGrade"));
 	Record->SetBoolField(TEXT("metadata_reset_and_estimate_absent"), bMetadata);
-	const FString ExpectedRelease = bReleaseVisible
-		? (Fixture.bShipped ? TEXT("개발 완료") : TEXT("미개발")) : FString();
-	FLinearColor ExpectedStampColor;
-	const bool bStampColor = StampFrame && Release
-		&& ReadTileDefaultColor(Tile, Fixture.bShipped ? TEXT("DevelopedStampColor") : TEXT("UndevelopedStampColor"), ExpectedStampColor)
-		&& StampFrame->Background.OutlineSettings.Color.GetSpecifiedColor().Equals(ExpectedStampColor, 0.001f)
-		&& Release->GetColorAndOpacity().GetSpecifiedColor().Equals(ExpectedStampColor, 0.001f);
-	const bool bStampStyle = StampFrame
-		&& StampFrame->Background.DrawAs == ESlateBrushDrawType::RoundedBox
-		&& StampFrame->Background.TintColor.GetSpecifiedColor().A <= 0.001f
-		&& FMath::Abs(StampFrame->GetRenderTransform().Angle) >= 1.f;
-	Record->SetBoolField(TEXT("status_stamp_ink_and_outline"), bStampColor);
-	Record->SetBoolField(TEXT("status_stamp_authored_style"), bStampStyle);
+	Record->SetBoolField(TEXT("status_band_and_grade_slot"), bStatusBand);
 	const bool bVerdictWidgetsAbsent = !Tile.GetWidgetFromName(TEXT("VerdictSize"))
 		&& !Tile.GetWidgetFromName(TEXT("VerdictBadge"))
 		&& !Tile.GetWidgetFromName(TEXT("VerdictScale"))
 		&& !Tile.GetWidgetFromName(TEXT("Text_Verdict"));
 	const bool bState = Name && Name->GetText().ToString() == FString::Printf(TEXT("프로젝트 %d"), Tile.GetProjectIndex())
-		&& Release && Release->GetText().ToString() == ExpectedRelease
-		&& IsVisibleThroughParents(Release) == bReleaseVisible
-		&& bStampColor && bStampStyle
+		&& bStatusBand
 		&& Grade && Grade->GetText().ToString() == (bGradeVisible ? QualityGradeToAlphabetString(Fixture.Grade) : FString())
 		&& GradeBadge && IsVisibleThroughParents(GradeBadge) == bGradeVisible
 		&& bVerdictWidgetsAbsent
@@ -687,19 +696,22 @@ static TSharedPtr<FJsonObject> InspectTileFixture(UPitchTileWidget& Tile, UPitch
 	Record->SetBoolField(TEXT("verdict_widgets_absent"), bVerdictWidgetsAbsent);
 	const bool bPlateColor = HasExpectedPlateColor(Tile, Fixture);
 	Record->SetBoolField(TEXT("plate_matches_class_defaults"), bPlateColor);
-	Record->SetStringField(TEXT("release"), Release ? Release->GetText().ToString() : FString());
+	Record->SetNumberField(TEXT("status_band_index"), StatusBand ? StatusBand->GetActiveWidgetIndex() : -1);
 	Record->SetStringField(TEXT("grade"), Grade ? Grade->GetText().ToString() : FString());
 	Record->SetStringField(TEXT("name"), Name ? Name->GetText().ToString() : FString());
 	UObject* CoverResource = Cover ? Cover->GetBrush().GetResourceObject() : nullptr;
 	UMaterialInstanceDynamic* Mosaic = Cast<UMaterialInstanceDynamic>(CoverResource);
+	float ExpectedMosaicBright = 0.f;
+	const bool bMosaicBrightDefault = ReadTileDefaultFloat(Tile, TEXT("UnreleasedMosaicBright"), ExpectedMosaicBright);
 	const bool bCoverStateCorrect = Cover && IsVisibleThroughParents(Cover)
 		&& (Fixture.bShipped ? CoverResource && !Mosaic
-			: Mosaic && FMath::IsNearlyEqual(Mosaic->K2_GetScalarParameterValue(TEXT("Bright")), 0.25f, 0.001f));
+			: Mosaic && bMosaicBrightDefault
+				&& FMath::IsNearlyEqual(Mosaic->K2_GetScalarParameterValue(TEXT("Bright")), ExpectedMosaicBright, 0.001f));
 	Record->SetBoolField(TEXT("cover_state_correct"), bCoverStateCorrect);
 	const FBounds TileBox = Bounds(&Tile, &Panel);
 	const FBounds PlateBox = Bounds(Plate, &Panel);
-	const FBounds ReleaseBox = Bounds(Release, &Panel);
-	const FBounds StampBox = VisualBounds(StampFrame, &Panel);
+	const FBounds BandBox = Bounds(StatusBand, &Panel);
+	const FBounds UnknownGradeBox = Bounds(GradeUnknown, &Panel);
 	const FBounds GradeBox = Bounds(Grade, &Panel);
 	const FBounds NameBox = Bounds(Name, &Panel);
 	const FBounds ComboBox = Bounds(Combo, &Panel);
@@ -721,7 +733,8 @@ static TSharedPtr<FJsonObject> InspectTileFixture(UPitchTileWidget& Tile, UPitch
 	Record->SetObjectField(TEXT("cover_bounds"), JsonBounds(CoverBox));
 	const FBounds StickerBox = VisualBounds(Sticker, &Panel);
 	Record->SetObjectField(TEXT("tile"), JsonBounds(TileBox));
-	Record->SetObjectField(TEXT("release_bounds"), JsonBounds(ReleaseBox));
+	Record->SetObjectField(TEXT("status_band_bounds"), JsonBounds(BandBox));
+	Record->SetObjectField(TEXT("unknown_grade_bounds"), JsonBounds(UnknownGradeBox));
 	Record->SetObjectField(TEXT("grade_bounds"), JsonBounds(GradeBox));
 	Record->SetObjectField(TEXT("name_bounds"), JsonBounds(NameBox));
 	Record->SetObjectField(TEXT("sticker_bounds"), JsonBounds(StickerBox));
@@ -729,7 +742,7 @@ static TSharedPtr<FJsonObject> InspectTileFixture(UPitchTileWidget& Tile, UPitch
 	if (bTextFits)
 	{
 		const TSharedRef<FSlateFontMeasure> Measure = FSlateApplication::Get().GetRenderer()->GetFontMeasureService();
-		for (const UCommonTextBlock* Label : {Name, Combo, Release, Grade})
+		for (const UCommonTextBlock* Label : {Name, Combo, Grade})
 		{
 			if (!Label || !IsVisibleThroughParents(Label)) continue;
 			const FGeometry& Geometry = Label->GetCachedGeometry();
@@ -750,14 +763,19 @@ static TSharedPtr<FJsonObject> InspectTileFixture(UPitchTileWidget& Tile, UPitch
 		&& (!bHasMetadata || (ComboBox.bFound
 			&& NameBox.Bottom() <= ComboBox.Position.Y + 1
 			&& ComboBox.Right() <= TileBox.Right() + 1 && ComboBox.Bottom() <= TileBox.Bottom() + 1))
-		&& (!bReleaseVisible || (ReleaseBox.bFound && !DoBoundsOverlap(ReleaseBox, NameBox)
-			&& (!bHasMetadata || !DoBoundsOverlap(ReleaseBox, ComboBox))
-			&& ReleaseBox.Right() <= TileBox.Right() + 1
-			&& StampBox.bFound && StampBox.Position.X >= TileBox.Position.X - 12
-			&& StampBox.Right() <= TileBox.Right() + 12))
-		&& (!bGradeVisible || (GradeBox.bFound && ReleaseBox.bFound
-			&& !DoBoundsOverlap(GradeBox, ReleaseBox)
-			&& !DoBoundsOverlap(GradeBox, StampBox)
+		&& (!bReleaseVisible || (BandBox.bFound && WellBox.bFound
+			&& BandBox.Position.X >= WellBox.Position.X - 1 && BandBox.Right() <= WellBox.Right() + 1
+			&& BandBox.Position.Y >= WellBox.Position.Y - 1
+			&& FMath::Abs(BandBox.Bottom() - WellBox.Bottom()) <= 1
+			&& BandBox.Size.X >= WellBox.Size.X - 1))
+		&& (!bUnknownGradeVisible || (UnknownGradeBox.bFound
+			&& !DoBoundsOverlap(UnknownGradeBox, NameBox)
+			&& (!bHasMetadata || !DoBoundsOverlap(UnknownGradeBox, ComboBox))
+			&& UnknownGradeBox.Position.X >= TileBox.Position.X - 1
+			&& UnknownGradeBox.Right() <= TileBox.Right() + 1))
+		&& (!bGradeVisible || (GradeBox.bFound
+			&& !DoBoundsOverlap(GradeBox, NameBox)
+			&& (!bHasMetadata || !DoBoundsOverlap(GradeBox, ComboBox))
 			&& GradeBox.Position.X >= TileBox.Position.X - 1
 			&& GradeBox.Right() <= TileBox.Right() + 1));
 	Record->SetBoolField(TEXT("text_measured_fits"), bTextFits);
@@ -801,7 +819,8 @@ static TSharedPtr<FJsonObject> InspectTileFixture(UPitchTileWidget& Tile, UPitch
 			&& StickerBox.Position.Y <= CoverBox.Position.Y + CoverBox.Size.Y * 0.5f
 			&& !DoBoundsOverlap(StickerBox, NameBox)
 			&& (!bHasMetadata || !DoBoundsOverlap(StickerBox, ComboBox))
-			&& (!bReleaseVisible || !DoBoundsOverlap(StickerBox, ReleaseBox))
+			&& (!bReleaseVisible || !DoBoundsOverlap(StickerBox, BandBox))
+			&& (!bUnknownGradeVisible || !DoBoundsOverlap(StickerBox, UnknownGradeBox))
 			&& (!bGradeVisible || !DoBoundsOverlap(StickerBox, GradeBox));
 		const FBounds ScrollBox = Bounds(Panel.GetWidgetFromName(TEXT("GridScroll")), &Panel);
 		bSticker &= ScrollBox.bFound;
@@ -1099,7 +1118,8 @@ static void CheckTileStates(UWorld* CommandWorld)
 					&& IsVisibleThroughParents(StatusFrame) == bStatusExpected
 					&& IsVisibleThroughParents(StatusText) == bStatusExpected
 					&& IsVisibleThroughParents(CoverFrame) == Product.bManufacturing
-					&& IsVisibleThroughParents(Reused->GetWidgetFromName(TEXT("ReleaseStampFrame"))) == !Product.bManufacturing
+					&& IsVisibleThroughParents(Reused->GetWidgetFromName(TEXT("ProjectStatusSwitcher"))) == !Product.bManufacturing
+					&& !IsVisibleThroughParents(Reused->GetWidgetFromName(TEXT("GradeUnknownPlate")))
 					&& IsVisibleThroughParents(Reused->GetWidgetFromName(TEXT("Text_Combo"))) == !Product.bManufacturing
 					&& Reused->GetIsEnabled() == (StateIndex != 4);
 				if (bStatusExpected && StatusText && ProductName)
@@ -1191,13 +1211,20 @@ static void CheckRewards(UWorld*)
 	// Exercise the original card's click forwarding without simulating pointer input or granting loot.
 	const FVector2D BoardSizeBefore = Panel->GetDesiredSize();
 	FirstReward->OnItemCardClicked.ExecuteIfBound(NAME_None);
-	ULaunchLootOddsWidget* Popup = nullptr;
-	for (TObjectIterator<ULaunchLootOddsWidget> It; It; ++It)
+	UProbabilityInfoPanelWidget* Popup = nullptr;
+	int32 OpenPopupCount = 0;
+	for (TObjectIterator<UProbabilityInfoPanelWidget> It; It; ++It)
 	{
-		if (It->GetWorld() == Panel->GetWorld() && It->IsInViewport() && It->IsVisible()) { Popup = *It; break; }
+		if (It->GetWorld() == Panel->GetWorld() && It->IsInViewport() && It->IsVisible()) { Popup = *It; ++OpenPopupCount; }
 	}
 	TSharedPtr<FJsonObject> Report = MakeShared<FJsonObject>();
 	Report->SetBoolField(TEXT("card_click_forwarded"), Popup != nullptr);
+	Report->SetNumberField(TEXT("open_popup_count"), OpenPopupCount);
+	// 보드는 예상 평점을 계산하지 않으므로 기본 탭 = 첫 구간(무난)
+	const bool bLaunchLootSpec = Popup && Popup->GetSpec().Title.ToString() == TEXT("출시 보상 확률")
+		&& Popup->GetSpec().Tabs.Num() == 3 && Popup->GetSelectedTab() == 0;
+	Report->SetBoolField(TEXT("shared_launch_loot_spec"), bLaunchLootSpec);
+	Report->SetStringField(TEXT("popup_title"), Popup ? Popup->GetSpec().Title.ToString() : FString());
 	Panel->ForceLayoutPrepass();
 	const bool bBoardUnchanged = Panel->GetDesiredSize().Equals(BoardSizeBefore, .1f);
 	const bool bSeparateWindow = Popup && Popup->IsInViewport() && Popup->GetParent() == nullptr;
@@ -1212,7 +1239,10 @@ static void CheckRewards(UWorld*)
 	if (Popup)
 	{
 		Popup->ForceLayoutPrepass();
-		const FVector2D Desired = Popup->GetDesiredSize();
+		// 창 뿌리는 화면 전체 딤이라 판(PanelSize)의 크기로 본다
+		const UWidget* PanelBox = Popup->GetWidgetFromName(TEXT("PanelSize"));
+		const FVector2D Desired = PanelBox ? PanelBox->GetDesiredSize() : Popup->GetDesiredSize();
+		Report->SetBoolField(TEXT("panel_box_found"), PanelBox != nullptr);
 		const FVector2D Viewport = UWidgetLayoutLibrary::GetViewportWidgetGeometry(Popup).GetLocalSize();
 		bFits = Desired.X <= Viewport.X - 24.f && Desired.Y <= Viewport.Y - 24.f;
 		Report->SetNumberField(TEXT("popup_width"), Desired.X);
@@ -1223,7 +1253,7 @@ static void CheckRewards(UWorld*)
 		Report->SetBoolField(TEXT("image_saved"), Draw(*Popup, 2304, ImagePath));
 	}
 	Report->SetBoolField(TEXT("popup_size_fits_viewport"), bFits);
-	const bool bOpenPassed = Popup && bFits && bBoardUnchanged && bSeparateWindow && bFullscreenHost;
+	const bool bOpenPassed = Popup && OpenPopupCount == 1 && bLaunchLootSpec && bFits && bBoardUnchanged && bSeparateWindow && bFullscreenHost;
 	Report->SetBoolField(TEXT("open_passed"), bOpenPassed);
 	Report->SetStringField(TEXT("scope"), TEXT("Actual reward card delegate forwarding, not physical pointer input. No launch/reward grant. Run CheckRewardsClosed immediately after closing the board."));
 	FString Json;
@@ -1241,9 +1271,9 @@ static void CheckRewardsClosed(UWorld*)
 		bBoardOpen |= !It->HasAnyFlags(RF_ClassDefaultObject) && It->GetWorld()
 			&& It->GetWorld()->WorldType == EWorldType::PIE && It->IsActivated();
 	}
-	for (TObjectIterator<ULaunchLootOddsWidget> It; It; ++It)
+	for (TObjectIterator<UProbabilityInfoPanelWidget> It; It; ++It)
 	{
-		bVisible |= It->GetWorld() && It->GetWorld()->WorldType == EWorldType::PIE && It->IsInViewport() && It->IsVisible();
+		bVisible |= It->GetWorld() && It->GetWorld()->WorldType == EWorldType::PIE && It->IsInViewport();
 	}
 	const FString Path = FPaths::ProjectSavedDir() / TEXT("PitchBoardPolish/reward_interactions.json");
 	FString Json;

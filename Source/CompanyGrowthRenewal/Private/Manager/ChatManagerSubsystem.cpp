@@ -2,10 +2,10 @@
 
 #include "Manager/ChatManagerSubsystem.h"
 #include "Global/CGDevSettings.h"
-#include "Manager/PlayFabManagerSubsystem.h"
 #include "Manager/FirebaseAuthSubsystem.h"
 #include "Manager/SaveLoadManager.h"
 #include "Utils/CloudHttp.h"
+#include "Data/CloudEconomyData.h"
 #include "Data/GameSaveData.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
@@ -16,6 +16,10 @@
 #include "Misc/CommandLine.h"
 #include "Misc/Paths.h"
 #include "Utils/CF1CaptureSavePolicy.h"
+#include "Utils/CGTimerUtils.h"
+#include "Manager/TableManagerSubsystem.h"
+#include "Manager/UIManagerSubsystem.h"
+#include "Table/CloudErrorTextTable.h"
 
 void UChatManagerSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 {
@@ -23,12 +27,6 @@ void UChatManagerSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 
 	ShouldSuppressHttpRequests();
 	LoadFirebaseConfig();
-
-	// PlayFab 매니저 참조 캐싱
-	if (UGameInstance* GI = GetGameInstance())
-	{
-		// PlayFabManager는 사용 시점에 GetSubsystem으로 가져옴 (초기화 순서 독립)
-	}
 
 	UE_LOG(LogTemp, Log, TEXT("[ChatManager] 초기화 완료 (Firebase URL: %s)"), *FirebaseBaseUrl);
 }
@@ -83,7 +81,6 @@ void UChatManagerSubsystem::SendMessage(const FString& Content, const FString& C
 {
 	if (ShouldSuppressHttpRequests())
 	{
-		if (UCGDevSettings::IsOfflineMode()) OnSendResult.Broadcast(false);
 		return;
 	}
 
@@ -98,24 +95,26 @@ void UChatManagerSubsystem::SendMessage(const FString& Content, const FString& C
 		return;
 	}
 
-	// 서버가 Bearer 를 요구한다 — 미인증이면 요청 자체를 보내지 않는다(설계서 §3.5)
-	if (AcquireIdTokenOrLogOnce().IsEmpty())
+	// 서버가 확정적으로 거절할 전송(길이 초과·빈도 제한)과 보낼 수 없는 전송(미인증 ― 서버가 Bearer 를 요구한다, 설계서 §3.5)은
+	// 보내지도 띄우지도 않는다 ― 로컬 에코만 남아 나만 보는 메시지가 된다
+	const FText RejectReason = GetSendRejectReason(Content);
+	if (!RejectReason.IsEmpty())
 	{
+		UE_LOG(LogTemp, Warning, TEXT("[ChatManager] 메시지 전송 거절(요청 미전송): %s"), *RejectReason.ToString());
 		return;
 	}
 
-	// PlayFab 유저 정보로 발신자 정보 구성
+	// 로컬 에코의 발신자 = 인증 매니저의 pid·표시 이름(서버가 토큰 pid 와 서버 이름으로 같은 메시지를 돌려준다)
 	FString SenderId = TEXT("anonymous");
 	FString SenderName = TEXT("Anonymous");
 
 	UGameInstance* GI = GetGameInstance();
-	UPlayFabManagerSubsystem* PFMgr = GI ? GI->GetSubsystem<UPlayFabManagerSubsystem>() : nullptr;
+	const UFirebaseAuthSubsystem* AuthMgr = GI ? GI->GetSubsystem<UFirebaseAuthSubsystem>() : nullptr;
 
-	if (PFMgr && PFMgr->IsLoggedIn())
+	if (AuthMgr && !AuthMgr->GetPid().IsEmpty())
 	{
-		const FPlayFabUserInfo& UserInfo = PFMgr->GetUserInfo();
-		SenderId = UserInfo.PlayFabId;
-		SenderName = UserInfo.DisplayName.IsEmpty() ? UserInfo.PlayFabId : UserInfo.DisplayName;
+		SenderId = AuthMgr->GetPid();
+		SenderName = AuthMgr->GetDisplayName().IsEmpty() ? AuthMgr->GetPid() : AuthMgr->GetDisplayName();
 	}
 
 	// 프로필 이미지는 로컬 세이브가 권위 — 랭킹 업로드(RankingManagerSubsystem "pi")와 같은 출처
@@ -128,9 +127,8 @@ void UChatManagerSubsystem::SendMessage(const FString& Content, const FString& C
 		}
 	}
 
-	// JSON 바디 구성 — senderId 는 보내지 않는다. 서버가 토큰 pid 로 고정한다(설계서 §3.5)
+	// JSON 바디 구성 — 발신자 pid·이름은 보내지 않는다. 서버가 토큰 pid 와 서버 정본 이름으로 고정한다
 	TSharedRef<FJsonObject> JsonBody = MakeShareable(new FJsonObject());
-	JsonBody->SetStringField(TEXT("senderName"), SenderName);
 	JsonBody->SetStringField(TEXT("content"), Content);
 	JsonBody->SetStringField(TEXT("channel"), Channel);
 	JsonBody->SetNumberField(TEXT("profileImageId"), ProfileImageID);
@@ -139,10 +137,11 @@ void UChatManagerSubsystem::SendMessage(const FString& Content, const FString& C
 	TSharedRef<TJsonWriter<>> Writer = TJsonWriterFactory<>::Create(&RequestBody);
 	FJsonSerializer::Serialize(JsonBody, Writer);
 
-	const FString SendUrl = DispatchSendRequest(RequestBody, /*bAllowRetry=*/true);
-
-	// 내 메시지는 로컬에서 즉시 표시 (서버 응답 안 기다림)
+	// 내 메시지는 로컬에서 즉시 표시 (서버 응답 안 기다림). 실패 응답이 정확히 이 에코만 거두도록 요청에 식별자를 묶는다
 	FChatMessage LocalMsg;
+	LocalMsg.LocalEchoId = FGuid::NewGuid().ToString(EGuidFormats::Digits);
+	const FString SendUrl = DispatchSendRequest(RequestBody, /*bAllowRetry=*/true, LocalMsg.LocalEchoId);
+
 	LocalMsg.SenderId = SenderId;
 	LocalMsg.SenderName = SenderName;
 	LocalMsg.Content = Content;
@@ -156,8 +155,9 @@ void UChatManagerSubsystem::SendMessage(const FString& Content, const FString& C
 		CachedMessages.RemoveAt(0);
 	}
 
-	// ⚠ 커서는 여기서 전진시키지 않는다 ― 로컬 시계가 서버보다 앞서면 그 차이만큼 남의 메시지를 조용히 건너뛴다.
-	// 커서는 /chat/send 응답의 서버 createdAt 으로만 전진한다(OnSendMessageResponse). 로컬 에코는 표시용이다.
+	// ⚠ 전송으로는 커서를 옮기지 않는다 ― 로컬 시계는 서버와 어긋나고, 내 전송 시각으로 옮기면 직전 조회와 내 전송 사이에
+	// 들어온 남의 메시지(createdAt 이 더 이르다)를 다음 조회(after=커서)가 건너뛴다. 커서는 조회 결과로만 전진하고,
+	// 다음 조회로 돌아오는 내 메시지는 발신자+내용으로 이 에코와 맞춰 한 번만 보인다(OnFetchMessagesResponse).
 
 	OnMessagesReceived.Broadcast({LocalMsg});
 
@@ -184,6 +184,12 @@ void UChatManagerSubsystem::FetchRecentMessages(const FString& Channel, int32 Li
 		return;
 	}
 
+	// 앞선 조회가 아직 돌아오지 않았다 ― 같은 커서로 다시 보내면 같은 메시지를 또 읽을 뿐이고, 끊긴 망에서는 연결만 쌓인다
+	if (bFetchInFlight)
+	{
+		return;
+	}
+
 	// URL 쿼리 파라미터 구성
 	FString Url = FString::Printf(TEXT("%s?channel=%s&limit=%d"),
 		*FCloudHttp::JoinUrl(FirebaseBaseUrl, TEXT("/chat/messages")), *Channel, Limit);
@@ -203,6 +209,7 @@ void UChatManagerSubsystem::FetchRecentMessages(const FString& Channel, int32 Li
 	HttpRequest->SetVerb(TEXT("GET"));
 	FCloudHttp::ApplyCommonHeaders(HttpRequest, IdToken, FString());
 	HttpRequest->OnProcessRequestComplete().BindUObject(this, &UChatManagerSubsystem::OnFetchMessagesResponse);
+	bFetchInFlight = true;
 	ProcessChatHttpRequest(HttpRequest);
 }
 
@@ -228,14 +235,14 @@ FString UChatManagerSubsystem::AcquireIdTokenOrLogOnce()
 	return FString();
 }
 
-FString UChatManagerSubsystem::DispatchSendRequest(const FString& RequestBody, bool bAllowRetry)
+FString UChatManagerSubsystem::DispatchSendRequest(const FString& RequestBody, bool bAllowRetry, const FString& LocalEchoId)
 {
 	if (ShouldSuppressHttpRequests()) return FString();
 
 	// 말단 슬래시가 섞인 ini 값이 '//chat/send'(404) 가 되지 않게 JoinUrl 로 합친다
 	const FString SendUrl = FCloudHttp::JoinUrl(FirebaseBaseUrl, TEXT("/chat/send"));
 
-	// 채팅만 PlayFab SDK 대신 Firebase 직접 HTTP (유일한 raw HTTP 경로)
+	// 전송 요청은 직접 만들고 공용 헤더(토큰·Content-Type)만 FCloudHttp 로 붙인다
 	TSharedRef<IHttpRequest, ESPMode::ThreadSafe> HttpRequest = FHttpModule::Get().CreateRequest();
 	HttpRequest->SetURL(SendUrl);
 	HttpRequest->SetVerb(TEXT("POST"));
@@ -245,20 +252,48 @@ FString UChatManagerSubsystem::DispatchSendRequest(const FString& RequestBody, b
 	TWeakObjectPtr<UChatManagerSubsystem> WeakSelf(this);
 	const FString CapturedBody = RequestBody;
 	const bool bCapturedAllowRetry = bAllowRetry;
+	const FString CapturedEchoId = LocalEchoId;
 	HttpRequest->OnProcessRequestComplete().BindLambda(
-		[WeakSelf, CapturedBody, bCapturedAllowRetry](FHttpRequestPtr Req, FHttpResponsePtr Res, bool bOk)
+		[WeakSelf, CapturedBody, bCapturedAllowRetry, CapturedEchoId](FHttpRequestPtr Req, FHttpResponsePtr Res, bool bOk)
 		{
 			if (UChatManagerSubsystem* Self = WeakSelf.Get())
 			{
-				Self->OnSendMessageResponse(Req, Res, bOk, CapturedBody, bCapturedAllowRetry);
+				Self->OnSendMessageResponse(Req, Res, bOk, CapturedBody, bCapturedAllowRetry, CapturedEchoId);
 			}
 		});
 	ProcessChatHttpRequest(HttpRequest);
+	// 서버 빈도 제한은 실제로 나간 요청 기준이다(401 재전송 포함)
+	LastSendRequestSeconds = FPlatformTime::Seconds();
 
 	return SendUrl;
 }
 
-void UChatManagerSubsystem::HandleAuthRejection(const FString& ResponseBody, const FString& RetryBody, bool bAllowResend)
+FText UChatManagerSubsystem::GetSendRejectReason(const FString& Content) const
+{
+	// 서버는 JS 문자열 길이(UTF-16 코드 단위)로 센다 ― TCHAR 폭이 다른 플랫폼에서도 같은 단위로 맞춘다
+	if (FTCHARToUTF16(*Content, Content.Len()).Length() > MaxMessageLength)
+	{
+		return FText::Format(NSLOCTEXT("Chat", "SendTooLong", "메시지는 {0}자까지 보낼 수 있어요"), FText::AsNumber(MaxMessageLength));
+	}
+	// 서버가 같은 이유로 돌려주는 코드의 문구(DT_CloudErrorText)를 그대로 쓴다
+	const UGameInstance* GI = GetGameInstance();
+	const UTableManagerSubsystem* TableMgr = GI ? GI->GetSubsystem<UTableManagerSubsystem>() : nullptr;
+	// 토큰이 없으면 SendMessage 가 요청을 보내지 않는다 ― 미리 막아야 입력이 지워지지 않는다
+	const UFirebaseAuthSubsystem* AuthMgr = GI ? GI->GetSubsystem<UFirebaseAuthSubsystem>() : nullptr;
+	if (!AuthMgr || !AuthMgr->IsAuthReady() || AuthMgr->GetIdToken().IsEmpty())
+	{
+		const FName AuthCode = AuthMgr && AuthMgr->IsAccountBanned() ? CloudErr::AccountBanned : CloudErr::AuthRequired;
+		return TableMgr ? TableMgr->GetCloudErrorText(AuthCode) : FCloudErrorTextRules::LastResort();
+	}
+	if (FPlatformTime::Seconds() - LastSendRequestSeconds < MinSendIntervalSeconds)
+	{
+		return TableMgr ? TableMgr->GetCloudErrorText(CloudErr::ChatRateLimited) : FCloudErrorTextRules::LastResort();
+	}
+	return FText::GetEmpty();
+}
+
+bool UChatManagerSubsystem::HandleAuthRejection(const FString& ResponseBody, const FString& RetryBody, bool bAllowResend,
+	const FString& LocalEchoId)
 {
 	FCloudResponse Parsed;
 	FCloudHttp::ParseEnvelope(401, ResponseBody, Parsed);
@@ -267,26 +302,33 @@ void UChatManagerSubsystem::HandleAuthRejection(const FString& ResponseBody, con
 	UFirebaseAuthSubsystem* AuthMgr = GI ? GI->GetSubsystem<UFirebaseAuthSubsystem>() : nullptr;
 	if (!AuthMgr)
 	{
-		return;
+		return false;
 	}
 
 	if (!bAllowResend)
 	{
 		AuthMgr->NotifyAuthRejected(Parsed.Code);
-		return;
+		return false;
 	}
 
 	TWeakObjectPtr<UChatManagerSubsystem> WeakSelf(this);
-	AuthMgr->NotifyAuthRejected(Parsed.Code, [WeakSelf, RetryBody](bool bRecovered)
+	const FName RejectCode = Parsed.Code.IsEmpty() ? NAME_None : FName(*Parsed.Code);
+	// 콜백은 예약됐을 때만(반환 true) 정확히 1회 불린다 ― 복구되면 재전송 응답이, 포기하면 여기서 실패를 끝낸다
+	return AuthMgr->NotifyAuthRejected(Parsed.Code, [WeakSelf, RetryBody, LocalEchoId, RejectCode](bool bRecovered)
 	{
-		// 실패 방송은 호출부(OnSendMessageResponse)가 이미 했다 ― 복구된 경우에만 재전송한다
-		if (!bRecovered)
+		UChatManagerSubsystem* Self = WeakSelf.Get();
+		if (!Self)
 		{
 			return;
 		}
-		if (UChatManagerSubsystem* Self = WeakSelf.Get())
+		if (!bRecovered)
 		{
-			Self->DispatchSendRequest(RetryBody, /*bAllowRetry=*/false);
+			Self->FailSentMessage(LocalEchoId, RejectCode);
+		}
+		else if (Self->DispatchSendRequest(RetryBody, /*bAllowRetry=*/false, LocalEchoId).IsEmpty())
+		{
+			// 재전송이 억제되면(오프라인 전환 등) 응답이 영영 오지 않는다 ― 그때도 실패로 끝낸다
+			Self->FailSentMessage(LocalEchoId, NAME_None);
 		}
 	});
 }
@@ -300,7 +342,13 @@ void UChatManagerSubsystem::StartPolling(float IntervalSeconds)
 
 	if (bIsPolling)
 	{
-		return;
+		// 폴링 타이머는 월드 소속이라 레벨 전환 때 월드와 함께 사라진다 ― 현재 월드에서 살아 있을 때만 중복으로 본다
+		const UWorld* PollWorld = GetGameInstance()->GetWorld();
+		if (PollWorld && PollWorld->GetTimerManager().IsTimerActive(PollingTimerHandle))
+		{
+			return;
+		}
+		PollingTimerHandle.Invalidate();
 	}
 
 	// 인자 미지정(음수 기본값) 시 ini 설정값(ConfigPollIntervalSeconds) 사용, 양수면 호출자 지정값 우선
@@ -335,9 +383,10 @@ void UChatManagerSubsystem::StopPolling()
 
 	bIsPolling = false;
 
-	if (UWorld* World = GetGameInstance() ? GetGameInstance()->GetWorld() : nullptr)
+	// Deinitialize 에서도 불린다 ― GameInstance 가 먼저 파괴된 경로는 CGTimer::GetLive 가 거른다
+	if (FTimerManager* Timers = CGTimer::GetLive(GetGameInstance() ? GetGameInstance()->GetWorld() : nullptr))
 	{
-		World->GetTimerManager().ClearTimer(PollingTimerHandle);
+		Timers->ClearTimer(PollingTimerHandle);
 	}
 
 	UE_LOG(LogTemp, Log, TEXT("[ChatManager] 폴링 중지"));
@@ -401,18 +450,17 @@ void UChatManagerSubsystem::ProcessChatHttpRequest(
 // ===== HTTP 응답 핸들러 =====
 
 void UChatManagerSubsystem::OnSendMessageResponse(FHttpRequestPtr Request, FHttpResponsePtr Response, bool bWasSuccessful,
-	const FString& SentBody, bool bAllowResend)
+	const FString& SentBody, bool bAllowResend, const FString& LocalEchoId)
 {
 	if (ShouldSuppressHttpRequests())
 	{
-		if (UCGDevSettings::IsOfflineMode()) OnSendResult.Broadcast(false);
+		if (UCGDevSettings::IsOfflineMode()) FailSentMessage(LocalEchoId, NAME_None);
 		return;
 	}
 	if (!bWasSuccessful || !Response.IsValid())
 	{
 		UE_LOG(LogTemp, Error, TEXT("[ChatManager] 메시지 전송 실패: HTTP 요청 에러"));
-		OnSendResult.Broadcast(false);
-		OnChatError.Broadcast(TEXT("메시지 전송 실패: 서버 연결 에러"));
+		FailSentMessage(LocalEchoId, NAME_None);
 		return;
 	}
 
@@ -420,18 +468,29 @@ void UChatManagerSubsystem::OnSendMessageResponse(FHttpRequestPtr Request, FHttp
 	if (ResponseCode != 200)
 	{
 		UE_LOG(LogTemp, Error, TEXT("[ChatManager] 메시지 전송 실패 (HTTP %d): %s"), ResponseCode, *Response->GetContentAsString());
-		if (ResponseCode == 401)
+		FCloudResponse Parsed;
+		FCloudHttp::ParseEnvelope(ResponseCode, Response->GetContentAsString(), Parsed);
+		const FName FailureCode = Parsed.Code.IsEmpty() ? NAME_None : FName(*Parsed.Code);
+		// 재전송을 예약했으면 그 응답이 이 메시지의 성패를 정한다 ― 지금 실패로 끝내면 곧 성공할 메시지를 지운다
+		if (ResponseCode == 401 && HandleAuthRejection(Response->GetContentAsString(), SentBody, bAllowResend, LocalEchoId))
 		{
-			HandleAuthRejection(Response->GetContentAsString(), SentBody, bAllowResend);
+			return;
 		}
-		OnSendResult.Broadcast(false);
-		OnChatError.Broadcast(FString::Printf(TEXT("메시지 전송 실패 (HTTP %d)"), ResponseCode));
+		if (ResponseCode == 403 && FailureCode == CloudErr::AccountBanned)
+		{
+			// 차단 계정 ― 남은 토큰으로 다른 요청이 새지 않게 인증을 영구 잠근다
+			UE_LOG(LogTemp, Error, TEXT("[ChatManager] 메시지 전송 거절: 차단된 계정(ACCOUNT_BANNED)"));
+			UGameInstance* BanGI = GetGameInstance();
+			if (UFirebaseAuthSubsystem* BanAuth = BanGI ? BanGI->GetSubsystem<UFirebaseAuthSubsystem>() : nullptr)
+			{
+				BanAuth->NotifyAccountBanned();
+			}
+		}
+		FailSentMessage(LocalEchoId, FailureCode);
 		return;
 	}
 
 	UE_LOG(LogTemp, Log, TEXT("[ChatManager] 메시지 전송 성공"));
-
-	AdvanceCursorFromSendResponse(Response->GetContentAsString());
 
 	if (UGameInstance* GI = GetGameInstance())
 	{
@@ -440,33 +499,36 @@ void UChatManagerSubsystem::OnSendMessageResponse(FHttpRequestPtr Request, FHttp
 			AuthMgr->NotifyAuthAccepted();
 		}
 	}
-
-	OnSendResult.Broadcast(true);
 }
 
-void UChatManagerSubsystem::AdvanceCursorFromSendResponse(const FString& ResponseBody)
+void UChatManagerSubsystem::FailSentMessage(const FString& LocalEchoId, FName FailureCode)
 {
-	FCloudResponse Parsed;
-	FCloudHttp::ParseEnvelope(200, ResponseBody, Parsed);
-
-	FString ServerCreatedAt;
-	if (!Parsed.Root.IsValid() || !Parsed.Root->TryGetStringField(TEXT("createdAt"), ServerCreatedAt) || ServerCreatedAt.IsEmpty())
+	if (!LocalEchoId.IsEmpty())
 	{
-		// 서버가 정답을 안 주면 커서를 그대로 둔다 ― 로컬 시계로 메꾸면 남의 메시지를 건너뛴다
-		UE_LOG(LogTemp, Warning, TEXT("[ChatCursor] send 응답에 createdAt 이 없음 — 커서를 전진시키지 않는다"));
-		return;
+		// 응답만 끊겼고 서버는 저장했다면 조회가 이미 이 에코를 서버 사본과 맞춰 두었다(MessageId) ― 보낸 메시지라 지우지도 알리지도 않는다
+		const FChatMessage* Echo = CachedMessages.FindByPredicate([&LocalEchoId](const FChatMessage& Msg) { return Msg.LocalEchoId == LocalEchoId; });
+		if (Echo && !Echo->MessageId.IsEmpty())
+		{
+			UE_LOG(LogTemp, Log, TEXT("[ChatManager] 전송 응답은 실패했지만 서버 사본이 이미 도착 ― 에코 유지"));
+			return;
+		}
+		// 캐시 상한으로 이미 잘려 나갔어도 화면 목록에는 남아 있을 수 있다 ― 방송은 항상 한다
+		CachedMessages.RemoveAll([&LocalEchoId](const FChatMessage& Msg) { return Msg.LocalEchoId == LocalEchoId; });
+		OnLocalEchoRemoved.Broadcast(LocalEchoId);
 	}
 
-	// 서버 ISO(UTC 'Z' 고정)는 사전식 비교 = 시간순. 커서는 되돌리지 않는다
-	if (ServerCreatedAt.Compare(LastMessageTimestamp, ESearchCase::CaseSensitive) > 0)
+	// 패널을 닫았어도 보이게 전역 안내로 띄운다. 잠금이면 3상태, 코드가 있으면 DT_CloudErrorText, 없으면 DEFAULT 문구
+	UGameInstance* GI = GetGameInstance();
+	if (UUIManagerSubsystem* UIMgr = GI ? GI->GetSubsystem<UUIManagerSubsystem>() : nullptr)
 	{
-		LastMessageTimestamp = ServerCreatedAt;
-		UE_LOG(LogTemp, Verbose, TEXT("[ChatCursor] 커서 전진 createdAt=%s"), *ServerCreatedAt);
+		UIMgr->NotifyCloudOpFailureWithText(FailureCode, FText::GetEmpty());
 	}
 }
 
 void UChatManagerSubsystem::OnFetchMessagesResponse(FHttpRequestPtr Request, FHttpResponsePtr Response, bool bWasSuccessful)
 {
+	// 억제 검사보다 먼저 푼다 ― 응답을 버리는 경로에서도 다음 조회가 막히지 않게
+	bFetchInFlight = false;
 	if (ShouldSuppressHttpRequests()) return;
 
 	if (!bWasSuccessful || !Response.IsValid())
@@ -482,7 +544,7 @@ void UChatManagerSubsystem::OnFetchMessagesResponse(FHttpRequestPtr Request, FHt
 		if (Response->GetResponseCode() == 401)
 		{
 			// 폴링은 3초 뒤 다시 오므로 재전송을 예약하지 않는다
-			HandleAuthRejection(Response->GetContentAsString(), FString(), /*bAllowResend=*/false);
+			HandleAuthRejection(Response->GetContentAsString(), FString(), /*bAllowResend=*/false, FString());
 		}
 		HandleFetchFailure();
 		return;
@@ -492,10 +554,18 @@ void UChatManagerSubsystem::OnFetchMessagesResponse(FHttpRequestPtr Request, FHt
 
 	TArray<FChatMessage> NewMessages = ParseMessagesFromJson(Response->GetContentAsString());
 
+	// 커서 = 받은 목록(서버 createdAt 오름차순)의 마지막. 내 메시지 사본을 걸러내기 전에 잡는다 ―
+	// 걸러낸 뒤로 잡으면 내 메시지만 온 조회에서 커서가 멈춰 같은 메시지를 폴링마다 다시 받는다.
+	// 서버 ISO(UTC 'Z' 고정)는 사전식 비교 = 시간순이고, 커서는 되돌리지 않는다
+	if (NewMessages.Num() > 0 && NewMessages.Last().CreatedAt.Compare(LastMessageTimestamp, ESearchCase::CaseSensitive) > 0)
+	{
+		LastMessageTimestamp = NewMessages.Last().CreatedAt;
+	}
+
 	// Optimistic UI 중복 방지: 이미 캐시에 있는 메시지 ID는 스킵
 	NewMessages.RemoveAll([this](const FChatMessage& Msg)
 	{
-		for (const FChatMessage& Cached : CachedMessages)
+		for (FChatMessage& Cached : CachedMessages)
 		{
 			// 로컬에서 보낸 메시지는 MessageId가 비어있으므로 SenderId+Content+시간 근접으로 비교
 			if (!Cached.MessageId.IsEmpty() && Cached.MessageId == Msg.MessageId)
@@ -507,6 +577,11 @@ void UChatManagerSubsystem::OnFetchMessagesResponse(FHttpRequestPtr Request, FHt
 				&& Cached.SenderId == Msg.SenderId
 				&& Cached.Content == Msg.Content)
 			{
+				// 서버가 받았다는 증거 ― 늦게 온 전송 실패 응답이 이 에코를 거두지 않게, 다음 사본이 같은 에코에 또 묻히지 않게 표시한다
+				if (!Cached.LocalEchoId.IsEmpty())
+				{
+					Cached.MessageId = Msg.MessageId;
+				}
 				return true;
 			}
 		}
@@ -524,9 +599,6 @@ void UChatManagerSubsystem::OnFetchMessagesResponse(FHttpRequestPtr Request, FHt
 			CachedMessages.RemoveAt(0);
 		}
 
-		// 마지막 타임스탬프 갱신 (다음 폴링에서 이후 메시지만 조회)
-		LastMessageTimestamp = NewMessages.Last().CreatedAt;
-
 		OnMessagesReceived.Broadcast(NewMessages);
 
 		UE_LOG(LogTemp, Log, TEXT("[ChatManager] 새 메시지 %d개 수신"), NewMessages.Num());
@@ -537,12 +609,15 @@ void UChatManagerSubsystem::HandleFetchFailure()
 {
 	++ConsecutiveFetchFailures;
 
-	// 한 번 끊긴 걸로 경고하지 않고, 임계값을 넘는 순간 딱 한 번만 알린다
+	// 한 번 끊긴 걸로 경고하지 않고, 임계값에 닿는 순간 딱 한 번만 알린다 ― 처음부터 못 붙은 경우도 로그에 남긴다
+	if (ConsecutiveFetchFailures == FetchFailureThreshold)
+	{
+		UE_LOG(LogTemp, Error, TEXT("[ChatManager] 폴링 %d회 연속 실패 — 채팅 서버에 연결할 수 없음 (URL: %s)"),
+			ConsecutiveFetchFailures, *FirebaseBaseUrl);
+	}
 	if (ConsecutiveFetchFailures >= FetchFailureThreshold && bConnectionHealthy)
 	{
 		bConnectionHealthy = false;
-		UE_LOG(LogTemp, Error, TEXT("[ChatManager] 폴링 %d회 연속 실패 — 채팅 서버에 연결할 수 없음 (URL: %s)"),
-			ConsecutiveFetchFailures, *FirebaseBaseUrl);
 		OnChatConnectionChanged.Broadcast(false);
 	}
 }

@@ -34,6 +34,7 @@ public:
 	void SetReduceMotion(bool bReduce);
 
 	void SetHandOpenBox(bool bOn);
+	void SetCityMinimapFolded(bool bFolded);
 
 	UFUNCTION(BlueprintPure, Category = "Settings")
 	EGraphicsQualityPreset GetQualityPreset() const { return Settings.QualityPreset; }
@@ -41,10 +42,16 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Settings")
 	int32 GetFrameRateLimit() const { return Settings.FrameRateLimit; }
 
+	// 이 기기에서 고를 수 있는 프레임 제한(오름차순). 모바일은 화면 박자로 맞출 수 있는 값만 담는다.
+	TArray<int32> GetSupportedFrameRates() const;
+	// 저장값을 지원 목록 안으로 내린, 실제로 적용되는 프레임 제한.
+	int32 GetEffectiveFrameRate() const;
+
 	UFUNCTION(BlueprintPure, Category = "Settings")
 	bool IsReduceMotionEnabled() const { return Settings.bReduceMotion; }
 
 	bool IsHandOpenBox() const { return Settings.bHandOpenBox; }
+	bool IsCityMinimapFolded() const { return Settings.bCityMinimapFolded; }
 
 	UFUNCTION(BlueprintCallable, Category = "Settings")
 	void SaveSettings();

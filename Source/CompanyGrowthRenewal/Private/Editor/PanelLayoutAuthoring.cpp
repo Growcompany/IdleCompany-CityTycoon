@@ -434,16 +434,16 @@ namespace CGRPanelLayoutAuthoring
 			TEXT("UI_HelpTablePanel"), TEXT("UI_RewardReveal"), TEXT("UI_AttendancePanel"), TEXT("UI_BusinessTripPanel"),
 			TEXT("UI_MailboxPanel"), TEXT("UI_MenuPanel"), TEXT("UI_NewsPanel"), TEXT("UI_QuestPanel"),
 			TEXT("UI_SettingsPanel"), TEXT("UI_TrainingCenterPanel"), TEXT("UI_EmployeeGachaPresentation"),
-			TEXT("UI_PotentialOdds"),
 			TEXT("UI_HQManagePanel"), TEXT("UI_PitchBoardPanel"), TEXT("UI_BuildModal"), TEXT("UI_CodexPanel"),
 			TEXT("UI_ProfileImagePanel"), TEXT("UI_ProductSellModal"), TEXT("UI_ProductionStartPopup"), TEXT("UIE_GachaPanelFrame"),
 			TEXT("UI_BuildingManagePanel"), TEXT("UI_CityCompanyManage"), TEXT("UI_FactoryPanel"),
-			TEXT("UI_EmployeeEquipmentPanel"), TEXT("UI_CountryDetail"), TEXT("UI_WorkstationInfo"), TEXT("UI_ShopPanel"),
+			TEXT("UI_CountryDetail"), TEXT("UI_WorkstationInfo"), TEXT("UI_ShopPanel"),
 			TEXT("UI_EmployeeWindow"), TEXT("UI_RankingPanel"), TEXT("UI_CountryRouterPanel"), TEXT("UI_WorldMapPanel"),
-			TEXT("UI_FusionProjectPanel"), TEXT("UIE_PanelHeader"), TEXT("UIE_ModalFrame"),
+			TEXT("UIE_PanelHeader"), TEXT("UIE_ModalFrame"),
 			// 빌드 카드는 TileView 엔트리라 UI_BuildModal 프리뷰에는 안 나온다(저작 프리뷰에 데이터 픽스처가 없음).
 			// 카드 자체를 찍어야 정보 행이 카드 높이를 넘기는지 실측된다 — 행 수를 늘릴 때마다 필요하다.
-			TEXT("UIE_BuildEntityCard"), TEXT("UIE_BuildCardInfo"), TEXT("UI_CityOpeningOverlay")};
+			TEXT("UIE_BuildEntityCard"), TEXT("UIE_BuildCardInfo"), TEXT("UI_CityOpeningOverlay"),
+			TEXT("UI_RerunPanel"), TEXT("UI_RerunManagerPanel"), TEXT("UIE_RerunCompanyRow"), TEXT("UI_OfficeMapMain")};
 		UWorld* EditorWorld = GEditor->GetEditorWorldContext().World();
 		if (!SupportedPanels.Contains(Blueprint->GetFName()) || !EditorWorld || EditorWorld->WorldType != EWorldType::Editor
 			|| EditorWorld->GetGameInstance() || !FSlateApplication::IsInitialized()

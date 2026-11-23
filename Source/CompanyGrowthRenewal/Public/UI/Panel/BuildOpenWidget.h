@@ -7,6 +7,7 @@
 #include "BuildOpenWidget.generated.h"
 
 class UChatMiniLogWidget;
+class UCityMinimapWidget;
 class ABrickFactory;
 class USaveLoadManager;
 class UAlertMarkWidget;
@@ -31,6 +32,7 @@ public:
 	class UWidget* GetHeadquartersButtonWidget() const;
 	// 튜토리얼 M33 메뉴 소개 — 도크 [메뉴] 버튼
 	class UWidget* GetMenuButtonWidget() const;
+	UCityMinimapWidget* GetCityMinimapWidget() const { return CityMinimap; }
 
 protected:
 	virtual void NativeConstruct() override;
@@ -107,6 +109,9 @@ protected:
 	// 채팅 미니로그 (WBP에서 직접 배치)
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
 	UChatMiniLogWidget* ChatMiniLog = nullptr;
+
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
+	UCityMinimapWidget* CityMinimap = nullptr;
 
 	// 버튼 영역 슬라이드 애니메이션 (블루프린트에서 생성)
 	UPROPERTY(Transient, meta = (BindWidgetAnimOptional))

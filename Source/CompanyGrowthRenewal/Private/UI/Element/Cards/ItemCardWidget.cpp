@@ -107,6 +107,24 @@ FLinearColor UItemCardWidget::GetIconTint() const
 	return EntityImage ? EntityImage->GetColorAndOpacity() : FLinearColor::White;
 }
 
+void UItemCardWidget::SetIconVisible(bool bVisible)
+{
+	if (!EntityImage) return;
+	const ESlateVisibility Current = EntityImage->GetVisibility();
+	if (!bVisible)
+	{
+		if (Current != ESlateVisibility::Hidden)
+		{
+			ShownIconVisibility = Current;
+			EntityImage->SetVisibility(ESlateVisibility::Hidden);
+		}
+	}
+	else if (Current == ESlateVisibility::Hidden)
+	{
+		EntityImage->SetVisibility(ShownIconVisibility);
+	}
+}
+
 void UItemCardWidget::ApplyIconFit()
 {
 	if (!bFitIconToContent || !EntityImage) return;

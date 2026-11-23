@@ -1,5 +1,6 @@
 #include "UI/Panel/CountryDrawerModel.h"
 #include "Table/CountryInfoTable.h"
+#include "Manager/MineManager.h"
 #include "Global/GlobalUtilFunctions.h"
 #include "Global/KoreanJosa.h"
 #include "UI/Element/Buttons/CostActionButtonWidget.h"
@@ -195,7 +196,7 @@ namespace CountryDrawer
 
 	FText MineFullEtaLabel(const FTimespan& UntilFull)
 	{
-		return FText::Format(NSLOCTEXT("CountryDrawer", "MineFullEta", "가득까지 {0}"), DurationLabel(UntilFull));
+		return FText::Format(NSLOCTEXT("CountryDrawer", "MineFullEta", "가득 차기까지 {0}"), DurationLabel(UntilFull));
 	}
 
 	FText CompletedStatus() { return NSLOCTEXT("CountryDrawer", "Completed", "완료"); }
@@ -220,7 +221,7 @@ namespace CountryDrawer
 		return FText::Format(NSLOCTEXT("CountryDrawer", "LockedLineName", "{0}번 라인"), FText::AsNumber(Number));
 	}
 
-	FText LockedLineDetail() { return NSLOCTEXT("CountryDrawer", "LockedLineDetail", "강화의 라인 증설로 열립니다"); }
+	FText LockedLineDetail() { return NSLOCTEXT("CountryDrawer", "LockedLineDetail", "강화에서 라인을 늘리면 열립니다"); }
 
 	bool UpgradeSlotLocked(bool /*bMaxed*/)
 	{
@@ -229,16 +230,15 @@ namespace CountryDrawer
 
 	FText MaxLevelLabel() { return NSLOCTEXT("CountryDrawer", "MaxLevel", "최대"); }
 
-	FText InstantFinishTitle() { return NSLOCTEXT("CountryDrawer", "InstantFinishTitle", "즉시 완료"); }
-	FText CancelLabel() { return NSLOCTEXT("CountryDrawer", "Cancel", "취소"); }
+	FText InstantFinishTitle() { return NSLOCTEXT("CountryDrawer", "AccelerationTitle", "가속"); }
 
-	FText InstantFinishMessage(int32 Diamonds, int64 RemainingQty, bool bMine)
+	FText InstantFinishMessage(int64 RemainingQty, bool bMine)
 	{
 		return bMine
-			? FText::Format(NSLOCTEXT("CountryDrawer", "InstantFinishMine", "다이아 {0}개로 남은 {1}개를 지금 바로 캡니다"),
-				FText::AsNumber(Diamonds), FText::AsNumber(RemainingQty))
-			: FText::Format(NSLOCTEXT("CountryDrawer", "InstantFinishFactory", "다이아 {0}개로 남은 {1}개를 지금 바로 만듭니다"),
-				FText::AsNumber(Diamonds), FText::AsNumber(RemainingQty));
+			? FText::Format(NSLOCTEXT("CountryDrawer", "AccelerationMine", "보석으로 남은 {0}개를 바로 캡니다"),
+				FText::AsNumber(RemainingQty))
+			: FText::Format(NSLOCTEXT("CountryDrawer", "AccelerationFactory", "보석으로 남은 {0}개를 바로 만듭니다"),
+				FText::AsNumber(RemainingQty));
 	}
 
 	FText ProductionLimitBand(const FText& ResourceName, int64 Have, int32 MaxQty)
@@ -254,14 +254,37 @@ namespace CountryDrawer
 			MineTabLabel(bAllOil), FText::AsNumber(LineCount));
 	}
 
-	FText MineSummary(const TArray<FText>& ResourceNames, bool bAutoClaim, int64 Capacity)
+	FText MineSummary(const TArray<FText>& ResourceNames, int64 Capacity)
 	{
 		TArray<FText> Parts;
 		Parts.Add(JoinWithDot(ResourceNames));
-		Parts.Add(bAutoClaim
-			? NSLOCTEXT("CountryDrawer", "MineAutoClaim", "가득 차면 자동으로 받습니다")
-			: FText::Format(NSLOCTEXT("CountryDrawer", "MineCapacity", "{0}개씩 보관"), FText::AsNumber(Capacity)));
+		Parts.Add(FText::Format(NSLOCTEXT("CountryDrawer", "MineCapacity", "{0}개씩 보관"), FText::AsNumber(Capacity)));
 		return JoinWithDot(Parts);
+	}
+
+	FText MineIntakeTitle() { return NSLOCTEXT("CountryDrawer", "MineIntakeTitle", "자동 입고"); }
+
+	FText MineIntakeSummary(float RatePerMinute)
+	{
+		FNumberFormattingOptions Options;
+		Options.MaximumFractionalDigits = 1;
+		Options.RoundingMode = ERoundingMode::ToZero;
+		return FText::Format(NSLOCTEXT("CountryDrawer", "MineIntakeSummary", "분당 +{0}개"),
+			FText::AsNumber(FMath::Max(0.0f, RatePerMinute), &Options));
+	}
+
+	FText MineInfoText(const FMineIntakeState& State)
+	{
+		if (State.bFull)
+		{
+			return NSLOCTEXT("CountryDrawer", "MineIntakeFull", "창고 가득 · 채광 멈춤");
+		}
+		return MineFullEtaLabel(FTimespan::FromSeconds(FMath::Max(0.0, FMath::FloorToDouble(State.SecondsToFull))));
+	}
+
+	FText MineBarText(int64 Stock, int64 Cap)
+	{
+		return FText::Format(NSLOCTEXT("CountryDrawer", "MineBar", "{0} / {1}개"), FText::AsNumber(Stock), FText::AsNumber(Cap));
 	}
 
 	FText PortTitle(const FText& CountryName)
@@ -285,10 +308,9 @@ namespace CountryDrawer
 	}
 
 	FText ClaimFactoryLabel() { return NSLOCTEXT("CountryDrawer", "ClaimFactory", "모두 받기"); }
-	FText ClaimMineLabel() { return NSLOCTEXT("CountryDrawer", "ClaimMine", "모두 받기"); }
 	FText SellAllLabel() { return NSLOCTEXT("CountryDrawer", "SellAll", "모두 판매"); }
 	FText EmptyLineName() { return NSLOCTEXT("CountryDrawer", "EmptyLine", "빈 라인"); }
-	FText StartLineLabel() { return NSLOCTEXT("CountryDrawer", "StartLine", "생산 시작"); }
+	FText StartLineLabel() { return NSLOCTEXT("CountryDrawer", "StartLine", "제품 선택"); }
 	FText StartMineLabel() { return NSLOCTEXT("CountryDrawer", "StartMine", "자원 선택"); }
 
 	EResourceType NextMineResource(const TArray<EResourceType>& Pool, const TArray<EResourceType>& Used)
@@ -338,21 +360,6 @@ namespace CountryDrawer
 	FText GoodsQuantity(int64 Quantity)
 	{
 		return FText::Format(NSLOCTEXT("CountryDrawer", "GoodsQty", "{0}개"), FText::AsNumber(Quantity));
-	}
-
-	FText NoQuickStartOrder()
-	{
-		return NSLOCTEXT("CountryDrawer", "NoQuickStart", "제품 목록에서 주문과 재료를 확인하세요");
-	}
-
-	FText QuickStartDetail()
-	{
-		return NSLOCTEXT("CountryDrawer", "QuickStartDetail", "제품과 수량을 선택하세요");
-	}
-
-	FText QuickStartQuantity(int32 Quantity)
-	{
-		return FText::Format(NSLOCTEXT("CountryDrawer", "QuickStartQuantity", "{0}개 생산 가능"), FText::AsNumber(Quantity));
 	}
 
 	int32 PickQuickStart(const TArray<FQuickStartCandidate>& Candidates, ECompanyType LastCompany, int32 LastProjectIndex)

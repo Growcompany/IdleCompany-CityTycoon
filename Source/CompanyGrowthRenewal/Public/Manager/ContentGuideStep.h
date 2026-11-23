@@ -39,6 +39,7 @@ enum class EGuidePromptKind : uint8
 	EquipmentGacha,
 	BuildModal,
 	CompanyInfo,    // 도시 회사 인수 창
+	CityMap,
 	ConfirmCancel,
 	HQPanel,
 	HQLevelUpCelebration,
@@ -54,7 +55,7 @@ bool IsPromptInFlow(EMissionConditionType Condition, EGuidePromptKind Kind);
 int32 ResolveFactoryStatStep(bool bInOffice, bool bFactoryPanelOpen, bool bSpeedReached, bool bCapacityReached);
 // 다른 회사 패널이 열려 있으면 닫기부터, 층이 이미 올랐으면 관찰 걸음
 int32 ResolveForcedRaiseFloorStep(bool bInOffice, bool bOtherCompanyPanelOpen, bool bCompanyPanelOpen,
-	bool bEnhancementTabActive, bool bFloorReached);
+	bool bEnhancementTabActive, bool bFloorReached, bool bBricksShort = false);
 int32 ResolveEnhanceStatStep(bool bInOffice, bool bCompanyPanelOpen, bool bEnhancementTabActive);
 
 // M11 특성 / M12 스킨 — 두 조건은 걸음 번호가 같다
@@ -92,14 +93,34 @@ int32 ResolveEquipmentStep(const FEquipmentGuideFlags& Flags);
 
 // M22 두 번째 회사 / M30 IT 회사 — 산업 타일 걸음은 이번 모달에서 목표 산업을 아직 안 눌렀을 때만
 int32 ResolveSecondBuildingStep(bool bInOffice, bool bBuildModalOpen, bool bIndustryPending, bool bPlacementLive);
-int32 ResolveAcquireStep(bool bInOffice, bool bTargetInfoOpen);
+struct FAcquireGuideFlags
+{
+	bool bInOffice = false;
+	bool bTargetInfoOpen = false;
+	bool bCompanyLocated = false;
+	bool bMapOpen = false;
+	bool bCompanyTabActive = false;
+	bool bAllFilterActive = false;
+	bool bTargetSelected = false;
+	// 필수 튜토리얼만 false 로 시작 ― 도시에 나오면 운영 수익 안내를 먼저 보여 준다
+	bool bIncomeShown = true;
+};
+int32 ResolveAcquireStep(const FAcquireGuideFlags& Flags);
 // 인수 결과 창 [확인]은 관리 창을 여는 버튼이라 「회사 눌러 관리 창 열기」 걸음으로 읽는다
 int32 ResolveSkipRecoveryStep(bool bInOffice, bool bResultConfirmPending, bool bManagePanelOpen, bool bSkipConfirmOpen);
 int32 ResolveDemolishStep(bool bInOffice, bool bDemolished, bool bManagePanelOpen, bool bDemolishConfirmOpen);
-int32 ResolvePlotExplainStep(bool bInOffice, bool bDialogOpen, bool bExplainRead);
+// 샀으면 어디에 있든 소유 전환 관찰 — 완료가 연출 뒤로 밀려 있는 동안 다른 걸음으로 튀지 않는다
+int32 ResolvePlotPurchaseStep(bool bInOffice, bool bDialogOpen, bool bPurchased);
 // 레벨이 오르면 어디에 있든 축하 관찰 — 완료가 연출 뒤로 밀려 있는 동안 다른 걸음으로 튀지 않는다
-int32 ResolveHQLevelUpStep(bool bInOffice, bool bPanelOpen, bool bGrowthTabActive, bool bIntroDone, bool bLevelReached);
-int32 ResolveMenuTourStep(bool bInOffice, bool bMenuOpen, bool bMenuIntroDone);
-// 목표 프로젝트를 개발 중이면 [출시] 대기, 다른 프로젝트가 돌고 있으면 기다림
-int32 ResolveForcedBusyProjectStep(bool bTargetProjectInProgress);
+int32 ResolveHQLevelUpStep(bool bInOffice, bool bPanelOpen, bool bGrowthTabActive, bool bLevelReached);
+int32 ResolveMenuTourStep(bool bInOffice, bool bMenuOpen, bool bMenuSeen);
+int32 ResolveSkylineVisitStep(bool bInOffice, bool bMenuOpen, bool bLobbyOpen);
+// 개발 속도와 실제 가속 가능 여부에 맞는 문구·조작 걸음.
+int32 ResolveDevelopingProjectStep(bool bForcedTutorial, bool bDoubleSpeed);
+int32 ResolveBusyOperationStep(bool bForcedTutorial, bool bAccelerationOpen, bool bCanAccelerate);
+int64 ResolveMoneyRecoveryTarget(int64 PreviousTarget, int64 ObservedCost, int64 CurrentMoney);
+// M34 — 그 회사 결산 창이 떠 있으면 [확인], 가속 창이 열려 있으면 사용 버튼
+int32 ResolveAccelerateOperationStep(bool bInTargetOffice, bool bOwnReportOpen, bool bAccelerationOpen);
+// M35 — 목표 벽돌까지 모은다: 공장을 한 번 열어 원하는 강화를 고르게 하고, 닫은 뒤엔 공장 홀드로 모은다
+int32 ResolveReinvestFactoryStep(bool bInOffice, bool bFactoryPanelOpen, bool bBricksReached, bool bPanelVisited);
 }

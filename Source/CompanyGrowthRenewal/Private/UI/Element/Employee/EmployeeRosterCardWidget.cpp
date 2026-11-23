@@ -14,8 +14,29 @@
 #include "IImageWrapper.h"
 #include "IImageWrapperModule.h"
 #include "Misc/FileHelper.h"
+#include "HAL/FileManager.h"
 #include "ImageUtils.h"
 #include "Global/GlobalUtilFunctions.h"
+#include "Entity/Officeworker/Officeworker.h"
+
+namespace RosterPortraitCache
+{
+	struct FEntry
+	{
+		TWeakObjectPtr<UTexture2D> Texture;
+		FDateTime ModificationTime;
+		int64 FileSize = 0;
+	};
+
+	// 같은 직원이라도 표시 예산이 다르면 다른 텍스처다 ― 크기까지 키로 둬야 두 화면이 서로의 캐시를 밀어내지 않는다
+	using FPortraitKey = TTuple<int32, int32, int32>;
+
+	TMap<FPortraitKey, FEntry>& Entries()
+	{
+		static TMap<FPortraitKey, FEntry> Map;
+		return Map;
+	}
+}
 
 namespace
 {
@@ -179,7 +200,7 @@ void UEmployeeRosterCardWidget::SetEmployeeInfo(const FEmployeeInstance& InEmplo
 	bool bHasPortrait = false;
 	if (PortraitImage)
 	{
-		if (UTexture2D* Portrait = LoadPortraitTexture(EmployeeData.EmployeeID, PortraitDisplaySize))
+		if (UTexture2D* Portrait = GetCachedPortrait(EmployeeData.EmployeeID, PortraitDisplaySize))
 		{
 			PortraitImage->SetBrushFromTexture(Portrait, true);
 			PortraitImage->SetVisibility(ESlateVisibility::Visible);
@@ -271,8 +292,7 @@ void UEmployeeRosterCardWidget::SetEmployeeInfo(const FEmployeeInstance& InEmplo
 		{
 			if (EmployeeData.DisciplinePoints[i] > BestVal) { BestVal = EmployeeData.DisciplinePoints[i]; BestIdx = i; }
 		}
-		UTexture2D* DiscTex = UGlobalUtilFunctions::GetDisciplineIcon(
-			GetDisciplineIconSlot(BestIdx, EmployeeData.DisciplinePoints.Num()));
+		UTexture2D* DiscTex = UGlobalUtilFunctions::GetDisciplineIcon(BestIdx, EmployeeData.DisciplinePoints.Num());
 		if (OverallText)
 		{
 			OverallText->SetText(FText::AsNumber(BestVal));
@@ -332,6 +352,40 @@ void UEmployeeRosterCardWidget::OnButtonClicked()
 	}
 
 	OnRosterCardClicked.Broadcast(EmployeeData.EmployeeID);
+}
+
+UTexture2D* UEmployeeRosterCardWidget::GetCachedPortrait(int32 EmployeeID, const FVector2D& TargetSize)
+{
+	using namespace RosterPortraitCache;
+	const FPortraitKey Key(EmployeeID, FMath::RoundToInt32(TargetSize.X), FMath::RoundToInt32(TargetSize.Y));
+	const FFileStatData Stat = IFileManager::Get().GetStatData(*AOfficeworker::GetPortraitFilePathForEmployee(EmployeeID));
+	if (!Stat.bIsValid)
+	{
+		Entries().Remove(Key);
+		return nullptr;
+	}
+	if (const FEntry* Found = Entries().Find(Key))
+	{
+		UTexture2D* Cached = Found->Texture.Get();
+		if (Cached && Found->ModificationTime == Stat.ModificationTime && Found->FileSize == Stat.FileSize)
+		{
+			return Cached;
+		}
+	}
+
+	UTexture2D* Loaded = LoadPortraitTexture(EmployeeID, TargetSize);
+	if (Loaded)
+	{
+		FEntry& Entry = Entries().FindOrAdd(Key);
+		Entry.Texture = Loaded;
+		Entry.ModificationTime = Stat.ModificationTime;
+		Entry.FileSize = Stat.FileSize;
+	}
+	else
+	{
+		Entries().Remove(Key);
+	}
+	return Loaded;
 }
 
 UTexture2D* UEmployeeRosterCardWidget::LoadPortraitTexture(int32 EmployeeID, const FVector2D& TargetSize)

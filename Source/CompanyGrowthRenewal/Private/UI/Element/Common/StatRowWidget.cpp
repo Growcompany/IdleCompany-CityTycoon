@@ -61,6 +61,7 @@ void UStatRowWidget::SetStatInfo(const FString& InStatName, const FString& InSta
 
 void UStatRowWidget::SetStatName(const FString& InStatName)
 {
+	bHasRuntimeStatName = true;
 	if (StatNameText)
 	{
 		StatNameText->SetText(FText::FromString(InStatName));
@@ -69,6 +70,7 @@ void UStatRowWidget::SetStatName(const FString& InStatName)
 
 void UStatRowWidget::SetStatValue(const FString& InStatValue)
 {
+	bHasRuntimeStatValue = true;
 	if (StatValueText)
 	{
 		StatValueText->SetText(FText::FromString(InStatValue));
@@ -77,12 +79,15 @@ void UStatRowWidget::SetStatValue(const FString& InStatValue)
 
 void UStatRowWidget::ApplyDefaultValues()
 {
-	if (StatNameText && !DefaultStatName.IsEmpty())
+	// 런타임에 이름/값을 받은 행은 재구성(Construct·SynchronizeProperties) 때 저작 기본값으로 되돌리지 않는다.
+	// 런타임 Set 이 없는 행은 저작 기본값이 곧 라벨이므로 그대로 입힌다. 디자이너 프리뷰는 항상 저작값.
+	const bool bDesignTime = IsDesignTime();
+	if (StatNameText && !DefaultStatName.IsEmpty() && (bDesignTime || !bHasRuntimeStatName))
 	{
 		StatNameText->SetText(FText::FromString(DefaultStatName));
 	}
 
-	if (StatValueText && !DefaultStatValue.IsEmpty())
+	if (StatValueText && !DefaultStatValue.IsEmpty() && (bDesignTime || !bHasRuntimeStatValue))
 	{
 		StatValueText->SetText(FText::FromString(DefaultStatValue));
 	}
@@ -235,6 +240,8 @@ void UStatRowWidget::SynchronizeProperties()
 
 void UStatRowWidget::SetCurrentProgress(float CurrentValue, float TargetValue)
 {
+	bHasRuntimeStatValue = true;
+
 	// 마지막 표시값 갱신 (값 변경 감지용)
 	LastDisplayedValue = CurrentValue;
 	CachedTargetValue = TargetValue;
@@ -268,6 +275,8 @@ void UStatRowWidget::SetCurrentProgress(float CurrentValue, float TargetValue)
 
 void UStatRowWidget::SetCurrentProgressAnimated(float CurrentValue, float TargetValue)
 {
+	bHasRuntimeStatValue = true;
+
 	// 목표값 캐시 (색상 판정용)
 	CachedTargetValue = TargetValue;
 

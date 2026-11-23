@@ -4,7 +4,6 @@
 
 #include "EngineUtils.h"
 #include "NavigationSystem.h"
-#include "Components/InstancedStaticMeshComponent.h"
 #include "Core/CGGameInstance.h"
 #include "Entity/InteractableBaseActor.h"
 #include "Entity/Building/BuildingBaseActor.h"
@@ -236,7 +235,7 @@ void UEntityManager::RemoveInteractable(AInteractableBaseActor* Interactable)
 	UE_LOG(LogTemp, Warning, TEXT("[EntityManager] Removed from Interactables. Remaining count: %d"), Interactables.Num());
 }
 
-void UEntityManager::AddBuilding(ABuildingBaseActor* Building, bool bRequireBuild)
+void UEntityManager::AddBuilding(ABuildingBaseActor* Building, bool /*bRequireBuild*/)
 {
 	AddInteractable(Cast<AInteractableBaseActor>(Building));
 
@@ -274,20 +273,6 @@ void UEntityManager::AddBuilding(ABuildingBaseActor* Building, bool bRequireBuil
 		Buildings.Add(Building);
 		OnBuildingCountChanged.Broadcast();
 	}
-
-	if (bRequireBuild)
-	{
-		if (BuildingsRequireBuild.Contains(Building) == false)
-		{
-			BuildingsRequireBuild.Add(Building);
-		}
-	}
-
-
-	//if (Building->GetInteractableName() == "TownHall")
-	//{
-	//	TownHall = Building;
-	//}
 }
 
 void UEntityManager::RemoveBuilding(ABuildingBaseActor* Building)
@@ -300,11 +285,6 @@ void UEntityManager::RemoveBuilding(ABuildingBaseActor* Building)
 		bRemoved = true;
 	}
 
-	if (BuildingsRequireBuild.Contains(Building))
-	{
-		BuildingsRequireBuild.Remove(Building);
-	}
-
 	if (bRemoved)
 	{
 		OnBuildingCountChanged.Broadcast();
@@ -313,55 +293,8 @@ void UEntityManager::RemoveBuilding(ABuildingBaseActor* Building)
 
 void UEntityManager::ChangeBuildState(ABuildingBaseActor* Building, bool bRequireBuild)
 {
-	if (BuildingsRequireBuild.Contains(Building) && !bRequireBuild)
-	{
-		BuildingsRequireBuild.Remove(Building);
-	}
-	else if (!BuildingsRequireBuild.Contains(Building) && bRequireBuild)
-	{
-		BuildingsRequireBuild.Add(Building);
-	}
-}
-
-int UEntityManager::GetRequireBuildBuildingCount()
-{
-	return BuildingsRequireBuild.Num();
-}
-
-ABuildingBaseActor* UEntityManager::FindNearestRequireBuildBuilding(FVector Location, int selectionIndex)
-{
-	if (BuildingsRequireBuild.Num() == 0)
-	{
-		return nullptr;
-	}
-
-	if (BuildingsRequireBuild.Num() <= selectionIndex)
-	{
-		UE_LOG(LogTemp, Warning, TEXT("BuildingsRequireBuild.Num() <= selectionIndex"));
-		return nullptr;
-	}
-
-	const int currentFrameCount = GFrameCounter;
-
-	// 한프레임에 여러번 호출 될 수 있으나 한번만 정렬하도록
-	if (LastSortedBuildingFrameCount != currentFrameCount ||
-		FVector::Distance(LastSortedBuildingLocation, Location) > 0.1f)
-	{
-		for (ABuildingBaseActor* Building : BuildingsRequireBuild)
-		{
-			Building->CalcTemporaryDistanceFromLocation(Location);
-		}
-
-		BuildingsRequireBuild.Sort([Location](const ABuildingBaseActor& A, const ABuildingBaseActor& B)
-			{
-				return A.GetDistSquared() < B.GetDistSquared();
-			});
-		
-		LastSortedBuildingFrameCount = currentFrameCount;
-		LastSortedBuildingLocation = Location;
-	}
-
-	return BuildingsRequireBuild[selectionIndex];
+	if (!IsValid(Building) || !Buildings.Contains(Building)) { return; }
+	if (!bRequireBuild) { OnBuildingPlacementCompleted.Broadcast(); }
 }
 
 ABuildingBaseActor* UEntityManager::GetBuildingByIndex(int32 InBuildingIndex)

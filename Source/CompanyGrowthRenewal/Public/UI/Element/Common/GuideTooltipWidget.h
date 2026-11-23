@@ -27,8 +27,11 @@ public:
 	void AdvanceReveal(float DeltaSeconds);
 	void HideGuide();
 
-	/** Offset = 툴팁 안에서 꼬리가 놓일 축 방향 시작점(px). ComputeGuideTailOffset 결과. */
+	/** Offset = 툴팁 안에서 꼬리가 놓일 축 방향 시작점(px). ComputeGuideTailOffset 결과. 접혀 있던 꼬리는 다시 보인다 */
 	void SetTail(EGuideTooltipDir Dir, float Offset);
+
+	/** 가리킬 대상이 없는 말풍선 ― 꼬리를 접는다. 다음 SetTail 이 되살린다 */
+	void HideTail();
 
 protected:
 	// 데이터 주입 대상이라 required ― Optional 이면 WBP 배선 누락이 silent null 이 된다
@@ -51,4 +54,7 @@ private:
 	float RevealElapsed = 0.f;
 	EGuideTooltipDir LastDir = EGuideTooltipDir::Up;
 	float LastOffset = -1.0f;
+	// 접기 전 저작 가시성 ― 되살릴 때 WBP 값으로 돌린다
+	bool bTailHidden = false;
+	ESlateVisibility TailVisibilityBeforeHide = ESlateVisibility::Visible;
 };

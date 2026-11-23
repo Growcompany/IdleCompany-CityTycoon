@@ -1,6 +1,7 @@
 #include "Misc/AutomationTest.h"
 #include "Data/BrickLaborerRules.h"
 #include "Data/FactoryUpgradeConfig.h"
+#include "Data/FactorySaveData.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
@@ -11,17 +12,24 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 
 bool FCGRBrickLaborerCrewTest::RunTest(const FString& Parameters)
 {
-	// 인부 강화값은 1 + 레벨이고, 공장 단계에서 선택한 정원이 이를 제한한다.
-	TestEqual(TEXT("인부 강화 레벨 1이면 2명"),
+	const FFactorySaveData NewFactory;
+	const FFactoryUpgradeData& InitialCrew = NewFactory.UpgradeData.FindChecked(EFactoryUpgradeType::LaborerCount);
+	TestEqual(TEXT("새 공장은 인부 고용 전 레벨 0"), InitialCrew.Level, 0);
+	TestEqual(TEXT("새 공장 저장 기본값은 인부 0명"),
+		FBrickLaborerRules::LaborerCountFromValue(InitialCrew.CurrentValue, 5), 0);
+	TestEqual(TEXT("인부 강화 레벨 0은 0명"),
 		FBrickLaborerRules::LaborerCountFromValue(
-			FFactoryUpgradeConfig::CalculateUpgradeValue(EFactoryUpgradeType::LaborerCount, 1), 5), 2);
+			FFactoryUpgradeConfig::CalculateUpgradeValue(EFactoryUpgradeType::LaborerCount, 0), 5), 0);
+	TestEqual(TEXT("첫 고용 레벨 1은 1명"),
+		FBrickLaborerRules::LaborerCountFromValue(
+			FFactoryUpgradeConfig::CalculateUpgradeValue(EFactoryUpgradeType::LaborerCount, 1), 5), 1);
 	for (const int32 Capacity : { 5, 10, 25, 50, 75, 100 })
 	{
 		TestEqual(FString::Printf(TEXT("정원 %d명을 넘지 않는다"), Capacity),
 			FBrickLaborerRules::LaborerCountFromValue(999.f, Capacity), Capacity);
 	}
-	TestEqual(TEXT("음수 강화값도 유효 정원에서는 1명 이상"),
-		FBrickLaborerRules::LaborerCountFromValue(-5.f, 5), 1);
+	TestEqual(TEXT("음수 강화값은 0명으로 제한"),
+		FBrickLaborerRules::LaborerCountFromValue(-5.f, 5), 0);
 	TestEqual(TEXT("정원 데이터가 없으면 인부를 만들지 않는다"),
 		FBrickLaborerRules::LaborerCountFromValue(999.f, 0), 0);
 

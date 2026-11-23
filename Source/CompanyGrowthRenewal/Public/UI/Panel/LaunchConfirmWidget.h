@@ -4,27 +4,42 @@
 #include "CommonActivatableWidget.h"
 #include "Data/StageProgressData.h"
 #include "Enum/QualityGrade.h"
+#include "Utils/LaunchDiscardConfirmation.h"
 #include "LaunchConfirmWidget.generated.h"
 
 class UCommonTextBlock;
 class UTextBlock;
-class UStatRowWidget;
 class UDisciplineBarWidget;
 class UConfirmCancelWidget;
 class UButtonWidget;
 class UWidgetSwitcher;
 class UImage;
-class UResourceWidget;
 class UHorizontalBox;
 class UVerticalBox;
 class UScrollBox;
-class UReviewCardWidget;
 class UBorder;
 class UCommonButtonStyle;
 class UCommonBorderStyle;
 class USizeBox;
 class UHorizontalBoxSlot;
 class UVerticalBoxSlot;
+class UAudioComponent;
+class USoundBase;
+
+USTRUCT()
+struct FResultCountAudio
+{
+	GENERATED_BODY()
+
+	UPROPERTY(Transient)
+	TObjectPtr<USoundBase> Sound;
+	UPROPERTY(Transient)
+	TObjectPtr<UAudioComponent> Component;
+	float Volume = 1.f;
+	float Pitch = 1.f;
+	float FinalVolume = -1.f;
+	bool bStarted = false;
+};
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE(FOnLaunchConfirmed);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE(FOnLaunchCancelled);
@@ -69,6 +84,10 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Launch Confirm")
 	void SetPreviewData(const FStageProgressData& StageData, int32 ProjectNumber);
 	void SetManufacturingResearchResult(ECompanyType CompanyType, int32 ProjectIndex);
+	/** 제조 개발이 시간 안에 목표 점수를 못 채운 결과 — 확인 = 다시 개발, 취소 = 닫기 */
+	void SetManufacturingResearchFailure(ECompanyType CompanyType, int32 ProjectIndex,
+		const TArray<float>& Scores, const TArray<float>& Targets);
+	bool HasPreparedResultTitleSound() const { return ResultTitleSound != nullptr; }
 
 	UPROPERTY(BlueprintAssignable, Category = "Launch Confirm|Events")
 	FOnManufacturingResearchResultClosed OnManufacturingResearchResultClosed;
@@ -76,8 +95,10 @@ public:
 	// M10 미션 가이드 — [출시] 버튼 하이라이트 타겟 (ConfirmCancelWidget의 확인 버튼)
 	UWidget* GetConfirmButtonWidget() const;
 	UWidget* GetGuideRewardWidget() const { return LaunchLootPanel; }
-	// 내부 테스트 미달 창의 [폐기] ― 튜토리얼이 다시 착수하도록 짚는다(미달 창이 아니면 nullptr)
+	// 출시 보류 창의 [폐기] ― 튜토리얼이 다시 착수하도록 짚는다(보류 창이 아니면 nullptr)
 	UWidget* GetDiscardButtonWidget() const;
+	// 제조 개발 결과 창 ― [확인]이 수량 확보 화면을 연다
+	bool IsManufacturingResearchResult() const { return bManufacturingResearchResult; }
 
 	UPROPERTY(BlueprintAssignable, Category = "Launch Confirm|Events")
 	FOnLaunchConfirmed OnLaunchConfirmed;
@@ -85,7 +106,7 @@ public:
 	UPROPERTY(BlueprintAssignable, Category = "Launch Confirm|Events")
 	FOnLaunchCancelled OnLaunchCancelled;
 
-	// 실패 화면 [추가 개발] — 호스트가 TryRetryDevelopment 호출 후 카드 UI 갱신
+	// 출시 보류 [추가 개발] — 호스트가 RequestRetryDevelopment 를 보내고 응답 뒤 카드 UI 갱신
 	UPROPERTY(BlueprintAssignable, Category = "Launch Confirm|Events")
 	FOnLaunchRetryRequested OnLaunchRetryRequested;
 
@@ -106,19 +127,16 @@ protected:
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
 	UConfirmCancelWidget* ConfirmCancelWidget;
 
-	// 미리보기(0) ↔ 실패 리포트(1)
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
 	UWidgetSwitcher* ContentSwitcher;
-
-	// 실패 페이지 = ContentSwitcher 두 번째 자식 (리뷰 페이지는 2026-08-22 폐기 — specs/2026-08-22-launch-reward-reveal-design.md)
-	static constexpr int32 FailurePageIndex = 1;
 
 	// 프로젝트 이름
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
 	UCommonTextBlock* Text_ProjectName;
 
+	// 작품 이름 아래 한 줄 — 제조 결과의 다음 행동 안내, 출시 보류의 미달 분야 요약
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
-	UCommonTextBlock* Text_ManufacturingResearchHint;
+	UCommonTextBlock* Text_ResultHint;
 
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
 	UWidget* LaunchCompletionHeader;
@@ -272,55 +290,63 @@ protected:
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
 	UButtonWidget* CloseButton;
 
-	// ===== 출시 실패 페이지 = 사내 테스트 리포트 (ContentSwitcher index 1 — 미달 시에만 진입) =====
+	// ===== 출시 보류 = 결과 페이지의 변형. 아래는 보류 때만 펴지고 평소엔 WBP 저작값 Collapsed =====
 
-	// "기획 · QA 분야가 최소 기준에 미치지 못했습니다 ― 추가 개발로 보완할 수 있습니다."
+	// 성공 제목과 같은 줄의 은색 「출시 보류」. 성공 제목은 이때 접힌다
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
-	UCommonTextBlock* Text_FailSummary;
-
-	// 이번 판에 적립한 직원 경험치 — 실패해도 적립된다.
-	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
-	UCommonTextBlock* Text_FailXp;
-
-	// 미달 분야 게이지 행 (UIE_FailStatRow — 채움=획득/목표, 최소선 마커는 WBP 고정 50%). 미달 수만큼 표시.
-	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
-	UStatRowWidget* FailStatRow1;
+	UCommonTextBlock* Text_FailTitle;
 
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
-	UStatRowWidget* FailStatRow2;
+	UWidget* FailCoverLabel;
+
+	// 수익 판 자리 — 추가 개발 시간·점수·남은 기회·폐기 손실 + 테스터 의견
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
+	UWidget* FailInfoColumn;
 
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
-	UStatRowWidget* FailStatRow3;
+	UCommonTextBlock* Text_FailRetryTime;
 
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
-	UStatRowWidget* FailStatRow4;
+	UCommonTextBlock* Text_FailChances;
 
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
-	UStatRowWidget* FailStatRow5;
+	UWidget* FailQuoteBox;
 
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
-	UStatRowWidget* FailStatRow6;
-
-	// 테스터 의견 2장 (UIE_ReviewSnsCard 재사용 — 사내 직함이라 @ 접두사 없음)
-	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
-	UReviewCardWidget* TesterCard1;
+	UCommonTextBlock* Text_FailQuoteRole;
 
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
-	UReviewCardWidget* TesterCard2;
+	UCommonTextBlock* Text_FailQuote;
 
-	// 컨티뉴 비용 칩 (Diamond). 버튼 안에 가격을 넣지 않는 게 가격/비용 CTA 표준 —
-	// 행동 라벨은 프레임의 Confirm 버튼("추가 개발")이 맡고, 가격은 이 칩이 맡는다.
+	// 보상 자리 — 경험치 보존 안내와 추가 개발이 막힌 사유
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
-	UResourceWidget* RetryCostChip;
+	UWidget* FailFooter;
+
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
+	UCommonTextBlock* Text_FailNote;
+
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
+	UCommonTextBlock* Text_FailReason;
 
 private:
 	bool bManufacturingResearchResult = false;
 	bool bManufacturingResultAnswered = false;
 	FText OriginalLaunchCompletionTitle;
 	bool bHasOriginalLaunchCompletionTitle = false;
-	TArray<TPair<TWeakObjectPtr<UWidget>, ESlateVisibility>> ManufacturingHiddenWidgets;
-	void SetManufacturingHidden(UWidget* Widget);
-	void RestoreManufacturingResultVisuals();
+	FText OriginalFailTitle;
+	bool bHasOriginalFailTitle = false;
+	void ShowManufacturingResearchOutcome(ECompanyType CompanyType, int32 ProjectIndex,
+		const TArray<float>* FailedScores, const TArray<float>* Targets);
+	// 제조 결과·출시 보류가 결과 페이지를 빌려 쓰는 동안 접은 것과 편 것 — 풀 재사용 전에 되돌린다
+	TArray<TPair<TWeakObjectPtr<UWidget>, ESlateVisibility>> VariantHiddenWidgets;
+	TArray<TWeakObjectPtr<UWidget>> VariantShownWidgets;
+	void HideForVariant(UWidget* Widget);
+	void ShowForVariant(UWidget* Widget);
+	void RestoreVariantVisuals();
+	FLinearColor CoverBaseTint = FLinearColor::White;
+	bool bCoverTintCaptured = false;
+	void ApplyFailurePresentation(const FStageProgressData& StageData);
+	void RestoreFailurePresentation();
 	struct FManufacturingBoxSize
 	{
 		TWeakObjectPtr<USizeBox> Box;
@@ -354,11 +380,6 @@ private:
 	void UpdateStampMaterialSize();
 	FVector2D LastStampMatSize = FVector2D::ZeroVector;
 
-	// BindWidgetOptional 이라 미바인딩이 조용히 지나간다 — 인스턴스당 1회만 알린다
-	bool bFailXpWarned = false;
-
-	// 실패 페이지 채우기 (미달 직능 목록 + 컨티뉴 가능 여부). 미달일 때만 호출
-	void FillFailureSection(const FStageProgressData& StageData);
 	void FillLaunchLootSection(const FStageProgressData& StageData);
 	void UpdateLaunchCelebration(float Time);
 	void BeginGradeStamp();
@@ -388,7 +409,7 @@ private:
 	void TickStrikeFx(float DeltaTime);
 	void TickImpactFx(float DeltaTime);
 
-	// 실패 페이지로 열렸는가 — 미리보기 경로를 우회하고,
+	// 출시 보류로 열렸는가 — 보상·수익 공개를 건너뛰고,
 	// 프레임의 Confirm/Cancel 을 [추가 개발]/[폐기] 로 재해석한다
 	bool bFailurePhase = false;
 
@@ -416,6 +437,32 @@ private:
 
 	// 리빌 사운드 스팸 게이트 — 마지막 재생 시각 (RevealClock 기준)
 	float LastRevealSoundClock = -10.0f;
+	UPROPERTY(Transient)
+	TObjectPtr<USoundBase> ResultTitleSound;
+	UPROPERTY(Transient)
+	TObjectPtr<UAudioComponent> ResultTitleAudio;
+	TWeakObjectPtr<UAudioComponent> ResultFailureAudio;
+	float ResultTitleVolume = 1.f;
+	float ResultTitlePitch = 1.f;
+	float ResultTitleSyncTime = 0.f;
+	float ResultTitleFinalVolume = -1.f;
+	bool bResultTitleSoundPending = false;
+	void PrepareResultTitleSound();
+	void StopResultTitleSound();
+	bool StartResultTitleSound();
+	UPROPERTY(Transient)
+	FResultCountAudio ScoreCountAudio;
+	UPROPERTY(Transient)
+	FResultCountAudio MoneyCountAudio;
+	void PrepareResultCountAudio(FResultCountAudio& Audio, FName SoundKey);
+	void StartResultCountAudio(FResultCountAudio& Audio);
+	void StopResultCountAudio(FResultCountAudio& Audio);
+	void UpdateResultCountAudio(FResultCountAudio& Audio, bool bPaused);
+	void StopResultCountAudio();
+	void UpdateCountPhases(int64 DisplayedRevenue);
+	bool bMoneyBasePhaseStarted = false;
+	bool bMoneyFinalPhaseStarted = false;
+	int64 PreviousDisplayedRevenue = 0;
 
 	// 수익 총액 카운트업 (0 → 목표). RevenueCountStartAt < 0 = 비활성
 	int64 RevenueCountTarget = 0;
@@ -451,6 +498,10 @@ private:
 
 	// 리빌 진행 중 확인 버튼 잠금 / 종료 시 복원
 	void SetConfirmInteractionEnabled(bool bEnable);
+
+	FLaunchDiscardConfirmation DiscardConfirmation;
+	TWeakObjectPtr<UConfirmCancelWidget> DiscardConfirmDialog;
+	void ResetDiscardConfirmation();
 
 	void OnDialogConfirmed();
 	void OnDialogCancelled();

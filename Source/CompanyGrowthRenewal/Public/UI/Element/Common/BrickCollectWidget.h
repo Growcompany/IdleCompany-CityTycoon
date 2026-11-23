@@ -18,12 +18,12 @@ class COMPANYGROWTHRENEWAL_API UBrickCollectWidget : public UUserWidget
 
 public:
 	// BurstDelayExtra = 배치 내 스태거(분출 페이즈 길이에 가산 → 전원 동시에 튀고 흡수만 순차)
-	// InLandSoundVolume = 착지음 볼륨 — 배치 간 감쇠 상태는 InGameLayerWidget 이 들고 여기로 내려줌 (인스턴스 휘발이라 자체 보관 불가)
 	UFUNCTION(BlueprintCallable, Category = "Collect")
-	void InitCollect(const FVector2D& InStartPos, const FVector2D& InTargetPos, UCanvasPanelSlot* InSlot, int32 InCollectAmount, float InBurstDelayExtra, bool bInIsLastOfBatch, int32 InBatchTotal, float InLandSoundVolume = 1.0f);
+	void InitCollect(const FVector2D& InStartPos, const FVector2D& InTargetPos, UCanvasPanelSlot* InSlot, int32 InCollectAmount, float InBurstDelayExtra, bool bInIsLastOfBatch, int32 InBatchTotal);
 
 protected:
 	virtual void NativeTick(const FGeometry& MyGeometry, float DeltaSeconds) override;
+	virtual void NativeDestruct() override;
 
 private:
 	enum class ECollectPhase : uint8
@@ -107,5 +107,4 @@ private:
 	int32 CollectAmount = 1;
 	bool bIsLastOfBatch = true;
 	int32 BatchTotal = 1;
-	float LandSoundVolume = 1.f;
 };

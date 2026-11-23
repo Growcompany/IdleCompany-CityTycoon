@@ -21,6 +21,9 @@ void UCardWidgetBase::NativeConstruct()
 
 void UCardWidgetBase::NativeDestruct()
 {
+	OnClicked().RemoveAll(this);
+	OnHovered().RemoveAll(this);
+	OnUnhovered().RemoveAll(this);
 	Super::NativeDestruct();
 }
 

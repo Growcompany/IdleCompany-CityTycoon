@@ -81,6 +81,13 @@ public:
 	static FText FitAmountToWidth(int64 Value, float AvailableWidthPx, const FSlateFontInfo& Font,
 		ENumberRoundMode FallbackRoundMode = ENumberRoundMode::Floor);
 
+	// 확률 표기 단일 출처 — 10% 이상 소수 1자리, 1% 이상 2자리, 그 아래 3자리(끝 0 제거), 0 이하 = 「―」.
+	// 작은 확률일수록 자릿수를 늘려야 0.05% 같은 값이 0% 로 뭉개져 「안 나온다」로 읽히지 않는다.
+	static FText FormatProbabilityPercent(float Percent);
+
+	// 위와 같은 규칙의 숫자부만(% 없음) — 단위를 따로 조판하는 줄용.
+	static FString FormatProbabilityNumber(float Percent);
+
 	// 소요/남은 시간 한글 표기 ("52초" / "11분 40초" / "2시간 5분"). 가장 큰 두 단위까지만.
 	// 위젯마다 흩어진 FormatDuration 사본들의 신규 표준 — 새 시간 표기는 이걸 쓸 것.
 	UFUNCTION(BlueprintPure, Category = "Util|Number")
@@ -101,10 +108,10 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Util|Color")
 	static FLinearColor GetStepColor(int32 Step);
 
-	// 분야(EProductionDiscipline 0~5) 글리프 — 같은 경로표가 세 곳에 복제되던 것을 여기로 모았다.
+	// 실제 직능 슬롯과 프로필 길이로 직원 상세 그림을 고른다. 제조 3분야는 설계/톱니/QA다.
 	// 범위 밖이면 nullptr 이라 호출부가 곧바로 아이콘을 접을 수 있다.
 	UFUNCTION(BlueprintPure, Category = "Util|UI")
-	static UTexture2D* GetDisciplineIcon(int32 SlotIdx);
+	static UTexture2D* GetDisciplineIcon(int32 SlotIdx, int32 ProfileCount = 6);
 
 	// 행/칸 위젯의 아이콘 3속성(텍스처·표시크기·슬롯패딩)을 한 번에 적용한다.
 	// 슬롯 종류를 코드가 흡수하므로 호출 위젯은 컨테이너가 HBox 든 VBox 든 같은 코드를 쓴다.

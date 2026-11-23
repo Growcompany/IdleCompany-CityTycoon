@@ -2,9 +2,11 @@
 
 #include "CoreMinimal.h"
 #include "Blueprint/UserWidget.h"
+#include "Styling/SlateBrush.h"
 #include "DrawerInfoRowWidget.generated.h"
 
 class UImage;
+class UCommonBorder;
 class UCommonTextBlock;
 class UButtonWidget;
 class USizeBox;
@@ -43,6 +45,7 @@ public:
 
 	// 빈 라인의 그림 칸(점선 + 「+」).
 	void SetEmptyPlate(bool bShow);
+	UWidget* GetActionButtonWidget() const;
 
 protected:
 	virtual void NativeConstruct() override;
@@ -78,8 +81,20 @@ protected:
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
 	TObjectPtr<UWidget> EmptyPlate;
 
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
+	TObjectPtr<UCommonBorder> RowFace;
+
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
+	TObjectPtr<UWidget> PlateCellSize;
+
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
+	TObjectPtr<UWidget> LockPlate;
+
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "DrawerInfoRow|Layout")
 	float NormalRowMinHeight = 198.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "DrawerInfoRow|Layout")
+	float OrderRowMinHeight = 160.f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "DrawerInfoRow|Layout")
 	float LockedRowMinHeight = 140.f;
@@ -89,6 +104,24 @@ protected:
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "DrawerInfoRow|Ink")
 	FSlateColor NameDimInk = FSlateColor(FLinearColor(0.266f, 0.319f, 0.423f));
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "DrawerInfoRow|Ink")
+	FSlateColor LockedNameInk = FSlateColor(FLinearColor(0.473f, 0.584f, 0.515f));
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "DrawerInfoRow|Ink")
+	FSlateColor EmptyNameInk = FSlateColor(FLinearColor(0.08f, 0.14f, 0.11f));
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "DrawerInfoRow|Ink")
+	FSlateColor NormalDetailInk = FSlateColor(FLinearColor(0.473f, 0.584f, 0.515f));
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "DrawerInfoRow|Ink")
+	FSlateColor EmptyDetailInk = FSlateColor(FLinearColor(0.30f, 0.38f, 0.33f));
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "DrawerInfoRow|Face")
+	FSlateBrush NormalRowBrush;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "DrawerInfoRow|Face")
+	FSlateBrush EmptyRowBrush;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "DrawerInfoRow|Ink")
 	FSlateColor ToneNormalInk = FSlateColor(FLinearColor(0.539f, 0.610f, 0.708f));
@@ -106,11 +139,22 @@ private:
 	void HandleActionClicked();
 	const FSlateColor& InkForTone(EDrawerRowTone Tone) const;
 	void ApplyNameInk();
+	void ApplyDetailInk();
+	void ApplyFace();
+	void ApplyAppearance();
 	void ApplyActionVisibility();
+	void ApplyActionOutline();
 
 	FDrawerRowActionEvent ActionClicked;
+	// 버튼 글자 외곽선 저작값 — 빈 줄에서 끈 외곽선을 비지 않은 줄에서 되돌릴 때 쓴다
+	bool bActionOutlineCaptured = false;
+	bool bAuthoredActionOutline = false;
+	float AuthoredActionOutlineSize = 2.f;
+	FLinearColor AuthoredActionOutlineColor = FLinearColor::Black;
 	bool bWarnedMissingBindings = false;
 	bool bLocked = false;
+	bool bEmpty = false;
+	bool bLineHeight = false;
 	bool bNameDimmed = false;
 	bool bHasAction = false;
 };

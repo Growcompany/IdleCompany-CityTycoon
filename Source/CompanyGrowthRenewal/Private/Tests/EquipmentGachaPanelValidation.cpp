@@ -182,11 +182,11 @@ struct FEquipmentGachaPanelValidation
                 const auto* Cost = PullButtons[Index] ? Cast<UTextBlock>(PullButtons[Index]->GetWidgetFromName(TEXT("CountText"))) : nullptr;
                 FEmployeeEquipmentPullQuote CostQuote;
                 Work->EquipmentManager->QuotePull(Work->CurrentBannerId, PullCounts[Index], CostQuote);
-                const FString ExpectedCost = CostQuote.AvailableTickets >= PullCounts[Index]
-                    ? FString::Printf(TEXT("×%d"), PullCounts[Index]) : FString::Printf(TEXT("%d/%d"), CostQuote.AvailableTickets, PullCounts[Index]);
-                Check(FString::Printf(TEXT("pull_%d_label"), PullCounts[Index]), Label && Label->GetText().ToString() == TEXT("뽑기"));
-                // 1·10·30 이 서로 다르게 읽히는 축은 이제 비용 칸이다
-                Check(FString::Printf(TEXT("pull_%d_keeps_distinct_cost"), PullCounts[Index]), Cost && Cost->GetText().ToString() == ExpectedCost);
+                const FString ExpectedCost = FString::Printf(TEXT("보유 %s/%d"),
+                    *FText::AsNumber(CostQuote.AvailableTickets).ToString(), PullCounts[Index]);
+                const FString ExpectedLabel = FString::Printf(TEXT("%d회 뽑기"), PullCounts[Index]);
+                Check(FString::Printf(TEXT("pull_%d_label"), PullCounts[Index]), Label && Label->GetText().ToString() == ExpectedLabel);
+                Check(FString::Printf(TEXT("pull_%d_owned"), PullCounts[Index]), Cost && Cost->GetText().ToString() == ExpectedCost);
             }
             Capture(); Stage = 1; break;
         }

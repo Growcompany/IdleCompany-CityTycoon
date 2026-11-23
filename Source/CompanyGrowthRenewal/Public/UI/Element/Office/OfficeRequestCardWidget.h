@@ -17,7 +17,6 @@ class UMaterialInstanceDynamic;
 class UWidget;
 class UTexture2D;
 class UCommonButtonStyle;
-class UStatRowWidget;
 class UItemTooltipWidget;
 
 // 카드 선택 시
@@ -65,9 +64,28 @@ protected:
 
 	// ── 상시 6칸 전망 (카드 본문) ──
 	// 칸 순서 = EProductionDiscipline(기획/개발/그래픽/사운드/서버/QA) 고정 — 축이 기획안마다 같아야 실루엣으로 비교된다.
-	// 판정 밴드를 없앤 뒤 카드의 항상 보이는 주 콘텐츠. 스타일은 WBP baked, C++는 팀 점수·예상 달성률·의미색만 주입.
+	// 판정 밴드를 없앤 뒤 카드의 항상 보이는 주 콘텐츠. 스타일은 WBP baked, C++는 분야 그림·예상 달성률·의미색만 주입.
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
 	UBorder* DevPlate;
+
+	// 분야 그림 — 출시 결과 화면과 같은 글리프. 안 쓰는 분야는 DevIconInactiveOpacity 로 흐리게
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
+	UImage* Img_DevIcon1;
+
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
+	UImage* Img_DevIcon2;
+
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
+	UImage* Img_DevIcon3;
+
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
+	UImage* Img_DevIcon4;
+
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
+	UImage* Img_DevIcon5;
+
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
+	UImage* Img_DevIcon6;
 
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
 	UProgressBar* DevBar1;
@@ -105,6 +123,25 @@ protected:
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
 	UCommonTextBlock* Text_DevVal6;
 
+	// 수치 옆 작은 「%」(WBP 정적 글자) — 수치가 줄표(―)인 칸에선 접는다
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
+	UCommonTextBlock* Text_DevPct1;
+
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
+	UCommonTextBlock* Text_DevPct2;
+
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
+	UCommonTextBlock* Text_DevPct3;
+
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
+	UCommonTextBlock* Text_DevPct4;
+
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
+	UCommonTextBlock* Text_DevPct5;
+
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
+	UCommonTextBlock* Text_DevPct6;
+
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
 	UCommonTextBlock* Text_DevName1;
 
@@ -134,6 +171,20 @@ protected:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Style|Color")
 	FLinearColor OutlookInactiveColor = FLinearColor(0.03f, 0.012f, 0.003f, 0.40f);
 
+	// 분야 이름은 판정색을 받지 않는다 — 필요/안 씀만 구분해야 빨강·초록이 수치에만 남는다
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Style|Color")
+	FLinearColor DevNameInkActive = FLinearColor::FromSRGBColor(FColor(0x2B, 0x37, 0x46));
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Style|Color")
+	FLinearColor DevNameInkInactive = FLinearColor::FromSRGBColor(FColor(0x5A, 0x6B, 0x7D));
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Style|Color")
+	float DevIconInactiveOpacity = 0.55f;
+
+	// 통과 칸 수치·「%」 잉크 — 바 채움(OutlookPassColor)은 밝은 초록이라 글자엔 더 진한 초록을 따로 쓴다
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Style|Color")
+	FLinearColor DevValueInkPass = FLinearColor::FromSRGBColor(FColor(0x15, 0x70, 0x3D));
+
 	// 착수 CTA — 통과=초록「개발 시작」, 미달=회색「그래도 개발」로 라벨+스타일만 갈아끼운다(한 버튼 3상태)
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
 	UButtonWidget* AcceptButton;
@@ -147,13 +198,16 @@ protected:
 	TSoftClassPtr<UCommonButtonStyle> AcceptStyle_Fail = TSoftClassPtr<UCommonButtonStyle>(
 		FSoftClassPath(TEXT("/Game/CompanyGrowth/UI/CommonStyle/Button/CUI_Style2_Btn_Gray.CUI_Style2_Btn_Gray_C")));
 
-	// ── 수익/운영 스탯행 (UIE_StatRow) — 이름은 WBP DefaultStatName, C++는 값만 주입 ──
-	// WBP 기본 Collapsed 라 표시 시점에 Visible 로 올린다
+	// ── 운영 시간·예상 수익 — 그림·라벨은 WBP 정적 글자, C++는 값 글자만 주입 ──
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
-	UStatRowWidget* Text_OperationTime;
+	UCommonTextBlock* Text_OperationTimeValue;
 
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
-	UStatRowWidget* Text_RevenueRange;
+	UCommonTextBlock* Text_RevenueValue;
+
+	// 두 줄을 감싼 판 — 수익 i 표시가 가리키는 6칸과 같은 툴팁을 판 어디를 눌러도 연다
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
+	UBorder* RowsPanel;
 
 	// 프로젝트명 (피치: 웰 아래 대표 타이틀)
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
@@ -239,10 +293,10 @@ private:
 	// 직능 산식 단일 출처 — 목표/예상/달성률/색을 한 번만 계산한다
 	void ComputeDisciplineOutlook(const FProjectBoardSlot& SlotData, FDisciplineOutlook& Out) const;
 
-	// 한 칸의 값 텍스트 = 기준 대비 달성률(%). CachedOutlook 을 읽는다.
+	// 한 칸의 값 텍스트 = 기준 대비 달성률 숫자(「%」는 Text_DevPctN 몫). CachedOutlook 을 읽는다.
 	FText FormatOutlookCellValue(int32 SlotIdx) const;
 
-	// 6칸 플레이트 탭 → 직능별 예상/요구 팝오버 툴팁(UIE_ItemTooltip)을 누른 지점에 띄운다
+	// 6칸 판·수익 줄 탭 → 「현재 팀 예상」 팝오버 툴팁(UIE_ItemTooltip)을 누른 지점에 띄운다
 	UFUNCTION()
 	FEventReply HandleDevPlateClicked(FGeometry MyGeometry, const FPointerEvent& MouseEvent);
 

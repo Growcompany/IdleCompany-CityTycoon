@@ -2,6 +2,7 @@
 #include "Data/GameSaveData.h"
 #include "Data/RankingData.h"
 #include "Manager/RankingManagerSubsystem.h"
+#include "Manager/CityAcquisitionManager.h"
 #include "JsonObjectConverter.h"
 #include "Kismet/GameplayStatics.h"
 #include "UObject/StrongObjectPtr.h"
@@ -78,6 +79,36 @@ bool FBuildingLifetimeRevenuePersistenceTest::RunTest(const FString& Parameters)
 	FCitySnapshotBuilding Unrecorded;
 	TestTrue(TEXT("Snapshot without revenue is valid"), FJsonObjectConverter::JsonObjectStringToUStruct(TEXT("{}"), &Unrecorded));
 	TestEqual(TEXT("Missing revenue uses zero, not inferred project income"), Unrecorded.LifetimeRevenueEarned, 0.0);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCitySnapshotClearedCompaniesTest,
+	"CGR.Ranking.Snapshot.ClearedCompanies",
+	EAutomationTestFlags::ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FCitySnapshotClearedCompaniesTest::RunTest(const FString& Parameters)
+{
+	FGameSaveData Game;
+	Game.CityAcq.Add(3).State = static_cast<uint8>(EAcqState::Cleared);
+	Game.CityAcq.Add(5).State = static_cast<uint8>(EAcqState::Milking);
+	Game.CityAcq.Add(7).State = static_cast<uint8>(EAcqState::Cleared);
+	Game.CityAcq.Add(9).State = static_cast<uint8>(EAcqState::Depleted);
+
+	FCitySnapshot Snapshot = URankingManagerSubsystem::BuildCitySnapshotFromSave(Game);
+	Snapshot.ClearedCompanyKeys.Sort();
+	TestEqual(TEXT("Only demolished occupants are hidden for visitors"), Snapshot.ClearedCompanyKeys, TArray<int32>{3, 7});
+
+	FString Json;
+	TestTrue(TEXT("Serialize snapshot"), FJsonObjectConverter::UStructToJsonObjectString(Snapshot, Json));
+	FCitySnapshot Decoded;
+	TestTrue(TEXT("Deserialize snapshot"), FJsonObjectConverter::JsonObjectStringToUStruct(Json, &Decoded));
+	Decoded.ClearedCompanyKeys.Sort();
+	TestEqual(TEXT("Cleared keys survive the upload format"), Decoded.ClearedCompanyKeys, TArray<int32>{3, 7});
+
+	FCitySnapshot Legacy;
+	TestTrue(TEXT("Snapshot uploaded before the field still decodes"),
+		FJsonObjectConverter::JsonObjectStringToUStruct(TEXT("{\"version\":1,\"buildings\":[]}"), &Legacy));
+	TestEqual(TEXT("Legacy snapshot hides no occupants"), Legacy.ClearedCompanyKeys.Num(), 0);
 	return true;
 }
 #endif

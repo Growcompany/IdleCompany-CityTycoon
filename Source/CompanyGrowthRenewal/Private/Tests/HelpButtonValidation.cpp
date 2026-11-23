@@ -68,10 +68,8 @@ namespace
 		{ EWidgetType::CityCompanyManage, TEXT("CityCompanyManage") },
 
 		// 패널 헤더의 도움말 버튼 배치를 확인한다.
-		{ EWidgetType::TraitGachaProbabilityPanel,    TEXT("TraitGachaProbability")    },
-		{ EWidgetType::EmployeeGachaProbabilityPanel, TEXT("EmployeeGachaProbability") },
-		{ EWidgetType::FactoryPanel,                  TEXT("Factory")                  },
-		{ EWidgetType::ProductSellModal,              TEXT("ProductSell")              },
+		{ EWidgetType::FactoryPanel,     TEXT("Factory")     },
+		{ EWidgetType::ProductSellModal, TEXT("ProductSell") },
 	};
 
 	const TCHAR* ModeName(EHelpMode Mode)

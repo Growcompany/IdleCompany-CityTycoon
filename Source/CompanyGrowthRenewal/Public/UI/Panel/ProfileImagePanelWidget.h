@@ -72,6 +72,7 @@ private:
 	void OnBackgroundClicked();
 
 	void BuildTileGrid();
+	void ClearTiles();
 	void RefreshPreview(int32 ImageID);
 	void ApplyProfileImage(int32 ImageID);
 };

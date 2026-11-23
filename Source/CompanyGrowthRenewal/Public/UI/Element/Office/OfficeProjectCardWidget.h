@@ -7,10 +7,8 @@
 class UButtonWidget;
 class UIconCardWidget;
 class UStatRowWidget;
-class UWidgetSwitcher;
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnStartButtonClicked, int32, ProjectIndex);
-DECLARE_DYNAMIC_MULTICAST_DELEGATE(FOnStopOperationClicked);
 
 /**
  * 프로젝트 카드 위젯
@@ -27,10 +25,6 @@ public:
 	// 도전하기(StartButton) 클릭 이벤트
 	UPROPERTY(BlueprintAssignable, Category = "Project")
 	FOnStartButtonClicked OnStartButtonClicked;
-
-	// 운영종료 버튼 클릭 이벤트
-	UPROPERTY(BlueprintAssignable, Category = "Project")
-	FOnStopOperationClicked OnStopOperationClicked;
 
 	// 프로젝트 인덱스로 데이터 설정 (1부터 시작)
 	UFUNCTION(BlueprintCallable, Category = "Project")
@@ -52,18 +46,6 @@ public:
 	// Step별 StatRow 위젯 반환 (ScoreOrb 타겟 좌표용)
 	UWidget* GetStepWidget(int32 StepNumber) const;
 
-	// 운영 모드 전환 (CardSwitcher index 1)
-	UFUNCTION(BlueprintCallable, Category = "Project")
-	void SwitchToOperationMode(float RevenuePerSec, int64 TotalRevenue, const FString& QualityGradeStr);
-
-	// 스테이지 모드 전환 (CardSwitcher index 0)
-	UFUNCTION(BlueprintCallable, Category = "Project")
-	void SwitchToStageMode();
-
-	// 운영 정보 갱신 (수익/초, 총수익, 등급)
-	UFUNCTION(BlueprintCallable, Category = "Project")
-	void UpdateOperationInfo(float RevenuePerSec, int64 TotalRevenue, const FString& QualityGradeStr);
-
 	// 타이틀 텍스트 설정 (수주: 클라이언트명, 자체개발: "현재 프로젝트" 등)
 	UFUNCTION(BlueprintCallable, Category = "Project")
 	void SetTitle(const FText& TitleText);
@@ -72,30 +54,12 @@ protected:
 	virtual void NativeConstruct() override;
 	virtual void NativeDestruct() override;
 
-	// Stage/Operation 패널 전환 (index 0=Stage, index 1=Operation)
-	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
-	UWidgetSwitcher* CardSwitcher;
-
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
 	UIconCardWidget* UI_ProjectImageCard;
 
 	// 상단 타이틀 (수주 클라이언트명/자체개발 라벨)
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
 	UButtonWidget* TitleButton;
-
-	// === 운영 모드 위젯 ===
-
-	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
-	UStatRowWidget* UIE_QualityGrade;
-
-	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
-	UStatRowWidget* UIE_RevenuePerSec;
-
-	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
-	UStatRowWidget* UIE_TotalRevenue;
-
-	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
-	UButtonWidget* StopOperationButton;
 
 	// 단계별 StatRow (기획, 개발, QA, 출시)
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
@@ -119,7 +83,4 @@ private:
 
 	UFUNCTION()
 	void OnStartBtnClicked();
-
-	UFUNCTION()
-	void OnStopOperationBtnClicked();
 };

@@ -4,12 +4,14 @@
 
 #include "Data/CloudAuthRetryState.h"
 #include "Data/CloudEconomyData.h"
+#include "Global/CGDevSettings.h"
 #include "Manager/AttendanceSubsystem.h"
 #include "Manager/BuildingSkinManagerSubsystem.h"
 #include "Manager/BuildingTraitManagerSubsystem.h"
 #include "Manager/CityAcquisitionManager.h"
 #include "Manager/CloudEconomySubsystem.h"
 #include "Manager/EmployeeManager.h"
+#include "Manager/FirebaseAuthSubsystem.h"
 #include "Manager/OfficeStageProgressManager.h"
 #include "Manager/TradePort.h"
 #include "Manager/ItemInventoryManager.h"
@@ -20,6 +22,8 @@
 #include "Enum/OfficeExpansionType.h"
 #include "Table/CloudErrorTextTable.h"
 #include "Utils/CloudHttp.h"
+#include "Data/GameSaveData.h"
+#include "Kismet/GameplayStatics.h"
 
 #include "Dom/JsonObject.h"
 #include "Engine/GameInstance.h"
@@ -150,7 +154,7 @@ bool FCloudErrorCodeMapTest::RunTest(const FString& Parameters)
 		FCloudErrorTextRules::Resolve(Blank, CloudErr::Maintenance).ToString(), Default.ToString());
 
 	// 부록 A 전 코드가 문구를 얻는다(등록 or 폴백) + 코드 문자열 규약
-	TestEqual(TEXT("부록 A 코드 개수"), CloudErr::AllCodes().Num(), 28);
+	TestEqual(TEXT("부록 A 코드 개수"), CloudErr::AllCodes().Num(), 31);
 	TSet<FName> Seen;
 	for (const FName Code : CloudErr::AllCodes())
 	{
@@ -575,7 +579,7 @@ bool FCloudSkinTraitContractTest::RunTest(const FString& Parameters)
 
 	TestEqual(TEXT("스킨 소모 reason"), USkin::GetPullConsumeReason().ToString(), FString(TEXT("skin.pull")));
 	TestEqual(TEXT("특성 소모 reason"), UTrait::GetPullConsumeReason().ToString(), FString(TEXT("trait.pull")));
-	// 구 이름 gacha.trait 은 실체(UnlockSlotWithDiamond)와 달라 폐기됐다 ― 되살아나면 서버가 400 을 준다
+	// 구 이름 gacha.trait 은 실체(슬롯 다이아 해금)와 달라 폐기됐다 ― 되살아나면 서버가 400 을 준다
 	TestEqual(TEXT("특성 슬롯해금 reason"), UTrait::GetSlotUnlockSpendReason().ToString(), FString(TEXT("trait.slotUnlock")));
 
 	// items 허용목록 미러 ― EItemType 식별자가 그대로 직렬화된다(표시명이 아니다)
@@ -844,7 +848,7 @@ bool FCloudBlockStateTest::RunTest(const FString& Parameters)
 	// 세 상태가 서로 다른 문구를 낸다 ― 같으면 분기 미구현이다
 	TMap<FName, FText> Texts;
 	Texts.Add(FCloudErrorTextRules::DefaultCode(), FText::FromString(TEXT("잠시 후 다시 시도해 주세요.")));
-	Texts.Add(CloudErr::Forbidden, FText::FromString(TEXT("이용이 제한된 계정입니다.")));
+	Texts.Add(CloudErr::Forbidden, FText::FromString(TEXT("이 계정으로는 지금 서버를 이용할 수 없습니다.")));
 
 	const FText SyncMsg = UCE::BlockStateMessage(ECloudBlockState::Syncing, FText::GetEmpty());
 	const FText RetryMsg = UCE::BlockStateMessage(ECloudBlockState::RetryPending, FText::GetEmpty());
@@ -866,6 +870,9 @@ bool FCloudBlockStateTest::RunTest(const FString& Parameters)
 	// "동기화 중" 이 영구 차단 문구에 섞이면 멈춘 상태를 진행 중으로 오독시킨다
 	TestFalse(TEXT("영구 차단에 동기화 문구가 섞이지 않는다"),
 		ForbidMsg.ToString().Contains(TEXT("동기화 중")));
+	// 코드 문구(DT_CloudErrorText FORBIDDEN) 뒤에 고객센터 안내가 붙는다 ― 코드 문구가 같은 안내를 또 담으면 두 번 읽힌다
+	TestEqual(TEXT("고객센터 안내는 한 번만"),
+		ForbidMsg.ToString().Find(TEXT("고객센터")), ForbidMsg.ToString().Find(TEXT("고객센터"), ESearchCase::CaseSensitive, ESearchDir::FromEnd));
 	// DT 부재에서도 빈 문구가 아니다(LastResort 로 떨어진다)
 	TestFalse(TEXT("코드 문구가 없어도 영구 차단 안내가 비지 않는다"),
 		UCE::BlockStateMessage(ECloudBlockState::PermanentlyBlocked, FText::GetEmpty()).IsEmpty());
@@ -938,9 +945,578 @@ bool FCloudUiSpendContractTest::RunTest(const FString& Parameters)
 	Cloud->EndPendingAction(RightKey);
 	TestFalse(TEXT("해제 후 진행 중이 아니다"), Cloud->IsActionPending(LeftKey));
 
-	// 룩박스 지출(lootbox.purchase)은 이 단위에서 옮기지 않았다 ― 담당 매니저가 없어 보고로 돌렸다.
-	// 서버 reason 은 이미 등록돼 있고 접점 함수/PurchasePrice 리터럴이 생성기 앵커라 그대로 남아 있다.
+	return true;
+}
 
+// ============================================================================
+// 직접 지출 opId 재사용 ― 미확정으로 끝난 지출을 다시 누르면 같은 opId 로 보내 이중 차감을 막는다
+// ============================================================================
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCloudSpendOpIdReuseTest, "CGR.Cloud.SpendOpIdReuse",
+	EAutomationTestFlags::ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FCloudSpendOpIdReuseTest::RunTest(const FString& Parameters)
+{
+	using UCE = UCloudEconomySubsystem;
+
+	auto MakeResult = [](bool bOk, int32 HttpStatus, FName Code, bool bReplayed = false)
+	{
+		FCloudOpResult Result;
+		Result.bOk = bOk;
+		Result.HttpStatus = HttpStatus;
+		Result.Code = Code;
+		Result.bReplayed = bReplayed;
+		Result.OpId = TEXT("11111111-2222-3333-4444-555555555555");
+		return Result;
+	};
+
+	// ── 같은 행동 키: 계정·통화·reason·meta. meta 를 담은 순서는 상관없다(서버 지문도 키를 정렬한다)
+	FCloudMeta SlotMeta;
+	SlotMeta.Add(TEXT("buildingIndex"), FCloudMetaValue::FromInt(4));
+	SlotMeta.Add(TEXT("slotIndex"), FCloudMetaValue::FromInt(2));
+	FCloudMeta SlotMetaReordered;
+	SlotMetaReordered.Add(TEXT("slotIndex"), FCloudMetaValue::FromInt(2));
+	SlotMetaReordered.Add(TEXT("buildingIndex"), FCloudMetaValue::FromInt(4));
+	FCloudMeta OtherSlotMeta;
+	OtherSlotMeta.Add(TEXT("buildingIndex"), FCloudMetaValue::FromInt(4));
+	OtherSlotMeta.Add(TEXT("slotIndex"), FCloudMetaValue::FromInt(3));
+	FCloudMeta StringSlotMeta;
+	StringSlotMeta.Add(TEXT("buildingIndex"), FCloudMetaValue::FromString(TEXT("4")));
+	StringSlotMeta.Add(TEXT("slotIndex"), FCloudMetaValue::FromInt(2));
+
+	const FName Reason(TEXT("trait.slotUnlock"));
+	const FString Key = UCE::BuildSpendReuseKey(TEXT("PID1"), CloudCurrency::Diamond, Reason, SlotMeta);
+	TestEqual(TEXT("meta 순서가 달라도 같은 행동"),
+		UCE::BuildSpendReuseKey(TEXT("PID1"), CloudCurrency::Diamond, Reason, SlotMetaReordered), Key);
+	TestNotEqual(TEXT("다른 슬롯은 다른 행동"),
+		UCE::BuildSpendReuseKey(TEXT("PID1"), CloudCurrency::Diamond, Reason, OtherSlotMeta), Key);
+	TestNotEqual(TEXT("meta 값의 종류가 다르면 다른 행동(서버 지문도 다르다)"),
+		UCE::BuildSpendReuseKey(TEXT("PID1"), CloudCurrency::Diamond, Reason, StringSlotMeta), Key);
+	TestNotEqual(TEXT("다른 계정은 다른 행동"),
+		UCE::BuildSpendReuseKey(TEXT("PID2"), CloudCurrency::Diamond, Reason, SlotMeta), Key);
+	TestNotEqual(TEXT("다른 reason 은 다른 행동"),
+		UCE::BuildSpendReuseKey(TEXT("PID1"), CloudCurrency::Diamond, FName(TEXT("city.skipRecovery")), SlotMeta), Key);
+	TestNotEqual(TEXT("meta 가 없는 지출과도 갈린다"),
+		UCE::BuildSpendReuseKey(TEXT("PID1"), CloudCurrency::Diamond, Reason, FCloudMeta()), Key);
+
+	// 지출 키와 소모 키는 한 세이브 배열에 섞여도 겹치지 않는다
+	const FString ConsumeKey = UCE::BuildConsumeReuseKey(TEXT("PID1"), FName(TEXT("recruit.pull")), FName(TEXT("RecruitTicketNormal")));
+	TestNotEqual(TEXT("소모 키는 지출 키와 다르다"), ConsumeKey, Key);
+	TestNotEqual(TEXT("다른 아이템은 다른 소모"),
+		UCE::BuildConsumeReuseKey(TEXT("PID1"), FName(TEXT("recruit.pull")), FName(TEXT("RecruitTicketAdvanced"))), ConsumeKey);
+	TestNotEqual(TEXT("다른 계정은 다른 소모"),
+		UCE::BuildConsumeReuseKey(TEXT("PID2"), FName(TEXT("recruit.pull")), FName(TEXT("RecruitTicketNormal"))), ConsumeKey);
+
+	const FString OpA = TEXT("aaaaaaaa-0000-0000-0000-000000000001");
+	const FString OpB = TEXT("bbbbbbbb-0000-0000-0000-000000000002");
+	const int64 Now = 1762650000;
+	TArray<FCloudUnresolvedOp> Records;
+	const TSet<FString> NoneInFlight;
+
+	// ── 기억이 없으면 새 opId
+	TestTrue(TEXT("처음 요청은 재사용할 opId 가 없다"), UCE::ClaimUnresolvedOp(Records, NoneInFlight, Key, 150).IsEmpty());
+
+	// ── 처리 여부 모름 → 기억 → 같은 금액으로 다시 누르면 같은 opId. 기억은 응답이 정할 때까지 남는다
+	for (const int32 Status : { 0, 401, 403, 408, 429, 500, 503 })
+	{
+		Records.Reset();
+		TestEqual(*FString::Printf(TEXT("HTTP %d 미확정은 새로 기억한다"), Status),
+			UCE::RecordUnresolvedOutcome(Records, Key, OpA, 150, MakeResult(false, Status, CloudErr::Internal), Now),
+			ECloudUnresolvedOpChange::Remembered);
+		TestEqual(*FString::Printf(TEXT("HTTP %d 뒤 같은 행동은 같은 opId"), Status),
+			UCE::ClaimUnresolvedOp(Records, NoneInFlight, Key, 150), OpA);
+		TestEqual(TEXT("다시 보낼 opId 를 골라도 기억은 남는다 ― 재전송 중에 앱이 꺼져도 다음 실행이 같은 opId 로 보낸다"), Records.Num(), 1);
+	}
+
+	// ── 나가 있는 opId 는 두 번째 요청에 싣지 않는다(둘 다 성공하면 한 번 치르고 효과가 두 번)
+	TSet<FString> InFlight;
+	InFlight.Add(OpA);
+	TestTrue(TEXT("같은 opId 가 나가 있으면 새 opId"), UCE::ClaimUnresolvedOp(Records, InFlight, Key, 150).IsEmpty());
+	TestEqual(TEXT("나가 있는 기억은 그대로"), Records.Num(), 1);
+
+	// ── 같은 opId 의 재미확정은 처음 기억한 시각을 지킨다(서버 영수증은 첫 처리 때 생겼을 수 있다)
+	TestEqual(TEXT("같은 opId·같은 금액의 재미확정은 바뀐 것이 없다"),
+		UCE::RecordUnresolvedOutcome(Records, Key, OpA, 150, MakeResult(false, 0, CloudErr::Internal), Now + 3600),
+		ECloudUnresolvedOpChange::None);
+	TestEqual(TEXT("처음 기억한 시각 유지"), Records[0].RecordedUnix, Now);
+
+	// ── 금액이 바뀌면 같은 opId 를 쓰지 않는다(같은 opId 에 다른 바디 = 409 OP_ID_MISMATCH).
+	//    옛 기억은 지우지 않는다 ― 서버가 이미 차감했을 수 있어, 같은 금액의 재요청 또는 결제 상태 조회가 그 결제를 정리한다
+	TestTrue(TEXT("금액이 다르면 새 opId"), UCE::ClaimUnresolvedOp(Records, NoneInFlight, Key, 200).IsEmpty());
+	TestEqual(TEXT("금액이 다른 요청은 옛 기억을 지우지 않는다"), Records.Num(), 1);
+	const FString OpC = TEXT("cccccccc-0000-0000-0000-000000000005");
+	TestTrue(TEXT("새 금액의 요청은 보내기 전에 따로 기억한다"), UCE::RememberOutgoingOp(Records, Key, OpC, 200, Now + 10));
+	TestFalse(TEXT("같은 opId 는 두 번 기억하지 않는다"), UCE::RememberOutgoingOp(Records, Key, OpC, 200, Now + 20));
+	TestEqual(TEXT("같은 행동의 두 금액이 따로 남는다"), Records.Num(), 2);
+	TestEqual(TEXT("150 은 옛 opId"), UCE::ClaimUnresolvedOp(Records, NoneInFlight, Key, 150), OpA);
+	TestEqual(TEXT("200 은 새 opId"), UCE::ClaimUnresolvedOp(Records, NoneInFlight, Key, 200), OpC);
+	TestEqual(TEXT("새 금액의 확정은 그 opId 만 지운다"),
+		UCE::RecordUnresolvedOutcome(Records, Key, OpC, 200, MakeResult(true, 200, NAME_None), Now + 30),
+		ECloudUnresolvedOpChange::Forgotten);
+	TestEqual(TEXT("옛 금액의 기억은 남는다"), UCE::ClaimUnresolvedOp(Records, NoneInFlight, Key, 150), OpA);
+	Records.Reset();
+
+	// ── 보내기 전에 남긴 기억은 응답이 미확정이어도 그대로(처음 기억한 시각 유지), 성공·확정 거절이 지운다
+	TestTrue(TEXT("보내기 전 기억"), UCE::RememberOutgoingOp(Records, Key, OpA, 150, Now));
+	TestEqual(TEXT("보낸 opId 의 미확정은 바뀐 것이 없다"),
+		UCE::RecordUnresolvedOutcome(Records, Key, OpA, 150, MakeResult(false, 0, CloudErr::Internal), Now + 600),
+		ECloudUnresolvedOpChange::None);
+	TestEqual(TEXT("보내기 직전 시각을 지킨다"), Records[0].RecordedUnix, Now);
+	Records.Reset();
+
+	// ── 대상(Scope) ― meta 에 대상이 없는 지출(확장·컨티뉴)은 대상별로 갈린다. 바디·서버 지문은 그대로라 키에만 있다
+	FCloudMeta ExpandMeta;
+	ExpandMeta.Add(TEXT("direction"), FCloudMetaValue::FromInt(1));
+	const FName ExpandReason(TEXT("office.expand"));
+	const FString BuildingThree = UCE::BuildSpendReuseKey(TEXT("PID1"), CloudCurrency::Diamond, ExpandReason, ExpandMeta, TEXT("building:3"));
+	TestNotEqual(TEXT("다른 건물의 같은 방향 확장은 다른 행동"), BuildingThree,
+		UCE::BuildSpendReuseKey(TEXT("PID1"), CloudCurrency::Diamond, ExpandReason, ExpandMeta, TEXT("building:4")));
+	TestEqual(TEXT("같은 건물은 같은 행동"), BuildingThree,
+		UCE::BuildSpendReuseKey(TEXT("PID1"), CloudCurrency::Diamond, ExpandReason, ExpandMeta, TEXT("building:3")));
+	TestNotEqual(TEXT("대상이 없는 키와도 갈린다"), BuildingThree,
+		UCE::BuildSpendReuseKey(TEXT("PID1"), CloudCurrency::Diamond, ExpandReason, ExpandMeta));
+	UCE::RecordUnresolvedOutcome(Records, BuildingThree, OpA, 55, MakeResult(false, 0, CloudErr::Internal), Now);
+	TestTrue(TEXT("다른 건물의 같은 금액 확장은 앞선 건물의 opId 를 쓰지 않는다"), UCE::ClaimUnresolvedOp(Records, NoneInFlight,
+		UCE::BuildSpendReuseKey(TEXT("PID1"), CloudCurrency::Diamond, ExpandReason, ExpandMeta, TEXT("building:4")), 55).IsEmpty());
+	TestEqual(TEXT("같은 건물의 재요청은 그 opId"), UCE::ClaimUnresolvedOp(Records, NoneInFlight, BuildingThree, 55), OpA);
+	Records.Reset();
+
+	// ── 성공·확정 거절은 그 opId 의 기억을 지운다
+	UCE::RecordUnresolvedOutcome(Records, Key, OpA, 150, MakeResult(false, 503, CloudErr::Internal), Now);
+	TestEqual(TEXT("성공(리플레이 포함)은 기억을 지운다"),
+		UCE::RecordUnresolvedOutcome(Records, Key, OpA, 150, MakeResult(true, 200, NAME_None, /*bReplayed=*/true), Now),
+		ECloudUnresolvedOpChange::Forgotten);
+	TestEqual(TEXT("지운 뒤 비었다"), Records.Num(), 0);
+	UCE::RecordUnresolvedOutcome(Records, Key, OpB, 150, MakeResult(false, 0, CloudErr::Internal), Now);
+	UCE::RecordUnresolvedOutcome(Records, Key, OpB, 150, MakeResult(false, 409, CloudErr::InsufficientFunds), Now);
+	TestEqual(TEXT("잔액 부족 확정 거절은 기억을 지운다"), Records.Num(), 0);
+	UCE::RecordUnresolvedOutcome(Records, Key, OpB, 150, MakeResult(false, 0, CloudErr::Internal), Now);
+	UCE::RecordUnresolvedOutcome(Records, Key, OpB, 150, MakeResult(false, 409, CloudErr::OpIdMismatch), Now);
+	TestEqual(TEXT("OP_ID_MISMATCH 도 확정 거절 ― 같은 opId 를 계속 붙들지 않는다"), Records.Num(), 0);
+
+	// ── 다른 opId 의 확정은 이 기억을 지우지 않는다(같은 행동의 새 요청이 먼저 끝난 경우)
+	UCE::RecordUnresolvedOutcome(Records, Key, OpA, 150, MakeResult(false, 0, CloudErr::Internal), Now);
+	TestEqual(TEXT("다른 opId 의 성공은 기억을 건드리지 않는다"),
+		UCE::RecordUnresolvedOutcome(Records, Key, OpB, 150, MakeResult(true, 200, NAME_None), Now),
+		ECloudUnresolvedOpChange::None);
+	TestEqual(TEXT("기억 유지"), UCE::ClaimUnresolvedOp(Records, NoneInFlight, Key, 150), OpA);
+	Records.Reset();
+
+	// ── 행동별로 독립: 다른 슬롯의 미확정이 이 슬롯 opId 로 새지 않는다
+	const FString OtherKey = UCE::BuildSpendReuseKey(TEXT("PID1"), CloudCurrency::Diamond, Reason, OtherSlotMeta);
+	UCE::RecordUnresolvedOutcome(Records, OtherKey, OpB, 150, MakeResult(false, 0, CloudErr::Internal), Now);
+	TestTrue(TEXT("다른 행동의 기억은 쓰지 않는다"), UCE::ClaimUnresolvedOp(Records, NoneInFlight, Key, 150).IsEmpty());
+	TestEqual(TEXT("다른 행동의 기억은 그대로"), UCE::ClaimUnresolvedOp(Records, NoneInFlight, OtherKey, 150), OpB);
+
+	// ── 호출부 결과: 다시 보낸 요청의 리플레이 성공은 첫 확정이다(앞선 시도는 효과를 적용하지 않았다)
+	const FCloudOpResult Replayed = MakeResult(true, 200, NAME_None, /*bReplayed=*/true);
+	TestFalse(TEXT("재전송 리플레이는 bReplayed 를 내린다"), UCE::ResolveResentResultForCaller(Replayed, /*bResent=*/true).bReplayed);
+	TestTrue(TEXT("재전송 리플레이도 성공"), UCE::ResolveResentResultForCaller(Replayed, /*bResent=*/true).bOk);
+	TestTrue(TEXT("새 opId 의 리플레이 표시는 그대로(가챠는 RNG 를 다시 돌리지 않는다)"),
+		UCE::ResolveResentResultForCaller(Replayed, /*bResent=*/false).bReplayed);
+	const FCloudOpResult ReplayedFailure = MakeResult(false, 409, CloudErr::BalanceOverflow, /*bReplayed=*/true);
+	TestTrue(TEXT("실패는 손대지 않는다"), UCE::ResolveResentResultForCaller(ReplayedFailure, /*bResent=*/true).bReplayed);
+
+	// ── 경제 잠금으로 요청 전에 거절된 지출·소모는 기억하지 않는다(opId 를 만들지도 않았다)
+	UGameInstance* TestInstance = NewObject<UGameInstance>();
+	UCloudEconomySubsystem* Economy = NewObject<UCloudEconomySubsystem>(TestInstance);
+	int32 Calls = 0;
+	UCloudEconomySubsystem::FOnCloudOp Done;
+	Done.BindLambda([&Calls](const FCloudOpResult&) { ++Calls; });
+	Economy->RequestSpend(CloudCurrency::Diamond, 30, FName(TEXT("gacha.recruit.advanced")), FCloudMeta(), Done);
+	Economy->RequestConsume(FName(TEXT("recruit.pull")), FName(TEXT("RecruitTicketNormal")), 1, Done);
+	TestEqual(TEXT("잠금 거절은 요청마다 즉시 1회"), Calls, 2);
+	TestEqual(TEXT("잠금 거절은 기억을 남기지 않는다"), Economy->GetUnresolvedOpCount(), 0);
+	TestFalse(TEXT("잠금 거절은 나가 있는 요청을 남기지 않는다(방문 진입을 막지 않는다)"), Economy->HasEconomyRequestInFlight());
+
+	return true;
+}
+
+// ============================================================================
+// 미확정 지출·소모 기억 ― 앱을 다시 켜도(세이브 왕복) 같은 opId 로 다시 보낸다
+// ============================================================================
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCloudUnresolvedOpPersistenceTest, "CGR.Cloud.UnresolvedOpPersistence",
+	EAutomationTestFlags::ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FCloudUnresolvedOpPersistenceTest::RunTest(const FString& Parameters)
+{
+	using UCE = UCloudEconomySubsystem;
+
+	FCloudOpResult Timeout;
+	Timeout.bOk = false;
+	Timeout.HttpStatus = 0;
+	Timeout.Code = CloudErr::Internal;
+
+	const int64 Now = 1762650000;
+	const FString SpendOp = TEXT("cccccccc-0000-0000-0000-000000000003");
+	const FString ConsumeOp = TEXT("dddddddd-0000-0000-0000-000000000004");
+	FCloudMeta ExpandMeta;
+	ExpandMeta.Add(TEXT("direction"), FCloudMetaValue::FromInt(1));
+	const FString SpendKey = UCE::BuildSpendReuseKey(TEXT("PID1"), CloudCurrency::Diamond, FName(TEXT("office.expand")), ExpandMeta);
+	const FString ConsumeKey = UCE::BuildConsumeReuseKey(TEXT("PID1"), FName(TEXT("skin.pull")), FName(TEXT("SkinTicketNormal")));
+
+	// ── 이전 실행: 지출·소모가 응답 없이 끝났다 → 세이브 캐시의 기억에 남는다
+	USaveGame_GameData* BeforeRestart = NewObject<USaveGame_GameData>();
+	TArray<FCloudUnresolvedOp>& Remembered = BeforeRestart->GameData.UnresolvedEconomyOps;
+	TestEqual(TEXT("지출 미확정 기억"), UCE::RecordUnresolvedOutcome(Remembered, SpendKey, SpendOp, 55, Timeout, Now),
+		ECloudUnresolvedOpChange::Remembered);
+	TestEqual(TEXT("소모 미확정 기억"), UCE::RecordUnresolvedOutcome(Remembered, ConsumeKey, ConsumeOp, 10, Timeout, Now),
+		ECloudUnresolvedOpChange::Remembered);
+
+	// ── 재시작 = 디스크 왕복(플레이어 슬롯은 건드리지 않는다)
+	TArray<uint8> SaveBytes;
+	if (!TestTrue(TEXT("메모리로 직렬화"), UGameplayStatics::SaveGameToMemory(BeforeRestart, SaveBytes)))
+	{
+		return false;
+	}
+	USaveGame_GameData* AfterRestart = Cast<USaveGame_GameData>(UGameplayStatics::LoadGameFromMemory(SaveBytes));
+	if (!TestNotNull(TEXT("세이브 복원"), AfterRestart))
+	{
+		return false;
+	}
+	TArray<FCloudUnresolvedOp>& Restored = AfterRestart->GameData.UnresolvedEconomyOps;
+	if (!TestEqual(TEXT("기억 2건이 세이브를 건넌다"), Restored.Num(), 2))
+	{
+		return false;
+	}
+	TestEqual(TEXT("키 보존"), Restored[0].ReuseKey, SpendKey);
+	TestEqual(TEXT("금액 보존"), Restored[0].Amount, static_cast<int64>(55));
+	TestEqual(TEXT("기억 시각 보존"), Restored[0].RecordedUnix, Now);
+
+	// ── 새 실행(나가 있는 요청 없음)의 같은 행동은 이전 실행의 opId 로 다시 보낸다
+	const TSet<FString> NewSessionInFlight;
+	TestEqual(TEXT("재시작 뒤 같은 확장 = 같은 opId"), UCE::ClaimUnresolvedOp(Restored, NewSessionInFlight, SpendKey, 55), SpendOp);
+	TestEqual(TEXT("재시작 뒤 같은 소모 = 같은 opId"), UCE::ClaimUnresolvedOp(Restored, NewSessionInFlight, ConsumeKey, 10), ConsumeOp);
+
+	// 서버가 이미 처리했다면 리플레이 ― 앞선 실행은 효과를 적용하지 못했으므로 첫 확정으로 받아 효과를 적용한다
+	FCloudOpResult Replay;
+	Replay.bOk = true;
+	Replay.HttpStatus = 200;
+	Replay.bReplayed = true;
+	Replay.OpId = SpendOp;
+	TestFalse(TEXT("재시작 뒤 리플레이는 첫 확정"), UCE::ResolveResentResultForCaller(Replay, /*bResent=*/true).bReplayed);
+	TestEqual(TEXT("확정되면 그 기억을 지운다"), UCE::RecordUnresolvedOutcome(Restored, SpendKey, SpendOp, 55, Replay, Now + 60),
+		ECloudUnresolvedOpChange::Forgotten);
+	TestEqual(TEXT("소모 기억만 남는다"), Restored.Num(), 1);
+
+	// ── 서버 영수증 보존 기간(30일)보다 하루 짧게 지나면 버린다 ― 그 뒤의 같은 opId 는 리플레이가 보장되지 않는다
+	TestEqual(TEXT("보존 기간 안에서는 남긴다"),
+		UCE::PruneExpiredUnresolvedOps(Restored, Now + UCE::UnresolvedOpRetentionSeconds - 1), 0);
+	TestEqual(TEXT("시계가 뒤로 가도 남긴다"), UCE::PruneExpiredUnresolvedOps(Restored, Now - 86400), 0);
+	TestEqual(TEXT("보존 기간이 지나면 버린다"),
+		UCE::PruneExpiredUnresolvedOps(Restored, Now + UCE::UnresolvedOpRetentionSeconds), 1);
+	TestTrue(TEXT("버린 뒤 같은 소모는 새 opId"), UCE::ClaimUnresolvedOp(Restored, NewSessionInFlight, ConsumeKey, 10).IsEmpty());
+	TestTrue(TEXT("보존 기간은 서버 영수증 30일보다 짧다"), UCE::UnresolvedOpRetentionSeconds < 30 * 86400);
+
+	// ── 깨진 기억(키·opId 없음)은 다시 보낼 수 없어 버린다
+	FCloudUnresolvedOp& Broken = Restored.AddDefaulted_GetRef();
+	Broken.RecordedUnix = Now;
+	TestEqual(TEXT("깨진 기억은 버린다"), UCE::PruneExpiredUnresolvedOps(Restored, Now), 1);
+
+	// ── 상한을 넘기면 가장 오래 전에 기억한 것부터 버린다(세이브가 끝없이 자라지 않는다)
+	TArray<FCloudUnresolvedOp> Capped;
+	for (int32 Index = 0; Index < UCE::MaxUnresolvedOps; ++Index)
+	{
+		UCE::RecordUnresolvedOutcome(Capped, FString::Printf(TEXT("k%d"), Index),
+			FString::Printf(TEXT("op-%d"), Index), 1, Timeout, Now + Index);
+	}
+	TestEqual(TEXT("상한까지 기억"), Capped.Num(), UCE::MaxUnresolvedOps);
+	UCE::RecordUnresolvedOutcome(Capped, TEXT("k-new"), TEXT("op-new"), 1, Timeout, Now + 1000);
+	TestEqual(TEXT("상한 유지"), Capped.Num(), UCE::MaxUnresolvedOps);
+	TestFalse(TEXT("가장 오래된 기억(k0)을 버렸다"),
+		Capped.ContainsByPredicate([](const FCloudUnresolvedOp& Entry) { return Entry.ReuseKey == TEXT("k0"); }));
+	TestTrue(TEXT("새 기억은 남았다"),
+		Capped.ContainsByPredicate([](const FCloudUnresolvedOp& Entry) { return Entry.ReuseKey == TEXT("k-new"); }));
+
+	return true;
+}
+
+// ============================================================================
+// 쓰기 영구 거절(403 FORBIDDEN) ― 재시도 루프 대신 영구 잠금
+// ============================================================================
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCloudWriteForbiddenLockTest, "CGR.Cloud.WriteForbiddenLock",
+	EAutomationTestFlags::ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FCloudWriteForbiddenLockTest::RunTest(const FString& Parameters)
+{
+	using UCE = UCloudEconomySubsystem;
+
+	// 403 + FORBIDDEN 만 이 잠금이다 ― 차단(ACCOUNT_BANNED)은 인증 쪽 영구 잠금이 따로 맡는다
+	TestTrue(TEXT("403 FORBIDDEN 은 쓰기 영구 거절"), UCE::IsWriteForbiddenResponse(403, CloudErr::Forbidden));
+	TestFalse(TEXT("403 ACCOUNT_BANNED 는 이 잠금이 아니다(정지 잠금 = CGR.Cloud.AccountBannedWriteLock)"), UCE::IsWriteForbiddenResponse(403, CloudErr::AccountBanned));
+	TestFalse(TEXT("코드 없는 403 은 판정하지 않는다"), UCE::IsWriteForbiddenResponse(403, NAME_None));
+	TestFalse(TEXT("상태가 403 이 아니면 아니다"), UCE::IsWriteForbiddenResponse(401, CloudErr::Forbidden));
+	TestFalse(TEXT("전송 실패는 아니다"), UCE::IsWriteForbiddenResponse(0, CloudErr::Internal));
+
+	// 계정 단위 ― 다른 계정으로 바꾸면 그 계정은 처음부터 보낸다
+	TestTrue(TEXT("거절받은 계정은 막는다"), UCE::IsWriteForbiddenForPid(TEXT("PID1"), TEXT("PID1")));
+	TestFalse(TEXT("다른 계정은 막지 않는다"), UCE::IsWriteForbiddenForPid(TEXT("PID1"), TEXT("PID2")));
+	TestFalse(TEXT("거절 기록이 없으면 막지 않는다"), UCE::IsWriteForbiddenForPid(FString(), TEXT("PID1")));
+	TestFalse(TEXT("인증 전(빈 계정)끼리는 막지 않는다"), UCE::IsWriteForbiddenForPid(FString(), FString()));
+
+	// 서버 경제면 /player/state 의 FORBIDDEN 과 같은 영구 잠금 ― 3상태 안내가 "동기화 중"이 아니라 영구 차단 문구다
+	UGameInstance* TestInstance = NewObject<UGameInstance>();
+	UCloudEconomySubsystem* Economy = NewObject<UCloudEconomySubsystem>(TestInstance);
+	// 잠금은 Error 로그를 한 줄 남긴다 ― 의도한 로그라 실패로 세지 않는다
+	AddExpectedError(TEXT("서버 쓰기 영구 거절"), EAutomationExpectedErrorFlags::Contains, 1);
+	Economy->NotifyWriteForbidden(TEXT("test.write"));
+	TestFalse(TEXT("잠금 뒤 경제는 열려 있지 않다(Resume* 가 보내지 않는다)"), Economy->IsEconomyReady());
+	if (UCGDevSettings::IsServerEconomy())
+	{
+		TestEqual(TEXT("잠금 원인은 FORBIDDEN"), Economy->GetLastBlockCode(), CloudErr::Forbidden);
+		TestEqual(TEXT("안내는 영구 차단"), Economy->GetBlockState(), ECloudBlockState::PermanentlyBlocked);
+	}
+	else
+	{
+		// 로컬 경제는 기기 지갑이 권위다 ― 지갑 잠금 원인을 바꾸지 않고 서버 쓰기만 멈춘다
+		TestTrue(TEXT("로컬 경제는 잠금 원인을 쓰지 않는다"), Economy->GetLastBlockCode().IsNone());
+	}
+	TestEqual(TEXT("조회가 돌아도 영구 차단이 우선"), UCE::ClassifyBlock(CloudErr::Forbidden, /*bQueryInProgress=*/true),
+		ECloudBlockState::PermanentlyBlocked);
+	return true;
+}
+
+// ============================================================================
+// 정지 계정(403 ACCOUNT_BANNED) ― 쓰기 응답의 정지는 FORBIDDEN 쓰기 잠금이 아니라 인증 쪽 계정 잠금 + 정지 안내
+// ============================================================================
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCloudAccountBannedWriteLockTest, "CGR.Cloud.AccountBannedWriteLock",
+	EAutomationTestFlags::ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FCloudAccountBannedWriteLockTest::RunTest(const FString& Parameters)
+{
+	using UCE = UCloudEconomySubsystem;
+
+	// 서버는 정지 계정의 모든 쓰기를 403 ACCOUNT_BANNED 로 거절한다 ― 삭제 중·미등록·빌드 게이트는 403 FORBIDDEN 그대로
+	TestEqual(TEXT("403 ACCOUNT_BANNED = 정지"), UCE::ClassifyWriteRejection(403, CloudErr::AccountBanned), ECloudWriteRejection::AccountBanned);
+	TestEqual(TEXT("403 FORBIDDEN = 쓰기 거절"), UCE::ClassifyWriteRejection(403, CloudErr::Forbidden), ECloudWriteRejection::Forbidden);
+	TestEqual(TEXT("코드 없는 403 은 판정하지 않는다"), UCE::ClassifyWriteRejection(403, NAME_None), ECloudWriteRejection::None);
+	TestEqual(TEXT("403 이 아니면 정지 코드라도 아니다"), UCE::ClassifyWriteRejection(401, CloudErr::AccountBanned), ECloudWriteRejection::None);
+	TestEqual(TEXT("전송 실패는 아니다"), UCE::ClassifyWriteRejection(0, CloudErr::Internal), ECloudWriteRejection::None);
+	TestTrue(TEXT("정지 응답 판정"), UCE::IsAccountBannedResponse(403, CloudErr::AccountBanned));
+	TestFalse(TEXT("정지는 FORBIDDEN 쓰기 잠금 응답이 아니다"), UCE::IsWriteForbiddenResponse(403, CloudErr::AccountBanned));
+	TestFalse(TEXT("FORBIDDEN 은 정지가 아니다"), UCE::IsAccountBannedResponse(403, CloudErr::Forbidden));
+
+	// 보내기 전 거절 코드 ― 정지가 최우선(정지 안내), 다음 쓰기 거절, 그다음 경제 잠금 원인이 영구 차단일 때만
+	TestEqual(TEXT("정지가 최우선"), UCE::ResolvePermanentBlockCode(true, true, CloudErr::Forbidden), CloudErr::AccountBanned);
+	TestEqual(TEXT("쓰기 거절"), UCE::ResolvePermanentBlockCode(false, true, NAME_None), CloudErr::Forbidden);
+	TestEqual(TEXT("경제 잠금 원인이 정지"), UCE::ResolvePermanentBlockCode(false, false, CloudErr::AccountBanned), CloudErr::AccountBanned);
+	TestEqual(TEXT("경제 잠금 원인이 FORBIDDEN"), UCE::ResolvePermanentBlockCode(false, false, CloudErr::Forbidden), CloudErr::Forbidden);
+	TestTrue(TEXT("점검은 영구 차단이 아니다(다시 연결 중 안내)"), UCE::ResolvePermanentBlockCode(false, false, CloudErr::Maintenance).IsNone());
+	TestTrue(TEXT("원인 없음"), UCE::ResolvePermanentBlockCode(false, false, NAME_None).IsNone());
+
+	// 정지 안내 = DT ACCOUNT_BANNED 행 문구 + 영구 차단 안심 문장. 조회가 돌아도 동기화 중으로 보이지 않는다
+	TestEqual(TEXT("정지는 조회 중에도 영구 차단"), UCE::ClassifyBlock(CloudErr::AccountBanned, /*bQueryInProgress=*/true),
+		ECloudBlockState::PermanentlyBlocked);
+	TMap<FName, FText> Texts;
+	Texts.Add(FCloudErrorTextRules::DefaultCode(), FText::FromString(TEXT("잠시 후 다시 시도해 주세요.")));
+	Texts.Add(CloudErr::AccountBanned, FText::FromString(TEXT("정지 행 문구")));
+	const FText BannedMsg = UCE::BlockStateMessage(ECloudBlockState::PermanentlyBlocked,
+		FCloudErrorTextRules::Resolve(Texts, CloudErr::AccountBanned));
+	TestTrue(TEXT("정지 행 문구를 쓴다"), BannedMsg.ToString().Contains(TEXT("정지 행 문구")));
+	TestTrue(TEXT("서버 보관 안심 문장"), BannedMsg.ToString().Contains(TEXT("재화는 서버에 안전하게 보관되어 있습니다")));
+
+	// 관문: 정지는 FORBIDDEN 쓰기 잠금(잠금 원인 FORBIDDEN)으로 가지 않는다 ― 계정 잠금은 인증 쪽이 맡는다.
+	// 이 전용 GameInstance 에는 인증 서브시스템이 없어 잠그지 못한 사실을 Error 로 남긴다(의도한 로그)
+	UGameInstance* TestInstance = NewObject<UGameInstance>();
+	UCloudEconomySubsystem* Economy = NewObject<UCloudEconomySubsystem>(TestInstance);
+	AddExpectedError(TEXT("정지 잠금을 걸지 못했다"), EAutomationExpectedErrorFlags::Contains, 1);
+	TestEqual(TEXT("정지 응답은 정지로 처리"),
+		Economy->NotifyPermanentWriteRejection(403, CloudErr::AccountBanned, TEXT("test.write")), ECloudWriteRejection::AccountBanned);
+	TestNotEqual(TEXT("정지는 FORBIDDEN 잠금 원인을 쓰지 않는다"), Economy->GetLastBlockCode(), CloudErr::Forbidden);
+	TestEqual(TEXT("영구 거절이 아닌 응답은 아무것도 하지 않는다"),
+		Economy->NotifyPermanentWriteRejection(409, CloudErr::InsufficientFunds, TEXT("test.write")), ECloudWriteRejection::None);
+	TestTrue(TEXT("잠금 원인 없음 그대로"), Economy->GetLastBlockCode().IsNone());
+	return true;
+}
+
+// ============================================================================
+// 요청 전 기억 ― 별도 슬롯 사본과 본 세이브를 opId 로 합친다(첫 응답 전에 앱이 꺼진 경우)
+// ============================================================================
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCloudUnresolvedOpSlotTest, "CGR.Cloud.UnresolvedOpSlot",
+	EAutomationTestFlags::ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FCloudUnresolvedOpSlotTest::RunTest(const FString& Parameters)
+{
+	using UCE = UCloudEconomySubsystem;
+
+	const int64 Now = 1762650000;
+	const FString Key = UCE::BuildConsumeReuseKey(TEXT("PID1"), FName(TEXT("recruit.pull")), FName(TEXT("RecruitTicketNormal")));
+	const FString SentOp = TEXT("eeeeeeee-0000-0000-0000-000000000006");
+	const FString OldOp = TEXT("ffffffff-0000-0000-0000-000000000007");
+
+	// ── 보내기 직전: 세이브 캐시와 별도 슬롯에만 남는다(본 세이브 전체 저장 없음). 응답 전에 앱이 꺼졌다
+	TArray<FCloudUnresolvedOp> MainOnDisk;
+	UCE::RememberOutgoingOp(MainOnDisk, Key, OldOp, 2, Now - 60);
+	TArray<FCloudUnresolvedOp> Cache = MainOnDisk;
+	TestTrue(TEXT("보내기 전에 기억"), UCE::RememberOutgoingOp(Cache, Key, SentOp, 1, Now));
+	UCloudUnresolvedOpsSave* SlotSave = NewObject<UCloudUnresolvedOpsSave>();
+	SlotSave->Ops = Cache;
+
+	// ── 슬롯 사본은 디스크를 건넌다(본 세이브와 같은 USaveGame 직렬화)
+	TArray<uint8> SlotBytes;
+	if (!TestTrue(TEXT("슬롯 직렬화"), UGameplayStatics::SaveGameToMemory(SlotSave, SlotBytes)))
+	{
+		return false;
+	}
+	const UCloudUnresolvedOpsSave* SlotRestored = Cast<UCloudUnresolvedOpsSave>(UGameplayStatics::LoadGameFromMemory(SlotBytes));
+	if (!TestNotNull(TEXT("슬롯 복원"), SlotRestored) || !TestEqual(TEXT("기억 2건"), SlotRestored->Ops.Num(), 2))
+	{
+		return false;
+	}
+
+	// ── 다음 실행: 본 세이브(보낸 기억이 없다)에 사본을 합치면 같은 소모가 같은 opId 로 간다
+	TArray<FCloudUnresolvedOp> Loaded = MainOnDisk;
+	TestEqual(TEXT("본 세이브에 없던 기억만 더한다"), UCE::MergeUnresolvedOps(Loaded, SlotRestored->Ops), 1);
+	TestEqual(TEXT("다시 합쳐도 늘지 않는다"), UCE::MergeUnresolvedOps(Loaded, SlotRestored->Ops), 0);
+	TestEqual(TEXT("보낸 수량의 재요청 = 응답 전에 꺼진 요청의 opId"), UCE::ClaimUnresolvedOp(Loaded, TSet<FString>(), Key, 1), SentOp);
+	TestEqual(TEXT("다른 수량의 옛 기억도 그대로"), UCE::ClaimUnresolvedOp(Loaded, TSet<FString>(), Key, 2), OldOp);
+
+	// ── 확정이 지운 기억은 사본에서 먼저 지워진다 ― 본 세이브에만 남은 기억(효과도 저장 전)은 합칠 때 그대로 남는다
+	TArray<FCloudUnresolvedOp> AfterConfirm = Cache;
+	FCloudOpResult Confirmed;
+	Confirmed.bOk = true;
+	Confirmed.HttpStatus = 200;
+	TestEqual(TEXT("확정은 그 opId 를 지운다"),
+		UCE::RecordUnresolvedOutcome(AfterConfirm, Key, SentOp, 1, Confirmed, Now + 5), ECloudUnresolvedOpChange::Forgotten);
+	TArray<FCloudUnresolvedOp> StaleMain = Cache;
+	UCE::MergeUnresolvedOps(StaleMain, AfterConfirm);
+	TestEqual(TEXT("효과가 저장되지 않은 본 세이브의 기억은 남는다(다시 받을 수 있다)"), StaleMain.Num(), 2);
+
+	// ── 슬롯 이름은 본 세이브 슬롯을 따른다(백엔드 모드·격리 실행이 같이 갈린다)
+	TestEqual(TEXT("서버 슬롯 사본"), UCE::UnresolvedOpsSlotName(TEXT("GameSlot_Server")), FString(TEXT("GameSlot_Server_UnresolvedOps")));
+	TestNotEqual(TEXT("모드별로 갈린다"), UCE::UnresolvedOpsSlotName(TEXT("GameSlot")), UCE::UnresolvedOpsSlotName(TEXT("GameSlot_Server")));
+
+	// ── 사본이 없으면 빈 기억으로 읽는다(디스크에 쓰지 않는다)
+	TArray<FCloudUnresolvedOp> Missing;
+	Missing.Add(FCloudUnresolvedOp());
+	TestTrue(TEXT("없는 슬롯 읽기는 성공"), UCE::ReadUnresolvedOpsSlot(
+		FString::Printf(TEXT("CGRTest_NoSuchSlot_%s"), *FGuid::NewGuid().ToString(EGuidFormats::Digits)), Missing));
+	TestEqual(TEXT("없는 슬롯은 빈 기억"), Missing.Num(), 0);
+	return true;
+}
+
+// ============================================================================
+// 오래된 미확정 기억의 결제 상태 조회 (`POST /wallet/unresolvedStatus`, 읽기 전용)
+// ============================================================================
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCloudUnresolvedStatusRulesTest, "CGR.Cloud.UnresolvedStatusRules",
+	EAutomationTestFlags::ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FCloudUnresolvedStatusRulesTest::RunTest(const FString& Parameters)
+{
+	using UCE = UCloudEconomySubsystem;
+
+	const int64 Now = 1762650000;
+	const int64 Day = 86400;
+	TestEqual(TEXT("운영자 환급의 7일 규칙(서버 UNRESOLVED_REFUND_MIN_AGE_SECONDS)과 같다"), UCE::UnresolvedOpStatusAgeSeconds, 7 * Day);
+	TestTrue(TEXT("조회는 보존 기간 안에서만"), UCE::UnresolvedOpStatusAgeSeconds < UCE::UnresolvedOpRetentionSeconds);
+
+	auto Make = [](const FString& Key, const FString& OpId, int64 Recorded, bool bCharged = false)
+	{
+		FCloudUnresolvedOp Entry;
+		Entry.ReuseKey = Key;
+		Entry.OpId = OpId;
+		Entry.Amount = 1;
+		Entry.RecordedUnix = Recorded;
+		Entry.bChargedReported = bCharged;
+		return Entry;
+	};
+	const FString Mine = UCE::BuildSpendReuseKey(TEXT("PID1"), CloudCurrency::Diamond, FName(TEXT("office.expand")), FCloudMeta(), TEXT("building:3"));
+	const FString MineConsume = UCE::BuildConsumeReuseKey(TEXT("PID1"), FName(TEXT("skin.pull")), FName(TEXT("SkinTicketNormal")));
+	const FString Theirs = UCE::BuildSpendReuseKey(TEXT("PID10"), CloudCurrency::Diamond, FName(TEXT("office.expand")), FCloudMeta());
+	TestTrue(TEXT("내 지출 기억"), UCE::IsUnresolvedOpOwnedBy(Make(Mine, TEXT("a"), 0), TEXT("PID1")));
+	TestTrue(TEXT("내 소모 기억"), UCE::IsUnresolvedOpOwnedBy(Make(MineConsume, TEXT("a"), 0), TEXT("PID1")));
+	TestFalse(TEXT("pid 앞부분만 같은 다른 계정"), UCE::IsUnresolvedOpOwnedBy(Make(Theirs, TEXT("a"), 0), TEXT("PID1")));
+	TestFalse(TEXT("계정이 없으면 아무 것도 아니다"), UCE::IsUnresolvedOpOwnedBy(Make(Mine, TEXT("a"), 0), FString()));
+
+	TArray<FCloudUnresolvedOp> Records;
+	Records.Add(Make(Mine, TEXT("fresh"), Now - 7 * Day + 1));
+	Records.Add(Make(Mine, TEXT("ripe-newer"), Now - 8 * Day));
+	Records.Add(Make(MineConsume, TEXT("ripe-older"), Now - 20 * Day));
+	Records.Add(Make(Mine, TEXT("expired"), Now - UCE::UnresolvedOpRetentionSeconds));
+	Records.Add(Make(Theirs, TEXT("theirs"), Now - 10 * Day));
+	Records.Add(Make(Mine, TEXT("inflight"), Now - 10 * Day));
+	Records.Add(Make(Mine, TEXT("asked"), Now - 10 * Day));
+	Records.Add(Make(Mine, TEXT("charged"), Now - 15 * Day, /*bCharged=*/true));
+	TSet<FString> InFlight;
+	InFlight.Add(TEXT("inflight"));
+	TSet<FString> Asked;
+	Asked.Add(TEXT("asked"));
+
+	const TArray<FString> Targets = UCE::SelectUnresolvedStatusTargets(Records, TEXT("PID1"), InFlight, Asked, Now, 5);
+	if (TestEqual(TEXT("7일 지난 내 기억 중 안내 전·나가 있지 않음·이번에 묻지 않은 것만"), Targets.Num(), 2))
+	{
+		TestEqual(TEXT("오래된 것부터"), Targets[0], FString(TEXT("ripe-older")));
+		TestEqual(TEXT("다음"), Targets[1], FString(TEXT("ripe-newer")));
+	}
+	TestEqual(TEXT("한 실행의 상한"), UCE::SelectUnresolvedStatusTargets(Records, TEXT("PID1"), InFlight, Asked, Now, 1).Num(), 1);
+	TArray<FCloudUnresolvedOp> ChargedOnly;
+	ChargedOnly.Add(Make(Mine, TEXT("charged"), Now - 15 * Day, /*bCharged=*/true));
+	TestEqual(TEXT("차감 안내한 기억도 같은 행동의 재요청에는 그대로 쓴다(리플레이로 효과를 받는다)"),
+		UCE::ClaimUnresolvedOp(ChargedOnly, TSet<FString>(), Mine, 1), FString(TEXT("charged")));
+
+	// ── 바디 계약: {targetOpId} 하나(읽기 전용 ― opId 없음)
+	TSharedPtr<FJsonObject> Body;
+	const TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(UCE::BuildUnresolvedStatusBody(TEXT("target-1")));
+	if (TestTrue(TEXT("바디는 JSON"), FJsonSerializer::Deserialize(Reader, Body) && Body.IsValid()))
+	{
+		TestEqual(TEXT("targetOpId"), Body->GetStringField(TEXT("targetOpId")), FString(TEXT("target-1")));
+		TestEqual(TEXT("키는 하나뿐"), Body->Values.Num(), 1);
+	}
+
+	// ── 응답 처리: 차감 없었음·이미 돌려줌은 버리고, 차감됨은 표시하고 남기고, 모르는 것은 남긴다
+	auto MakeStatusResult = [](bool bOk, int32 Status, FName Code, const TCHAR* Outcome = nullptr)
+	{
+		FCloudOpResult Out;
+		Out.bOk = bOk;
+		Out.HttpStatus = Status;
+		Out.Code = Code;
+		if (Outcome)
+		{
+			Out.Result = MakeShared<FJsonObject>();
+			Out.Result->SetStringField(TEXT("outcome"), Outcome);
+		}
+		return Out;
+	};
+	for (const TCHAR* Outcome : { TEXT("noReceipt"), TEXT("notCharged"), TEXT("alreadyRefunded") })
+	{
+		TestEqual(*FString::Printf(TEXT("%s 는 기억을 버린다"), Outcome),
+			UCE::ClassifyUnresolvedStatus(MakeStatusResult(true, 200, NAME_None, Outcome)), ECloudUnresolvedStatusStep::Forget);
+	}
+	TestEqual(TEXT("charged 는 표시하고 남긴다(돌려주기는 운영자만)"),
+		UCE::ClassifyUnresolvedStatus(MakeStatusResult(true, 200, NAME_None, TEXT("charged"))), ECloudUnresolvedStatusStep::MarkCharged);
+	TestEqual(TEXT("모르는 판정은 남긴다"),
+		UCE::ClassifyUnresolvedStatus(MakeStatusResult(true, 200, NAME_None, TEXT("refunded"))), ECloudUnresolvedStatusStep::Keep);
+	TestEqual(TEXT("판정 없는 성공은 남긴다"),
+		UCE::ClassifyUnresolvedStatus(MakeStatusResult(true, 200, NAME_None)), ECloudUnresolvedStatusStep::Keep);
+	for (const int32 Status : { 0, 401, 403, 408, 429, 500, 503 })
+	{
+		TestEqual(*FString::Printf(TEXT("HTTP %d 는 남긴다"), Status),
+			UCE::ClassifyUnresolvedStatus(MakeStatusResult(false, Status, CloudErr::Internal)), ECloudUnresolvedStatusStep::Keep);
+	}
+	TestEqual(TEXT("경로가 없는 옛 서버(404)는 남긴다 ― 버리면 차감됐을 수 있는 결제의 기억을 잃는다"),
+		UCE::ClassifyUnresolvedStatus(MakeStatusResult(false, 404, FName(TEXT("NOT_FOUND")))), ECloudUnresolvedStatusStep::Keep);
+	TestEqual(TEXT("조회 대상이 아닌 결제(400)는 버린다"),
+		UCE::ClassifyUnresolvedStatus(MakeStatusResult(false, 400, CloudErr::BadRequest)), ECloudUnresolvedStatusStep::Forget);
+
+	// ── 문의 코드 = opId 앞 8자(운영 콘솔이 이 코드로 찾는다)
+	TestEqual(TEXT("문의 코드"), UCE::UnresolvedInquiryCode(TEXT("3f0c2a4e-8b1d-4c55-9a7e-2d6b1f0e9c11")), FString(TEXT("3f0c2a4e")));
+
+	// ── 안내 표시는 합칠 때 어느 쪽이든 켜져 있으면 켠다(안내 중복 금지) ― 29일이 지나면 표시와 함께 조용히 버린다
+	TArray<FCloudUnresolvedOp> MainCopy;
+	MainCopy.Add(Make(Mine, TEXT("charged-op"), Now - 10 * Day));
+	TArray<FCloudUnresolvedOp> SlotCopy;
+	SlotCopy.Add(Make(Mine, TEXT("charged-op"), Now - 10 * Day, /*bCharged=*/true));
+	TestEqual(TEXT("표시만 켜도 바뀐 것으로 센다"), UCE::MergeUnresolvedOps(MainCopy, SlotCopy), 1);
+	TestTrue(TEXT("본 세이브 쪽 기억에 표시가 켜진다"), MainCopy[0].bChargedReported);
+	TestTrue(TEXT("표시된 기억은 다시 묻지 않는다"),
+		UCE::SelectUnresolvedStatusTargets(MainCopy, TEXT("PID1"), TSet<FString>(), TSet<FString>(), Now, 5).IsEmpty());
+	TestEqual(TEXT("보존 기간이 지나면 표시된 기억도 버린다"),
+		UCE::PruneExpiredUnresolvedOps(MainCopy, Now - 10 * Day + UCE::UnresolvedOpRetentionSeconds), 1);
 	return true;
 }
 

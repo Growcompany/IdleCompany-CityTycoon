@@ -2,6 +2,7 @@
 
 
 #include "Global/GlobalUtilFunctions.h"
+#include "Utils/DisciplineIconPaths.h"
 
 #include "Components/Image.h"
 #include "Engine/Texture2D.h"
@@ -53,26 +54,6 @@ namespace
 		return (Style == ENumberAbbrevStyle::Auto) ? GDefaultAbbrevStyle : Style;
 	}
 
-	// Reduce to N significant figures using the requested rounding mode (mantissa is small, float log is fine).
-	double ApplySignificant(double Value, int32 SigFigs, ENumberRoundMode Mode)
-	{
-		if (Value == 0.0)
-		{
-			return 0.0;
-		}
-		const double Digits = FMath::FloorToDouble(FMath::LogX(10.0f, (float)FMath::Abs(Value))) + 1.0;
-		const double Power = FMath::Pow(10.0, (double)SigFigs - Digits);
-		const double Scaled = Value * Power;
-		double Result;
-		switch (Mode)
-		{
-		case ENumberRoundMode::Ceil:  Result = FMath::CeilToDouble(Scaled);  break;
-		case ENumberRoundMode::Round: Result = FMath::RoundToDouble(Scaled); break;
-		default:                      Result = FMath::FloorToDouble(Scaled); break; // Floor
-		}
-		return Result / Power;
-	}
-
 	// "%.2f" then strip trailing zeros/dot: 95.60 -> "95.6", 125.00 -> "125".
 	FString TrimMantissa(double Value)
 	{
@@ -90,6 +71,27 @@ namespace
 		uint64 P = 1ull;
 		for (int32 i = 0; i < Exp; ++i) { P *= 10ull; }
 		return P;
+	}
+
+	// 유효숫자 반올림을 정수로 — double 경로는 1.1×100 = 110.00000000000001(올림 1.11K)·float log 자릿수 오차(9999.9999만 → 9900만)로 끝자리가 틀렸다
+	uint64 RoundToSignificant(uint64 Abs, int32 SigFigs, ENumberRoundMode Mode)
+	{
+		int32 Digits = 0;
+		for (uint64 Rest = Abs; Rest > 0ull; Rest /= 10ull) { ++Digits; }
+		if (Digits <= SigFigs)
+		{
+			return Abs;
+		}
+		const uint64 Divisor = PowTen(Digits - SigFigs);
+		uint64 Kept = Abs / Divisor;
+		const uint64 Dropped = Abs % Divisor;
+		switch (Mode)
+		{
+		case ENumberRoundMode::Ceil:  Kept += (Dropped > 0ull) ? 1ull : 0ull; break;
+		case ENumberRoundMode::Round: Kept += (Dropped >= Divisor - Dropped) ? 1ull : 0ull; break; // half up
+		default: break; // Floor
+		}
+		return Kept * Divisor;
 	}
 
 	// 4자리 그룹 단위. 인덱스 = 10^(4*i) 자리.
@@ -172,17 +174,17 @@ FText UGlobalUtilFunctions::AbbreviateNumber(int64 Value, ENumberAbbrevStyle Sty
 		else { break; }
 	}
 
-	double Mantissa = ApplySignificant(static_cast<double>(Abs) / static_cast<double>(UnitValue), 3, RoundMode);
+	const uint64 Rounded = RoundToSignificant(Abs, 3, RoundMode);
 
 	// Rounding can push the mantissa onto the next unit (e.g. 9999.6 man -> 1 eok); promote once.
-	const double GroupBoundary = static_cast<double>(PowTen(GroupDigits));
-	if (Mantissa >= GroupBoundary && (UnitIdx + 1) < UnitCount)
+	if (Rounded / UnitValue >= PowTen(GroupDigits) && (UnitIdx + 1) < UnitCount)
 	{
 		++UnitIdx;
 		UnitValue = PowTen(GroupDigits * UnitIdx);
-		Mantissa = ApplySignificant(static_cast<double>(Abs) / static_cast<double>(UnitValue), 3, RoundMode);
 	}
 
+	// Rounded 는 유효숫자 3자리라 몫의 소수부가 두 자리 이하 — double 나눗셈 오차는 %.2f 에서 사라진다
+	const double Mantissa = static_cast<double>(Rounded) / static_cast<double>(UnitValue);
 	FString Result = TrimMantissa(Mantissa) + Units[UnitIdx];
 	if (bNegative)
 	{
@@ -207,13 +209,19 @@ FText UGlobalUtilFunctions::AbbreviateNumberFloat(double Value, ENumberAbbrevSty
 	if (FMath::Abs(Value) >= FirstUnit)
 	{
 		// 큰 값은 정수 경로로. Floor 모드면 절단 오차로 한 단위 줄지 않게 미리 같은 방향 보정.
-		int64 IntValue;
+		double Rounded;
 		switch (RoundMode)
 		{
-		case ENumberRoundMode::Ceil:  IntValue = (int64)FMath::CeilToDouble(Value);  break;
-		case ENumberRoundMode::Round: IntValue = (int64)FMath::RoundToDouble(Value); break;
-		default:                      IntValue = (int64)FMath::FloorToDouble(Value); break;
+		case ENumberRoundMode::Ceil:  Rounded = FMath::CeilToDouble(Value);  break;
+		case ENumberRoundMode::Round: Rounded = FMath::RoundToDouble(Value); break;
+		default:                      Rounded = FMath::FloorToDouble(Value); break;
 		}
+		// int64 로 표현할 수 없는 값(±Inf 포함)은 끝값으로 포화한다 — 범위 밖 double→int64 변환은 정의되지 않은 동작이다.
+		// double(MAX_int64) 는 2^63 으로 올림되므로 같거나 큰 값부터 포화 대상이다.
+		const int64 IntValue =
+			(Rounded >= static_cast<double>(MAX_int64)) ? MAX_int64 :
+			(Rounded <= static_cast<double>(MIN_int64)) ? MIN_int64 :
+			static_cast<int64>(Rounded);
 		return AbbreviateNumber(IntValue, Resolved, RoundMode);
 	}
 
@@ -318,15 +326,65 @@ FText UGlobalUtilFunctions::FitAmountToWidth(int64 Value, float AvailableWidthPx
 	}
 
 	const TSharedRef<FSlateFontMeasure> Measurer = FSlateApplication::Get().GetRenderer()->GetFontMeasureService();
-	const int32 Groups = SelectAmountDetailGroups(Value, AvailableWidthPx,
-		[&Measurer, &Font](const FString& Candidate)
+	// 숫자 폭이 글자마다 다른 글꼴(Pretendard)에서는 '8' 이 가장 넓지 않을 수 있다 ― 견본 숫자를 이 글꼴의 가장 넓은 숫자로 바꿔 잰다
+	FString WidestDigit = TEXT("8");
+	double WidestDigitWidth = -1.0;
+	for (TCHAR Digit = TEXT('0'); Digit <= TEXT('9'); ++Digit)
+	{
+		const FString DigitText = FString::ChrN(1, Digit);
+		const double DigitWidth = Measurer->Measure(DigitText, Font).X;
+		if (DigitWidth > WidestDigitWidth)
 		{
-			return static_cast<float>(Measurer->Measure(Candidate, Font).X);
+			WidestDigitWidth = DigitWidth;
+			WidestDigit = DigitText;
+		}
+	}
+	const int32 Groups = SelectAmountDetailGroups(Value, AvailableWidthPx,
+		[&Measurer, &Font, &WidestDigit](const FString& Candidate)
+		{
+			return static_cast<float>(Measurer->Measure(Candidate.Replace(TEXT("8"), *WidestDigit), Font).X);
 		});
 
 	return (Groups > 0)
 		? FormatKoreanUnitsDetailed(Value, Groups)
 		: AbbreviateNumber(Value, ENumberAbbrevStyle::Auto, FallbackRoundMode);
+}
+
+FString UGlobalUtilFunctions::FormatProbabilityNumber(float Percent)
+{
+	// NaN 도 이 비교에서 걸러진다
+	if (!(Percent > 0.f))
+	{
+		return FString(TEXT("―"));
+	}
+
+	const int32 Decimals = Percent >= 10.f ? 1 : Percent >= 1.f ? 2 : 3;
+	const int64 Scale = Decimals == 1 ? 10 : Decimals == 2 ? 100 : 1000;
+	// 반올림 전에 double 로 올려야 7.317 같은 값의 float 오차가 자릿수 경계를 넘지 않는다
+	const int64 Scaled = static_cast<int64>(FMath::RoundHalfFromZero(static_cast<double>(Percent) * static_cast<double>(Scale)));
+
+	FString Out = FString::Printf(TEXT("%lld"), Scaled / Scale);
+	FString Frac = FString::Printf(TEXT("%lld"), Scaled % Scale);
+	while (Frac.Len() < Decimals)
+	{
+		Frac.InsertAt(0, TCHAR('0'));
+	}
+	while (Frac.Len() > 0 && Frac[Frac.Len() - 1] == TCHAR('0'))
+	{
+		Frac = Frac.LeftChop(1);
+	}
+	if (!Frac.IsEmpty())
+	{
+		Out += TEXT(".");
+		Out += Frac;
+	}
+	return Out;
+}
+
+FText UGlobalUtilFunctions::FormatProbabilityPercent(float Percent)
+{
+	const FString Number = FormatProbabilityNumber(Percent);
+	return FText::FromString(Percent > 0.f ? Number + TEXT("%") : Number);
 }
 
 FText UGlobalUtilFunctions::FormatDurationKorean(double Seconds)
@@ -368,10 +426,17 @@ FString UGlobalUtilFunctions::FormatRatePerBestUnit(int64 PerSecond, float Secon
 {
 	// 말한 기간 안에 적립이 한 번은 들어오는 가장 작은 단위를 고른다.
 	const float Interval = FMath::Max(SecondsPerEvent, 0.f);
+	// 큰 초당 적립률이 단위 환산 곱에서 넘치지 않게 int64 끝값으로 포화한다
+	const auto SaturatingMul = [](int64 Value, int64 Factor) -> int64
+	{
+		if (Value > MAX_int64 / Factor) return MAX_int64;
+		if (Value < MIN_int64 / Factor) return MIN_int64;
+		return Value * Factor;
+	};
 	const TCHAR* Label = TEXT("초당");
 	int64 Scaled = PerSecond;
-	if (Interval > 60.f)     { Label = TEXT("시간당"); Scaled = PerSecond * 3600; }
-	else if (Interval > 1.f) { Label = TEXT("분당");   Scaled = PerSecond * 60; }
+	if (Interval > 60.f)     { Label = TEXT("시간당"); Scaled = SaturatingMul(PerSecond, 3600); }
+	else if (Interval > 1.f) { Label = TEXT("분당");   Scaled = SaturatingMul(PerSecond, 60); }
 
 	return FString::Printf(TEXT("%s +%s"), Label, *AbbreviateNumber(Scaled).ToString());
 }
@@ -402,23 +467,10 @@ void UGlobalUtilFunctions::ApplyWidgetIcon(UImage* Icon, const TSoftObjectPtr<UT
 	else if (UBorderSlot* BSlot = Cast<UBorderSlot>(IconSlot))            { BSlot->SetPadding(IconPadding); }
 }
 
-UTexture2D* UGlobalUtilFunctions::GetDisciplineIcon(int32 SlotIdx)
+UTexture2D* UGlobalUtilFunctions::GetDisciplineIcon(int32 SlotIdx, int32 ProfileCount)
 {
-	// 인덱스 = EProductionDiscipline 순서(Plan/Dev/Graphics/Sound/Server/QA).
-	// 파일명만 Graphics 가 아니라 Art 라 3번째만 이름이 어긋나 보이는 게 정상이다.
-	static const TCHAR* DiscIconPaths[6] = {
-		TEXT("/Game/CompanyGrowth/UI/Textures/UIIcon/T_UIIcon_Disc_Plan.T_UIIcon_Disc_Plan"),
-		TEXT("/Game/CompanyGrowth/UI/Textures/UIIcon/T_UIIcon_Disc_Dev.T_UIIcon_Disc_Dev"),
-		TEXT("/Game/CompanyGrowth/UI/Textures/UIIcon/T_UIIcon_Disc_Art.T_UIIcon_Disc_Art"),
-		TEXT("/Game/CompanyGrowth/UI/Textures/UIIcon/T_UIIcon_Disc_Sound.T_UIIcon_Disc_Sound"),
-		TEXT("/Game/CompanyGrowth/UI/Textures/UIIcon/T_UIIcon_Disc_Server.T_UIIcon_Disc_Server"),
-		TEXT("/Game/CompanyGrowth/UI/Textures/UIIcon/T_UIIcon_Disc_QA.T_UIIcon_Disc_QA"),
-	};
-	if (SlotIdx < 0 || SlotIdx >= UE_ARRAY_COUNT(DiscIconPaths))
-	{
-		return nullptr;
-	}
-	return TSoftObjectPtr<UTexture2D>(FSoftObjectPath(DiscIconPaths[SlotIdx])).LoadSynchronous();
+	const TCHAR* IconPath = DisciplineIconPaths::GetPath(SlotIdx, ProfileCount);
+	return IconPath ? TSoftObjectPtr<UTexture2D>(FSoftObjectPath(IconPath)).LoadSynchronous() : nullptr;
 }
 
 FLinearColor UGlobalUtilFunctions::GetStepColor(int32 Step)
@@ -490,7 +542,7 @@ void UGlobalUtilFunctions::UpdateProgressHead(UProgressBar* Bar, UImage* Head, f
 	if (BarHeight > KINDA_SMALL_NUMBER)
 	{
 		const FVector2D Authored = Head->GetBrush().GetImageSize();
-		const float Aspect = (Authored.Y > KINDA_SMALL_NUMBER) ? (Authored.X / Authored.Y) : 1.0f;
+		const float Aspect = static_cast<float>((Authored.Y > KINDA_SMALL_NUMBER) ? (Authored.X / Authored.Y) : 1.0f);
 		const float NewHeight = BarHeight + 2.0f * HeadSpill;
 		HeadSlot->SetSize(FVector2D(NewHeight * Aspect, NewHeight));
 	}

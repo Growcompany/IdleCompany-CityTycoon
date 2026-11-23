@@ -114,15 +114,9 @@ void UOfficeEventRailWidget::ClearRail()
 
 void UOfficeEventRailWidget::NativeDestruct()
 {
-	// 엘리먼트가 만료 콜백으로 파괴 중인 레일을 되부르지 않도록 해제 (AddStatusToast 의 BindUObject 쌍)
-	for (UUserWidget* Entry : Entries)
-	{
-		if (UNotificationElementWidget* Toast = Cast<UNotificationElementWidget>(Entry))
-		{
-			Toast->OnNotificationFinished.Unbind();
-		}
-	}
-	Entries.Empty();
+	// 엔트리를 목록에서만 빼면 만료 콜백이 끊긴 토스트가 RailBox 에 남아 재구성 때 영영 안 사라진다 ―
+	// 콜백 해제(AddStatusToast 의 BindUObject 쌍)·키 인덱스·자식 제거를 한 경로(DetachEntry)로 같이 정리한다
+	ClearRail();
 
 	Super::NativeDestruct();
 }

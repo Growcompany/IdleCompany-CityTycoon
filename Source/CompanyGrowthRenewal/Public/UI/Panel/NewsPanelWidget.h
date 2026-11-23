@@ -3,10 +3,12 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Styling/SlateBrush.h"
 #include "UI/Panel/LiveOpsModalWidget.h"
 #include "NewsPanelWidget.generated.h"
 
 class UAlertMarkWidget;
+class UBorder;
 class UCommonButtonBase;
 class UCommonButtonGroupBase;
 class UCommonTextBlock;
@@ -19,11 +21,12 @@ class UNoticeItem;
 class UProgressBar;
 class UQuestRowItem;
 class UScrollBox;
+class UWidget;
 class UWidgetSwitcher;
 
 /**
  * 소식 창 — 레일 탭 2(이벤트 · 공지). 각 탭은 좌측 목록 + 우측 상세 2단이다.
- * 이벤트 상세의 마일스톤 행은 미션 창의 UIE_QuestRow 를 그대로 재사용하고, 수령은 ULiveOpsSubsystem 이 판정한다.
+ * 이벤트 상세의 마일스톤 행은 UQuestRowWidget 기반의 WBP 배치를 사용하고, 수령은 ULiveOpsSubsystem 이 판정한다.
  */
 UCLASS()
 class COMPANYGROWTHRENEWAL_API UNewsPanelWidget : public ULiveOpsModalWidget
@@ -86,9 +89,21 @@ protected:
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
 	TObjectPtr<UProgressBar> ProgressBar = nullptr;
 
-	// 핫타임 창 칩 — 디자인타임 샘플의 폰트/색을 읽어 런타임 항목에 적용한다 (보상 칩 선례)
+	// 핫타임 시간표 호스트 — 샘플 행의 브러시·폰트·잉크를 읽어 런타임 행에 적용한다.
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
 	TObjectPtr<UHorizontalBox> HotTimeWindowsBox = nullptr;
+
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
+	TObjectPtr<UBorder> HotTimeSampleRow = nullptr;
+
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
+	TObjectPtr<UCommonTextBlock> HotTimeSampleTime = nullptr;
+
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
+	TObjectPtr<UCommonTextBlock> HotTimeSampleMultiplier = nullptr;
+
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
+	TObjectPtr<UWidget> ProgressBandSize = nullptr;
 
 	// "지금 적용 중" — 문구는 WBP 가 소유하고 코드는 가시성만 정한다
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
@@ -129,6 +144,22 @@ protected:
 	UPROPERTY(EditAnywhere, Category = "LiveOps|Text")
 	FText ProgressLabelPoints;
 
+	UPROPERTY(EditAnywhere, Category = "LiveOps|HotTime", meta = (ClampMin = "0.0"))
+	float HotTimeRowSpacing = 0.f;
+
+	// 레일 색은 WBP가 소유하고 탭 선택 이벤트에서 현재 상태에 맞춰 적용한다.
+	UPROPERTY(EditAnywhere, Category = "LiveOps|Rail")
+	FSlateColor RailInkSelected = FSlateColor(FLinearColor(FColor(0xDC, 0xEB, 0xFA)));
+
+	UPROPERTY(EditAnywhere, Category = "LiveOps|Rail")
+	FSlateColor RailInkNormal = FSlateColor(FLinearColor(FColor(0x8C, 0x97, 0xAA)));
+
+	UPROPERTY(EditAnywhere, Category = "LiveOps|Rail")
+	FLinearColor RailIconSelected = FLinearColor::White;
+
+	UPROPERTY(EditAnywhere, Category = "LiveOps|Rail")
+	FLinearColor RailIconNormal = FLinearColor(FColor(0x8C, 0x97, 0xAA));
+
 private:
 	UFUNCTION()
 	void HandleTabChanged(UCommonButtonBase* Button, int32 ButtonIndex);
@@ -145,6 +176,7 @@ private:
 	void RefreshEventPage();
 	void RefreshNoticePage();
 	void RefreshTabDots();
+	void ApplyTabInks(int32 SelectedIndex);
 	void FillEventDetail(UEventBannerItem* BannerItem);
 	void FillNoticeDetail(UNoticeItem* NoticeItem);
 	// 배지는 시각이 지날 때마다 바뀐다 — 상세를 다시 채우지 않고 이 부분만 갱신한다
@@ -178,10 +210,15 @@ private:
 	// 핫타임 배지 판정에 쓰는 현재 이벤트의 창 유무
 	bool bSelectedHasHotTime = false;
 
-	// 핫타임 칩의 폰트·잉크는 WBP 의 디자인타임 샘플이 소유한다 — 첫 채움이 샘플을 지우므로 여기 떠 둔다
-	FSlateFontInfo HotTimeChipFont;
-	FSlateColor HotTimeChipInk = FSlateColor(FLinearColor::White);
-	bool bHotTimeChipStyleCached = false;
+	// 샘플은 첫 채움에서 호스트에서 빠지므로 저작 값을 보관한다.
+	FSlateBrush HotTimeRowBrush;
+	FMargin HotTimeRowPadding;
+	FLinearColor HotTimeRowBrushColor = FLinearColor::White;
+	FSlateFontInfo HotTimeTimeFont;
+	FSlateColor HotTimeTimeInk;
+	FSlateFontInfo HotTimeMultiplierFont;
+	FSlateColor HotTimeMultiplierInk;
+	bool bHotTimeRowStyleCached = false;
 
 	// 탭 그룹 초기 선택·탭 힌트가 여는 동안 RefreshAll 이 여러 번 도는 것을 막는다 (열 때 1회)
 	bool bSuppressRefresh = false;

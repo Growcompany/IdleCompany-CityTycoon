@@ -43,7 +43,7 @@ DECLARE_MULTICAST_DELEGATE_OneParam(FOnQuestRowClaim, UQuestRowItem*);
  * 퀘스트/마일스톤 행 (WBP: UIE_QuestRow) — 종류 아이콘 · 제목/단계 · 진행 막대 · 보상 카드 2장 · [받기]/[진행 중].
  * 행 자체는 눌리지 않는다(수령은 행 끝 버튼만). 정적 스타일은 WBP 소유, C++ 은 상태에 따른 값만 주입한다.
  */
-UCLASS()
+UCLASS(meta=(DisableNativeTick))
 class COMPANYGROWTHRENEWAL_API UQuestRowWidget : public UCommonUserWidget, public IUserObjectListEntry
 {
 	GENERATED_BODY()
@@ -92,6 +92,10 @@ protected:
 
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
 	TObjectPtr<UItemCardSlotWidget> RewardCard1 = nullptr;
+
+	// 이벤트 마일스톤의 보상 이름과 수량. 일반 미션 WBP 에는 없다.
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
+	TObjectPtr<UCommonTextBlock> RewardSummaryText = nullptr;
 
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
 	TObjectPtr<UButtonWidget> ClaimButton = nullptr;

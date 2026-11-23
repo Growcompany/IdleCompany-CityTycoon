@@ -5,6 +5,7 @@
 #include "UI/Element/Chat/ChatMessageWidget.h"
 #include "Manager/ChatManagerSubsystem.h"
 #include "Manager/TableManagerSubsystem.h"
+#include "Manager/UIManagerSubsystem.h"
 #include "Enum/WidgetType.h"
 #include "Components/ScrollBox.h"
 #include "Components/Spacer.h"
@@ -115,6 +116,11 @@ void UChatPanelWidget::NativeDestruct()
 	if (TabButtonGroup)
 	{
 		TabButtonGroup->OnSelectedButtonBaseChanged.RemoveAll(this);
+		// 선택 필수인 채로 비우면 엔진이 남은 탭을 재선택한다(클릭음 또는 ensure)
+		TabButtonGroup->SetSelectionRequired(false);
+		// 재구성 때 새 그룹이 같은 탭을 받으므로 옛 그룹의 탭 바인딩을 끊는다
+		TabButtonGroup->RemoveAll();
+		TabButtonGroup = nullptr;
 	}
 
 	Super::NativeDestruct();
@@ -154,6 +160,7 @@ void UChatPanelWidget::NativeOnActivated()
 
 		// 새 메시지 수신 델리게이트 바인딩
 		MessagesReceivedHandle = ChatMgr->OnMessagesReceived.AddUObject(this, &UChatPanelWidget::HandleMessagesReceived);
+		LocalEchoRemovedHandle = ChatMgr->OnLocalEchoRemoved.AddUObject(this, &UChatPanelWidget::HandleLocalEchoRemoved);
 
 		// 폴링 시작 — 간격은 ini PollIntervalSeconds
 		ChatMgr->StartPolling();
@@ -172,6 +179,7 @@ void UChatPanelWidget::NativeOnDeactivated()
 	{
 		// 델리게이트 해제 (폴링은 MiniLog가 관리하므로 중지하지 않음)
 		ChatMgr->OnMessagesReceived.Remove(MessagesReceivedHandle);
+		ChatMgr->OnLocalEchoRemoved.Remove(LocalEchoRemovedHandle);
 	}
 
 	// 메시지 위젯 클리어
@@ -201,6 +209,17 @@ void UChatPanelWidget::OnSendButtonClicked()
 	const FString Content = MessageInputField->GetText().ToString().TrimStartAndEnd();
 	if (Content.IsEmpty())
 	{
+		return;
+	}
+
+	// 서버가 받지 않을 전송은 입력을 지우지 않고 사유만 알린다 ― 고쳐서(또는 잠시 뒤) 다시 보낼 수 있게
+	const FText RejectReason = ChatMgr->GetSendRejectReason(Content);
+	if (!RejectReason.IsEmpty())
+	{
+		if (UUIManagerSubsystem* UIMgr = GetGameInstance() ? GetGameInstance()->GetSubsystem<UUIManagerSubsystem>() : nullptr)
+		{
+			UIMgr->ShowRejectNotification(RejectReason, 0.4f, ENotificationType::Warning);
+		}
 		return;
 	}
 
@@ -245,6 +264,29 @@ void UChatPanelWidget::HandleMessagesReceived(const TArray<FChatMessage>& Messag
 		PendingNewMessageCount += Messages.Num();
 	}
 	RefreshNewMessageNotice();
+}
+
+void UChatPanelWidget::HandleLocalEchoRemoved(const FString& LocalEchoId)
+{
+	if (!MessageScrollBox || LocalEchoId.IsEmpty())
+	{
+		return;
+	}
+	for (int32 Index = MessageScrollBox->GetChildrenCount() - 1; Index >= 0; --Index)
+	{
+		const UChatMessageWidget* MsgWidget = Cast<UChatMessageWidget>(MessageScrollBox->GetChildAt(Index));
+		if (!MsgWidget || MsgWidget->GetLocalEchoId() != LocalEchoId)
+		{
+			continue;
+		}
+		MessageScrollBox->RemoveChildAt(Index);
+		// 앞 간격도 함께 ― Spacer+메시지 2개 묶음(TrimOldMessages)이 어긋나지 않게
+		if (Index > 0 && Cast<USpacer>(MessageScrollBox->GetChildAt(Index - 1)))
+		{
+			MessageScrollBox->RemoveChildAt(Index - 1);
+		}
+		return;
+	}
 }
 
 void UChatPanelWidget::AddMessageToUI(const FChatMessage& Message)

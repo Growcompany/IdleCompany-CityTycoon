@@ -1,11 +1,10 @@
 // Fill out your copyright notice in the Description page of Project Settings.
 
 #include "Entity/Door/InteractiveDoorActor.h"
-#include "Kismet/GameplayStatics.h"
 
 AInteractiveDoorActor::AInteractiveDoorActor()
 {
-	// Tick은 DoorTimeline 진행 시에만 켜짐 (Open/Close에서 enable, OnTimelineFinished에서 disable)
+	// Tick은 DoorTimeline 진행 시에만 켜짐 (SetDoorOpen에서 enable, OnTimelineFinished에서 disable)
 	PrimaryActorTick.bCanEverTick = true;
 	PrimaryActorTick.bStartWithTickEnabled = false;
 }
@@ -64,32 +63,25 @@ void AInteractiveDoorActor::Tick(float DeltaTime)
 	DoorTimeline.TickTimeline(DeltaTime);
 }
 
-void AInteractiveDoorActor::OpenDoor()
+bool AInteractiveDoorActor::OpenDoorForRecruitment()
 {
-	if (bIsOpen) return;
-
-	if (DoorSound)
-	{
-		UGameplayStatics::SpawnSound2D(this, DoorSound);
-	}
-
-	bIsOpen = true;
-	DoorTimeline.Play();
-	SetActorTickEnabled(true);
+	return SetDoorOpen(true);
 }
 
-void AInteractiveDoorActor::CloseDoor()
+bool AInteractiveDoorActor::CloseDoorForRecruitment()
 {
-	if (!bIsOpen) return;
+	return SetDoorOpen(false);
+}
 
-	if (DoorSound)
-	{
-		UGameplayStatics::SpawnSound2D(this, DoorSound);
-	}
+bool AInteractiveDoorActor::SetDoorOpen(bool bOpen)
+{
+	if (bIsOpen == bOpen) return false;
 
-	bIsOpen = false;
-	DoorTimeline.Reverse();
+	bIsOpen = bOpen;
+	if (bOpen) DoorTimeline.Play();
+	else DoorTimeline.Reverse();
 	SetActorTickEnabled(true);
+	return true;
 }
 
 void AInteractiveDoorActor::OnTimelineUpdate(float Alpha)
@@ -103,13 +95,4 @@ void AInteractiveDoorActor::OnTimelineUpdate(float Alpha)
 void AInteractiveDoorActor::OnTimelineFinished()
 {
 	SetActorTickEnabled(false);
-
-	if (bIsOpen)
-	{
-		OnDoorOpened.Broadcast();
-	}
-	else
-	{
-		OnDoorClosed.Broadcast();
-	}
 }

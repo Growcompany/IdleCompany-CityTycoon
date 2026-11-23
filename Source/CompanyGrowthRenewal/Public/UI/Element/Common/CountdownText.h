@@ -26,6 +26,10 @@ struct COMPANYGROWTHRENEWAL_API FCountdownTicker
 	void Start(UWorld* InWorld, UCommonTextBlock* InText, TFunction<int64()> InSecondsProvider,
 		const FString& InPrefix = FString());
 
+	/** 남은 초 → 문구를 직접 만든다(「3일 4시간」처럼 HH:MM:SS 가 아닌 표기). */
+	void Start(UWorld* InWorld, UCommonTextBlock* InText, TFunction<int64()> InSecondsProvider,
+		TFunction<FText(int64)> InFormatter);
+
 	void Stop();
 
 	/** 타이머를 기다리지 않고 지금 한 번 그린다 (표시 전체를 새로 채울 때). */
@@ -36,5 +40,6 @@ private:
 	TWeakObjectPtr<UCommonTextBlock> Text;
 	TFunction<int64()> SecondsProvider;
 	FString Prefix;
+	TFunction<FText(int64)> Formatter;
 	FTimerHandle Handle;
 };

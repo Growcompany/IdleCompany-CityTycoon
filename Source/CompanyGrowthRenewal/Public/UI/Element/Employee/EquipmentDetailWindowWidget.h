@@ -66,6 +66,8 @@ public:
 	void SetDockOffset(float RightOffset);
 	// 튜토리얼 앵커 — 주 행동 버튼(장착/해제). 라벨 판단은 호스트 몫이라 위젯만 돌려준다
 	UWidget* GetPrimaryButtonWidget() const;
+	// 내용 높이를 재는 독(없는 WBP 면 nullptr) — 호스트가 매 틱 상자 높이를 맞출 때 트리를 뒤지지 않게 한다
+	UWidget* GetDetailDock() const;
 
 	FSimpleDelegate OnPrimary;
 	FSimpleDelegate OnSecondary;

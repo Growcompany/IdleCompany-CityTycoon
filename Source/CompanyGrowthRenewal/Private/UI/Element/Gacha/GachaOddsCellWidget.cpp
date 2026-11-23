@@ -2,6 +2,7 @@
 
 #include "Components/Border.h"
 #include "Components/TextBlock.h"
+#include "Global/GlobalUtilFunctions.h"
 
 void UGachaOddsCellWidget::SetOdds(const FText& Grade, float Percent, const FLinearColor& GradeColor, bool bShowSeparator, bool bLatinGrade)
 {
@@ -23,11 +24,7 @@ void UGachaOddsCellWidget::SetOdds(const FText& Grade, float Percent, const FLin
 	}
 	if (PercentText)
 	{
-		const bool bWhole = Percent >= 10.f || FMath::IsNearlyEqual(Percent, FMath::RoundToFloat(Percent));
-		const FString Label = bWhole
-			? FString::Printf(TEXT("%d%%"), FMath::RoundToInt(Percent))
-			: FString::Printf(TEXT("%.1f%%"), Percent);
-		PercentText->SetText(FText::FromString(Label));
+		PercentText->SetText(UGlobalUtilFunctions::FormatProbabilityPercent(Percent));
 	}
 	if (Separator)
 	{

@@ -122,11 +122,11 @@ void UEquipmentGachaPanelWidget::NativeOnDeactivated()
 bool UEquipmentGachaPanelWidget::NativeOnHandleBackAction()
 {
 	if (!bIsBackHandler) return false;
-	if (!CGBackNav::IsTopWindow(*this))
+	if (!CGBackNav::IsTopWindow(*this)) return CGBackNav::ForwardToTopWindow(*this);
+	if (!CGBackNav::IsCloseBlockedByGuide(*this))
 	{
-		return false;
+		HandleCloseClicked();
 	}
-	HandleCloseClicked();
 	return true;
 }
 

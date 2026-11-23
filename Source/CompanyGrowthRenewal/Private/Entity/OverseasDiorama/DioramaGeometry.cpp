@@ -109,6 +109,40 @@ void FDioramaGeometry::PopFrame()
 	}
 }
 
+void FDioramaGeometry::Triangle(const FVector& A, const FVector& B, const FVector& C, FColor Color)
+{
+	const FVector Normal = FVector::CrossProduct(B - A, C - A).GetSafeNormal();
+	if (Normal.IsNearlyZero()) { return; }
+	const FMatrix Xf = CurrentFrame();
+	const FVector NormalUE = DioNormalToUE(Xf, Normal);
+	FDioramaMeshBucket& Bucket = Buckets.FindOrAdd(Color.ToPackedARGB());
+	const int32 First = Bucket.Vertices.Num();
+	DioAddVertex(Bucket, Xf, A, NormalUE);
+	DioAddVertex(Bucket, Xf, B, NormalUE);
+	DioAddVertex(Bucket, Xf, C, NormalUE);
+	DioAddTriangle(Bucket, First, First + 1, First + 2);
+}
+
+void FDioramaGeometry::SmoothTriangle(const FVector& A, const FVector& B, const FVector& C,
+	const FVector& NormalA, const FVector& NormalB, const FVector& NormalC, FColor Color)
+{
+	const FVector FaceNormal = FVector::CrossProduct(B - A, C - A).GetSafeNormal();
+	if (FaceNormal.IsNearlyZero()) { return; }
+	const FMatrix Xf = CurrentFrame();
+	FDioramaMeshBucket& Bucket = Buckets.FindOrAdd(Color.ToPackedARGB());
+	const int32 First = Bucket.Vertices.Num();
+	auto AddSmoothVertex = [&](const FVector& Position, const FVector& SuppliedNormal)
+	{
+		const FVector Normal = SuppliedNormal.ContainsNaN() || SuppliedNormal.IsNearlyZero()
+			? FaceNormal : SuppliedNormal.GetSafeNormal();
+		DioAddVertex(Bucket, Xf, Position, DioNormalToUE(Xf, Normal));
+	};
+	AddSmoothVertex(A, NormalA);
+	AddSmoothVertex(B, NormalB);
+	AddSmoothVertex(C, NormalC);
+	DioAddTriangle(Bucket, First, First + 1, First + 2);
+}
+
 void FDioramaGeometry::Box(double W, double H, double D, FColor Color, double X, double Y, double Z, double RX, double RY, double RZ)
 {
 	const FMatrix Xf = DioLocalMatrix(X, Y, Z, RX, RY, RZ) * CurrentFrame();

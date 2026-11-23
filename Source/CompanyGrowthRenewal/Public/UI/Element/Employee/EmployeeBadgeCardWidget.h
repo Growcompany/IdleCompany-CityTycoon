@@ -31,9 +31,6 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Employee")
 	bool IsBadgeSelected() const { return bBadgeSelected; }
 
-	// 초상 PNG 디코드는 동기라 목록을 다시 채울 때마다 하면 무겁다 — 파일이 그대로면 앞서 만든 텍스처를 다시 쓴다
-	static UTexture2D* GetCachedPortrait(int32 EmployeeId, const FVector2D& TargetSize);
-
 protected:
 	virtual void NativeOnInitialized() override;
 	virtual void NativeConstruct() override;
@@ -65,10 +62,6 @@ protected:
 	// 선택 링 묶음 (바깥 링 + 아래 턱). 베이스 SelectionBG 는 이 묶음 안의 링 면이다
 	UPROPERTY(BlueprintReadOnly, meta = (BindWidget))
 	TObjectPtr<UWidget> SelectionRing;
-
-	// 인덱스 = EProductionDiscipline 순서(GetPrimaryDisciplineSlot). WBP CDO 가 레벨업 카드와 같은 글리프를 가리킨다
-	UPROPERTY(EditDefaultsOnly, Category = "Badge")
-	TArray<TSoftObjectPtr<UTexture2D>> TeamGlyphIcons;
 
 	// 대기 직원 사진 무채색화 재질 (텍스처 파라미터 Icon)
 	UPROPERTY(EditDefaultsOnly, Category = "Badge")

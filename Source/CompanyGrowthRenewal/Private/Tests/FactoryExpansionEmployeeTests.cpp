@@ -1,5 +1,7 @@
 #include "Entity/Factory/BrickFactory.h"
 #include "Entity/Factory/BrickLaborer.h"
+#include "Entity/Factory/FactoryLaborerArrivalComponent.h"
+#include "Entity/Factory/FactoryStatUpgradeEffectComponent.h"
 
 #include "Animation/AnimSingleNodeInstance.h"
 #include "Components/SkeletalMeshComponent.h"
@@ -7,7 +9,6 @@
 #include "Components/StaticMeshComponent.h"
 #include "Core/CGGameInstance.h"
 #include "Data/FactoryUpgradeData.h"
-#include "Data/TutorialDerivedMissionRules.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
@@ -16,6 +17,7 @@
 #include "Manager/UIManagerSubsystem.h"
 #include "Manager/TableManagerSubsystem.h"
 #include "Manager/MissionManagerSubsystem.h"
+#include "Manager/SettingsManagerSubsystem.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/Paths.h"
 #include "UI/Panel/InGameLayerWidget.h"
@@ -65,6 +67,136 @@ namespace FactoryExpansionEmployeeTests
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCGRFactoryChimneyUpgradeSocketTest,
 	"CGR.Factory.ChimneySmoke.UpgradeRefreshesSockets",
 	EAutomationTestFlags::ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCGRFactoryStatPurchaseFeedbackTest,
+	"CGR.Factory.StatFeedback.PurchaseLifecycle",
+	EAutomationTestFlags::ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FCGRFactoryStatPurchaseFeedbackTest::RunTest(const FString& Parameters)
+{
+	if (!FPaths::ProjectSavedDir().Contains(TEXT("Saved_FactoryEmployeeVerify")))
+	{
+		AddError(TEXT("Use -saveddirsuffix=FactoryEmployeeVerify to isolate fixture saves"));
+		return false;
+	}
+	if (!TestNull(TEXT("No playable game instance is active"), UCGGameInstance::GetInstance())) return false;
+	FactoryExpansionEmployeeTests::FFixture Fixture;
+	if (!TestTrue(TEXT("Factory purchase fixture is ready"), Fixture.IsReady())) return false;
+	UFactoryStatUpgradeEffectComponent* Effect = Fixture.Factory->StatUpgradeEffect;
+	if (!TestNotNull(TEXT("Factory owns stat feedback"), Effect)) return false;
+	USettingsManagerSubsystem* Settings = Fixture.Instance->GetSubsystem<USettingsManagerSubsystem>();
+	if (!TestNotNull(TEXT("Motion settings are available"), Settings)) return false;
+	Settings->SetReduceMotion(false);
+	Fixture.Factory->UnlockAutoCollection();
+	TMap<EResourceType, int64> Balance;
+	Balance.Add(EResourceType::Money, 2'000'000'000'000LL);
+	Fixture.Resources->SetAllResources(Balance, false);
+	TestFalse(TEXT("Loading a factory is quiet"), Effect->IsPlaying());
+	if (!TestTrue(TEXT("Laborer purchase succeeds"), Fixture.Factory->UpgradeFactory(EFactoryUpgradeType::LaborerCount))) return false;
+	TestFalse(TEXT("Laborer arrival does not start a building streak"), Effect->IsPlaying());
+	for (EFactoryUpgradeType Type : { EFactoryUpgradeType::HoldProductionSpeed,
+		EFactoryUpgradeType::HoldProductionAmount, EFactoryUpgradeType::AutoCollectionCapacity })
+	{
+		if (!TestTrue(TEXT("Stat purchase succeeds"), Fixture.Factory->UpgradeFactory(Type))) return false;
+		TestTrue(TEXT("Successful stat purchase starts world feedback"), Effect->IsPlaying());
+		Effect->TickComponent(1.20f, LEVELTICK_All, nullptr);
+		TestTrue(TEXT("World celebration remains visible beyond the old brief pop"), Effect->IsPlaying());
+		TestTrue(TEXT("Repeated stat purchase succeeds"), Fixture.Factory->UpgradeFactory(Type));
+		Effect->TickComponent(1.80f, LEVELTICK_All, nullptr);
+		TestFalse(TEXT("Repeated purchase does not restart the active effect"), Effect->IsPlaying());
+		TestFalse(TEXT("Completed effect has no idle tick"), Effect->IsComponentTickEnabled());
+	}
+	Balance[EResourceType::Money] = 0;
+	Fixture.Resources->SetAllResources(Balance, false);
+	TestFalse(TEXT("Insufficient funds reject the purchase"),
+		Fixture.Factory->UpgradeFactory(EFactoryUpgradeType::HoldProductionSpeed));
+	TestFalse(TEXT("Rejected purchase has no feedback"), Effect->IsPlaying());
+	Balance[EResourceType::Money] = 2'000'000'000'000LL;
+	Fixture.Resources->SetAllResources(Balance, false);
+	Settings->SetReduceMotion(true);
+	TestTrue(TEXT("Reduced motion still permits the purchase"),
+		Fixture.Factory->UpgradeFactory(EFactoryUpgradeType::HoldProductionSpeed));
+	TestFalse(TEXT("Reduced motion suppresses world feedback"), Effect->IsPlaying());
+	Settings->SetReduceMotion(false);
+	TestTrue(TEXT("Purchase before restore succeeds"),
+		Fixture.Factory->UpgradeFactory(EFactoryUpgradeType::HoldProductionAmount));
+	Fixture.Factory->SetFactoryData(Fixture.Factory->GetFactoryData());
+	TestFalse(TEXT("Restore cancels feedback without replaying it"), Effect->IsPlaying());
+	TestFalse(TEXT("Restore disables effect tick"), Effect->IsComponentTickEnabled());
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCGRFactoryLaborerArrivalPurchaseTest,
+	"CGR.Factory.LaborerArrival.PurchaseOnly",
+	EAutomationTestFlags::ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FCGRFactoryLaborerArrivalPurchaseTest::RunTest(const FString& Parameters)
+{
+	if (!FPaths::ProjectSavedDir().Contains(TEXT("Saved_FactoryEmployeeVerify")))
+	{
+		AddError(TEXT("Use -saveddirsuffix=FactoryEmployeeVerify to isolate fixture saves"));
+		return false;
+	}
+	if (!TestNull(TEXT("No playable game instance is active"), UCGGameInstance::GetInstance())) return false;
+	FactoryExpansionEmployeeTests::FFixture Fixture;
+	if (!TestTrue(TEXT("Factory purchase fixture is ready"), Fixture.IsReady())) return false;
+	UFactoryLaborerArrivalComponent* Arrival = Fixture.Factory->FindComponentByClass<UFactoryLaborerArrivalComponent>();
+	if (!TestNotNull(TEXT("Factory owns arrival feedback"), Arrival)) return false;
+	TMap<EResourceType, int64> Balance;
+	Balance.Add(EResourceType::Money, 2'000'000'000'000LL);
+	Fixture.Resources->SetAllResources(Balance, false);
+	Fixture.Factory->SetFactoryData(Fixture.Factory->GetFactoryData());
+	TestEqual(TEXT("Restored crew does not celebrate"), Arrival->GetPendingFeedbackCount(), 0);
+	TestFalse(TEXT("Restored crew has no effect tick"), Arrival->IsComponentTickEnabled());
+	TestTrue(TEXT("Production upgrade succeeds"), Fixture.Factory->UpgradeFactory(EFactoryUpgradeType::HoldProductionAmount));
+	TestEqual(TEXT("Production upgrade does not celebrate hiring"), Arrival->GetPendingFeedbackCount(), 0);
+	const int32 BeforeCrew = Fixture.Factory->GetDesiredLaborerCount();
+	TestTrue(TEXT("Bulk hire succeeds"), Fixture.Factory->UpgradeFactory(EFactoryUpgradeType::LaborerCount, 50));
+	const int32 ActualAdded = Fixture.Factory->GetDesiredLaborerCount() - BeforeCrew;
+	TestEqual(TEXT("Feedback counts actual hires, not requested fifty"), Arrival->GetPendingFeedbackCount(), ActualAdded);
+	TestEqual(TEXT("Only newly hired actors receive bursts"), Arrival->GetActiveBurstCount(), ActualAdded);
+	TestTrue(TEXT("Hire activates finite effect tick"), Arrival->IsComponentTickEnabled());
+	TestFalse(TEXT("Purchase at capacity is rejected"), Fixture.Factory->UpgradeFactory(EFactoryUpgradeType::LaborerCount));
+	TestEqual(TEXT("Rejected purchase does not add feedback"), Arrival->GetPendingFeedbackCount(), ActualAdded);
+	Arrival->TickComponent(0.01f, LEVELTICK_All, nullptr);
+	Arrival->TickComponent(1.2f, LEVELTICK_All, nullptr);
+	TestEqual(TEXT("New worker celebration sustains beyond the original short pop"), Arrival->GetActiveBurstCount(), ActualAdded);
+	Arrival->TickComponent(1.7f, LEVELTICK_All, nullptr);
+	TestEqual(TEXT("Bursts expire"), Arrival->GetActiveBurstCount(), 0);
+	TestEqual(TEXT("Pending feedback is consumed"), Arrival->GetPendingFeedbackCount(), 0);
+	TestFalse(TEXT("No idle effect tick remains"), Arrival->IsComponentTickEnabled());
+	TestTrue(TEXT("Expansion succeeds"), Fixture.Factory->UpgradeFactory(EFactoryUpgradeType::FactoryExpansion));
+	TestEqual(TEXT("Expansion does not celebrate hiring"), Arrival->GetPendingFeedbackCount(), 0);
+	Balance[EResourceType::Money] = 0;
+	Fixture.Resources->SetAllResources(Balance, false);
+	TestFalse(TEXT("Insufficient funds reject hiring"), Fixture.Factory->UpgradeFactory(EFactoryUpgradeType::LaborerCount));
+	TestEqual(TEXT("Insufficient funds do not celebrate"), Arrival->GetPendingFeedbackCount(), 0);
+	Balance[EResourceType::Money] = 2'000'000'000'000LL;
+	Fixture.Resources->SetAllResources(Balance, false);
+	TestTrue(TEXT("Single hire succeeds"), Fixture.Factory->UpgradeFactory(EFactoryUpgradeType::LaborerCount));
+	TestEqual(TEXT("Single hire reports one"), Arrival->GetPendingFeedbackCount(), 1);
+	Fixture.Factory->SetFactoryData(Fixture.Factory->GetFactoryData());
+	TestEqual(TEXT("Restore clears in-flight feedback"), Arrival->GetActiveBurstCount(), 0);
+	TestEqual(TEXT("Restore does not replay pending text/sound"), Arrival->GetPendingFeedbackCount(), 0);
+	TestFalse(TEXT("Restore disables effect tick"), Arrival->IsComponentTickEnabled());
+	ABrickFactory* BulkFactory = Fixture.TestWorld->SpawnActor<ABrickFactory>();
+	if (!TestNotNull(TEXT("Bulk feedback fixture exists"), BulkFactory)) return false;
+	FFactorySaveData BulkData = BulkFactory->GetFactoryData();
+	BulkData.UpgradeData.FindOrAdd(EFactoryUpgradeType::FactoryExpansion).Level = 8;
+	BulkFactory->SetFactoryData(BulkData);
+	UFactoryLaborerArrivalComponent* BulkArrival = BulkFactory->FindComponentByClass<UFactoryLaborerArrivalComponent>();
+	if (!TestNotNull(TEXT("Bulk feedback component exists"), BulkArrival)) return false;
+	if (!TestTrue(TEXT("Fifty-worker purchase succeeds"), BulkFactory->UpgradeFactory(EFactoryUpgradeType::LaborerCount, 50))) return false;
+	TestEqual(TEXT("Visual cap does not truncate actual hired count"), BulkArrival->GetPendingFeedbackCount(), 50);
+	TestTrue(TEXT("Large purchase keeps Niagara bursts bounded"), BulkArrival->GetActiveBurstCount() <= 8);
+	BulkFactory->SetActorHiddenInGame(true);
+	BulkArrival->TickComponent(.01f, LEVELTICK_All, nullptr);
+	TestEqual(TEXT("Hidden factory cancels pending feedback"), BulkArrival->GetPendingFeedbackCount(), 0);
+	TestEqual(TEXT("Hidden factory clears particles"), BulkArrival->GetActiveBurstCount(), 0);
+	TestFalse(TEXT("Hidden factory disables effect tick"), BulkArrival->IsComponentTickEnabled());
+	BulkFactory->Destroy();
+	return true;
+}
 
 bool FCGRFactoryChimneyUpgradeSocketTest::RunTest(const FString& Parameters)
 {
@@ -145,21 +277,18 @@ bool FCGRFactoryExpansionLaborerCapacityTest::RunTest(const FString& Parameters)
 	if (!TestEqual(TEXT("Initial starter has one active chimney"),
 		Fixture.Factory->SpawnPoints.Num(), 1)) return false;
 	if (!TestEqual(TEXT("Initial laborer upgrade level"),
-		Fixture.Factory->GetUpgradeLevel(EFactoryUpgradeType::LaborerCount), 1)) return false;
+		Fixture.Factory->GetUpgradeLevel(EFactoryUpgradeType::LaborerCount), 0)) return false;
 	if (!TestFalse(TEXT("Offline collection remains locked"),
 		Fixture.Factory->IsAutoCollectionUnlocked())) return false;
 
-	// A bulk request at factory level 1 hires only the three workers needed to reach five.
-	const int64 ExpectedCost = LaborerDefinition.CalculateUpgradeCost(1)
-		+ LaborerDefinition.CalculateUpgradeCost(2)
-		+ LaborerDefinition.CalculateUpgradeCost(3);
+	const int64 ExpectedCost = LaborerDefinition.GetCostCurve().BulkCost(0, 5);
 	if (!TestTrue(TEXT("Laborers can be bought before offline collection unlocks"),
 		Fixture.Factory->UpgradeFactory(EFactoryUpgradeType::LaborerCount, 50))) return false;
 	TestEqual(TEXT("x50 stops at the initial five-worker capacity"),
 		Fixture.Factory->GetDesiredLaborerCount(), 5);
-	TestEqual(TEXT("x50 advances only the three affordable capacity levels"),
-		Fixture.Factory->GetUpgradeLevel(EFactoryUpgradeType::LaborerCount), 4);
-	TestEqual(TEXT("Only the three actual worker purchases are charged"),
+	TestEqual(TEXT("x50 advances only the five capacity levels"),
+		Fixture.Factory->GetUpgradeLevel(EFactoryUpgradeType::LaborerCount), 5);
+	TestEqual(TEXT("Only the five actual worker purchases are charged"),
 		Fixture.Resources->GetResourceAmount(EResourceType::Money), StartingMoney - ExpectedCost);
 
 	const int64 MoneyAtCapacity = Fixture.Resources->GetResourceAmount(EResourceType::Money);
@@ -177,7 +306,7 @@ bool FCGRFactoryExpansionLaborerCapacityTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("Expanding the factory does not hire workers automatically"),
 		Fixture.Factory->GetDesiredLaborerCount(), 5);
 	TestEqual(TEXT("Expansion does not change the worker purchase level"),
-		Fixture.Factory->GetUpgradeLevel(EFactoryUpgradeType::LaborerCount), 4);
+		Fixture.Factory->GetUpgradeLevel(EFactoryUpgradeType::LaborerCount), 5);
 
 	const int32 Capacities[] = { 10, 15, 25, 40, 60, 80, 100 };
 	for (int32 StageIndex = 0; StageIndex < UE_ARRAY_COUNT(Capacities); ++StageIndex)
@@ -215,7 +344,7 @@ bool FCGRFactoryExpansionLaborerCapacityTest::RunTest(const FString& Parameters)
 		TestEqual(FString::Printf(TEXT("Factory level %d crew reaches capacity"), FactoryLevel),
 			Fixture.Factory->GetDesiredLaborerCount(), Capacity);
 		TestEqual(FString::Printf(TEXT("Factory level %d worker level reflects purchased count"), FactoryLevel),
-			Fixture.Factory->GetUpgradeLevel(EFactoryUpgradeType::LaborerCount), Capacity - 1);
+			Fixture.Factory->GetUpgradeLevel(EFactoryUpgradeType::LaborerCount), Capacity);
 		TestEqual(FString::Printf(TEXT("Factory level %d charges only %d purchased workers"), FactoryLevel, Purchases),
 			Fixture.Resources->GetResourceAmount(EResourceType::Money), StageMoney - ExpectedStageCost);
 
@@ -236,7 +365,7 @@ bool FCGRFactoryExpansionLaborerCapacityTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("Restoring the same saved factory level keeps the hundred-worker crew"),
 		Fixture.Factory->GetDesiredLaborerCount(), 100);
 	TestEqual(TEXT("Restoring the same saved factory level does not lower worker upgrades"),
-		Fixture.Factory->GetUpgradeLevel(EFactoryUpgradeType::LaborerCount), 99);
+		Fixture.Factory->GetUpgradeLevel(EFactoryUpgradeType::LaborerCount), 100);
 	return true;
 }
 
@@ -260,6 +389,9 @@ bool FCGRFactoryLaborerGaitUpgradePlaybackTest::RunTest(const FString& Parameter
 	StartingResources.Add(EResourceType::Money, 2'000'000'000'000LL);
 	Fixture.Resources->SetAllResources(StartingResources, false);
 	Fixture.Factory->SetFactoryData(Fixture.Factory->GetFactoryData());
+
+	if (!TestTrue(TEXT("Gait checks begin with a purchased worker"),
+		Fixture.Factory->UpgradeFactory(EFactoryUpgradeType::LaborerCount))) return false;
 
 	auto FindCrew = [&Fixture]()
 	{
@@ -354,6 +486,65 @@ bool FCGRFactoryLaborerGaitUpgradePlaybackTest::RunTest(const FString& Parameter
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCGRFactoryLaborerRegrowthWithdrawsRetirementTest,
+	"CGR.Factory.LaborerCrew.RegrowthWithdrawsPendingRetirement",
+	EAutomationTestFlags::ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FCGRFactoryLaborerRegrowthWithdrawsRetirementTest::RunTest(const FString& Parameters)
+{
+	if (!FPaths::ProjectSavedDir().Contains(TEXT("Saved_FactoryEmployeeVerify")))
+	{
+		AddWarning(TEXT("Skipped: use -saveddirsuffix=FactoryEmployeeVerify to isolate fixture shutdown saves"));
+		return true;
+	}
+	if (!TestNull(TEXT("No playable game instance is active"), UCGGameInstance::GetInstance())) return false;
+
+	FactoryExpansionEmployeeTests::FFixture Fixture;
+	if (!TestTrue(TEXT("Factory crew fixture is ready"), Fixture.IsReady())) return false;
+
+	TMap<EResourceType, int64> StartingResources;
+	StartingResources.Add(EResourceType::Money, 2'000'000'000'000LL);
+	Fixture.Resources->SetAllResources(StartingResources, false);
+	Fixture.Factory->SetFactoryData(Fixture.Factory->GetFactoryData());
+	if (!TestTrue(TEXT("Three workers can be hired"),
+		Fixture.Factory->UpgradeFactory(EFactoryUpgradeType::LaborerCount, 3))) return false;
+	if (!TestEqual(TEXT("The crew target is three workers"), Fixture.Factory->GetDesiredLaborerCount(), 3)) return false;
+
+	auto FindCrew = [&Fixture]()
+	{
+		TArray<ABrickLaborer*> Crew;
+		for (TActorIterator<ABrickLaborer> It(Fixture.TestWorld); It; ++It)
+		{
+			if (It->GetOwner() == Fixture.Factory && !It->IsActorBeingDestroyed())
+			{
+				Crew.Add(*It);
+			}
+		}
+		return Crew;
+	};
+
+	const FFactorySaveData FullCrew = Fixture.Factory->GetFactoryData();
+	FFactorySaveData ReducedCrew = FullCrew;
+	FFactoryUpgradeData* ReducedLaborers = ReducedCrew.UpgradeData.Find(EFactoryUpgradeType::LaborerCount);
+	if (!TestNotNull(TEXT("Saved factory data tracks the laborer level"), ReducedLaborers)) return false;
+	ReducedLaborers->Level = 1;
+
+	Fixture.Factory->SetFactoryData(ReducedCrew);
+	TestEqual(TEXT("A lower laborer level lowers the crew target"), Fixture.Factory->GetDesiredLaborerCount(), 1);
+	TestEqual(TEXT("Workers over the target finish their trip before leaving"), FindCrew().Num(), 3);
+
+	Fixture.Factory->SetFactoryData(FullCrew);
+	TestEqual(TEXT("Restoring the laborer level restores the crew target"), Fixture.Factory->GetDesiredLaborerCount(), 3);
+
+	// 한 구간 이상 진행시켜 해고 대기였던 잡부가 문에 닿게 한다.
+	for (ABrickLaborer* Laborer : FindCrew())
+	{
+		Laborer->Tick(120.f);
+	}
+	TestEqual(TEXT("Regrowth before the next door keeps every worker on the crew"), FindCrew().Num(), 3);
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCGRFactoryOffscreenBrickCollectionTest,
 	"CGR.Factory.BrickCollection.OffscreenCreditsWithoutFlight",
 	EAutomationTestFlags::ApplicationContextMask | EAutomationTestFlags::ProductFilter)
@@ -423,9 +614,16 @@ bool FCGRFactoryStartupEconomyTest::RunTest(const FString& Parameters)
 	int64 ExpectedMoney = MoneyInfo.InitialAmount;
 	if (!TestEqual(TEXT("Normal resource initialization uses DT_Resource starting Money"),
 		Fixture.Resources->GetResourceAmount(EResourceType::Money), ExpectedMoney)) return false;
-	if (!TestEqual(TEXT("Starter factory has two workers"), Fixture.Factory->GetDesiredLaborerCount(), 2)) return false;
+	if (!TestEqual(TEXT("Starter factory has no workers"), Fixture.Factory->GetDesiredLaborerCount(), 0)) return false;
+	TestEqual(TEXT("Unstaffed factory has no offline production"), Fixture.Factory->GetOfflineBricksPerSecond(), 0.f);
+	for (TActorIterator<ABrickLaborer> It(Fixture.TestWorld); It; ++It)
+	{
+		TestTrue(TEXT("New factory spawns no free workers"), It->GetOwner() != Fixture.Factory);
+	}
 
 	const EFactoryUpgradeType PurchaseTypes[] = {
+		EFactoryUpgradeType::LaborerCount,
+		EFactoryUpgradeType::LaborerCount,
 		EFactoryUpgradeType::LaborerCount,
 		EFactoryUpgradeType::LaborerCount,
 		EFactoryUpgradeType::LaborerCount,
@@ -448,11 +646,13 @@ bool FCGRFactoryStartupEconomyTest::RunTest(const FString& Parameters)
 			ExpectedMoney >= Cost)) return false;
 		if (!TestTrue(FString::Printf(TEXT("Purchase %d succeeds from the startup budget"), Index),
 			Fixture.Factory->UpgradeFactory(Type, 1))) return false;
+		if (Index == 0 && !TestEqual(TEXT("First paid hire creates exactly one worker"),
+			Fixture.Factory->GetDesiredLaborerCount(), 1)) return false;
 		ExpectedMoney -= Cost;
 		if (!TestEqual(FString::Printf(TEXT("Purchase %d charges its DT cost exactly"), Index),
 			Fixture.Resources->GetResourceAmount(EResourceType::Money), ExpectedMoney)) return false;
 	}
-	if (!TestEqual(TEXT("Three hires bring the factory to five workers"),
+	if (!TestEqual(TEXT("Five hires bring the factory to five workers"),
 		Fixture.Factory->GetDesiredLaborerCount(), 5)) return false;
 	if (!TestEqual(TEXT("The first expansion reaches level two"),
 		Fixture.Factory->GetUpgradeLevel(EFactoryUpgradeType::FactoryExpansion), 2)) return false;
@@ -527,35 +727,30 @@ bool FCGRFactoryTutorialPurchaseLimitTest::RunTest(const FString& Parameters)
 	if (!TestTrue(TEXT("M1 allows the first expansion"),
 		Fixture.Factory->UpgradeFactory(EFactoryUpgradeType::FactoryExpansion, 50))) return false;
 	const int64 MoneyAfterM1 = Fixture.Resources->GetResourceAmount(EResourceType::Money);
-	TestFalse(TEXT("Repeated M1 hire cannot drain the M2 budget"),
+	TestFalse(TEXT("Repeated M1 hire preserves company startup Money"),
 		Fixture.Factory->UpgradeFactory(EFactoryUpgradeType::LaborerCount, 1));
-	TestFalse(TEXT("Repeated M1 expansion cannot drain the M2 budget"),
+	TestFalse(TEXT("Repeated M1 expansion preserves company startup Money"),
 		Fixture.Factory->UpgradeFactory(EFactoryUpgradeType::FactoryExpansion, 1));
-	TestFalse(TEXT("M1 observation cannot buy M2 speed early"),
+	TestFalse(TEXT("M1 observation cannot buy speed early"),
 		Fixture.Factory->UpgradeFactory(EFactoryUpgradeType::HoldProductionSpeed, 1));
 	TestEqual(TEXT("Rejected M1 purchases leave Money intact"),
 		Fixture.Resources->GetResourceAmount(EResourceType::Money), MoneyAfterM1);
 
-	Missions->DevJumpToMission(TEXT("M2_UpgradeFactory"));
-	TestEqual(TEXT("M2 selection does not refill the M1 remainder"),
+	Missions->DevJumpToMission(TEXT("M3_BuildFirstCompany"));
+	TestEqual(TEXT("M3 selection preserves the M1 remainder"),
 		Fixture.Resources->GetResourceAmount(EResourceType::Money), MoneyAfterM1);
-	FMissionTable M2;
-	if (!TestTrue(TEXT("M2 is active and has a DT target"), Missions->GetActiveMission(M2)
-		&& M2.ConditionType == EMissionConditionType::UpgradeFactoryStats)) return false;
-	const int32 Target = FTutorialDerivedMissionRules::ResolveTarget(M2.ConditionAmount);
-	if (!TestTrue(TEXT("M2 bulk speed stops at its mission target"),
-		Fixture.Factory->UpgradeFactory(EFactoryUpgradeType::HoldProductionSpeed, 50))) return false;
-	TestEqual(TEXT("M2 speed reaches only the required level"),
-		Fixture.Factory->GetUpgradeLevel(EFactoryUpgradeType::HoldProductionSpeed), Target);
-	const int64 MoneyBeforeAmount = Fixture.Resources->GetResourceAmount(EResourceType::Money);
-	TestFalse(TEXT("Held speed repeat is refused at target"),
-		Fixture.Factory->UpgradeFactory(EFactoryUpgradeType::HoldProductionSpeed, 1));
-	TestEqual(TEXT("Refused speed repeat preserves the required amount budget"),
-		Fixture.Resources->GetResourceAmount(EResourceType::Money), MoneyBeforeAmount);
-	if (!TestTrue(TEXT("Required amount remains affordable and purchasable"),
-		Fixture.Factory->UpgradeFactory(EFactoryUpgradeType::HoldProductionAmount, 50))) return false;
-	TestEqual(TEXT("M2 amount reaches only the required level"),
-		Fixture.Factory->GetUpgradeLevel(EFactoryUpgradeType::HoldProductionAmount), Target);
+	TestEqual(TEXT("The next active condition is first company construction"),
+		Missions->GetActiveConditionType(), EMissionConditionType::BuildFirstBuilding);
+	TestEqual(TEXT("First company construction requires no speed purchase"),
+		Fixture.Factory->GetUpgradeLevel(EFactoryUpgradeType::HoldProductionSpeed),
+		InitialFactory.UpgradeData.FindChecked(EFactoryUpgradeType::HoldProductionSpeed).Level);
+	TestEqual(TEXT("First company construction requires no capacity purchase"),
+		Fixture.Factory->GetUpgradeLevel(EFactoryUpgradeType::HoldProductionAmount),
+		InitialFactory.UpgradeData.FindChecked(EFactoryUpgradeType::HoldProductionAmount).Level);
+	TestTrue(TEXT("After M1 normal speed purchases remain available"),
+		Fixture.Factory->GetAllowedUpgradeCount(EFactoryUpgradeType::HoldProductionSpeed) > 0);
+	TestTrue(TEXT("After M1 normal capacity purchases remain available"),
+		Fixture.Factory->GetAllowedUpgradeCount(EFactoryUpgradeType::HoldProductionAmount) > 0);
 	return true;
 }
 

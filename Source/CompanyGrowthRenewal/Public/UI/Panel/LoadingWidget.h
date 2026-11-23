@@ -127,6 +127,9 @@ protected:
 	UPROPERTY(EditAnywhere, Category = "Loading|Ambient")
 	float WindBandOffsetY = 0.f;
 
+	// 구름 2장(CloudA/B) 흐름 — 구름 구성이 다른 변형 화면이 통째로 바꿔 쓴다
+	virtual void TickClouds(float InDeltaTime);
+
 private:
 	void StartTargetLevelLoad();
 	void BeginTransition();
@@ -169,7 +172,6 @@ private:
 	float SmokeTime = 0.f;
 
 	float CloudTime = 0.0f;
-	void TickClouds(float InDeltaTime);
 
 	// ---- 바람 스트릭 (앰비언트 — 각진 사인 궤적의 흰 획이 이따금 슥 지나감) ----
 	struct FWindStreak

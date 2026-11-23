@@ -23,9 +23,7 @@ enum class EItemType : uint8
 	LuckyEnhanceTicket      UMETA(DisplayName = "럭키 강화권"),
 
 	// 특수
-	DepartmentTicket        UMETA(DisplayName = "부서 지정 채용권"),
 	BusinessCardPaper       UMETA(DisplayName = "종이 명함"),
-	AdditionalReroll        UMETA(DisplayName = "추가옵션 재설정권"),
 	BusinessCardGold        UMETA(DisplayName = "골드 명함"),
 	BusinessCardBlack       UMETA(DisplayName = "블랙 명함"),
 
@@ -43,6 +41,9 @@ enum class EItemType : uint8
 	EmployeeEquipmentTicketAdvanced UMETA(DisplayName = "고급 장비 상자"),
 	EmployeeEquipmentTicketPremium UMETA(DisplayName = "최고급 장비 상자"),
 	EmployeeEquipmentCore UMETA(DisplayName = "장비 코어"),
+	AccelerationTicket UMETA(DisplayName = "가속권"),
+	// 운영이 끝난 회사의 최고 출시작을 한 번 더 내놓는다 = 재출시 (GDD_PRODUCTION §2.8)
+	RerunTicket UMETA(DisplayName = "재출시권"),
 
 	Count UMETA(Hidden)
 };
@@ -53,6 +54,8 @@ enum class EItemType : uint8
  *   식별자("BusinessCardPaper"/"EnhanceScroll")로 떨어진다. PIE 는 WITH_EDITOR=1 이라 멀쩡해 보여 안 걸린다.
  * 위 UMETA 문자열과 여기 문자열은 같이 고칠 것(에디터 표시 = UMETA, 런타임 표시 = 여기).
  */
+COMPANYGROWTHRENEWAL_API FText GetAccelerationTicketDisplayName();
+
 inline FText GetItemTypeDisplayName(EItemType ItemType)
 {
 	switch (ItemType)
@@ -64,9 +67,7 @@ inline FText GetItemTypeDisplayName(EItemType ItemType)
 	case EItemType::ProtectionScroll:            return FText::FromString(TEXT("보호 주문서"));
 	case EItemType::DestructionShield:           return FText::FromString(TEXT("파괴방지권"));
 	case EItemType::LuckyEnhanceTicket:          return FText::FromString(TEXT("럭키 강화권"));
-	case EItemType::DepartmentTicket:            return FText::FromString(TEXT("부서 지정 채용권"));
 	case EItemType::BusinessCardPaper:           return FText::FromString(TEXT("종이 명함"));
-	case EItemType::AdditionalReroll:            return FText::FromString(TEXT("추가옵션 재설정권"));
 	case EItemType::BusinessCardGold:            return FText::FromString(TEXT("골드 명함"));
 	case EItemType::BusinessCardBlack:           return FText::FromString(TEXT("블랙 명함"));
 	case EItemType::BuildingTraitTicketNormal:   return FText::FromString(TEXT("일반 특성 상자"));
@@ -78,6 +79,8 @@ inline FText GetItemTypeDisplayName(EItemType ItemType)
 	case EItemType::EmployeeEquipmentTicketAdvanced: return FText::FromString(TEXT("고급 장비 상자"));
 	case EItemType::EmployeeEquipmentTicketPremium: return FText::FromString(TEXT("최고급 장비 상자"));
 	case EItemType::EmployeeEquipmentCore: return FText::FromString(TEXT("장비 코어"));
+	case EItemType::AccelerationTicket: return GetAccelerationTicketDisplayName();
+	case EItemType::RerunTicket: return FText::FromString(TEXT("재출시권"));
 	default:                                     return FText::GetEmpty();
 	}
 }

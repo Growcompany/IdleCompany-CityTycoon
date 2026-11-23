@@ -21,6 +21,15 @@ inline float ResolveStreamCoinDrawSize(
 }
 
 /**
+ * 수익 팝업을 띄울 건물인가 = 프로젝트 업종이면서 지금 운영 중이거나 재출시 중.
+ * 재출시는 같은 회사의 운영 연장이라 같은 피드백을 준다. 둘 다 아니면 소수부 잔돈이 끝난 직후 유령 팝업으로 뜨지 않게 거른다.
+ */
+inline bool ShouldStreamIncomePopup(bool bProjectType, bool bOperating, bool bRerunActive)
+{
+	return bProjectType && (bOperating || bRerunActive);
+}
+
+/**
  * 수익 팝업 소스 게이트 = "옥상 모듈이 카메라 안에 있는가".
  * 게이지의 ±200px 마진을 쓰지 않는 이유 = 게이지는 화면 밖에서 들어오는 동안 자리를 잡아둬야 하지만,
  * 팝업은 화면 밖에서 시작하면 가장자리에 금액만 떠오르는 유령이 된다.

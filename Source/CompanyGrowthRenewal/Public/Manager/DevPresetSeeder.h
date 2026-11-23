@@ -5,6 +5,7 @@
 #include "DevPresetSeeder.generated.h"
 
 struct FDevProgressPresetRow;
+struct FBuildingEntitySaveData;
 
 /**
  * 개발용 진행 상태 시더 (Project Settings > Game > CG Dev > 진행 상태 프리셋).
@@ -23,7 +24,7 @@ class COMPANYGROWTHRENEWAL_API UDevPresetSeeder : public UGameInstanceSubsystem
 	GENERATED_BODY()
 
 public:
-	// MainMap 시드. OnGameDataLoaded 의 다음 틱에서 실행된다 — 인라인은 세이브 로드에 덮인다.
+	// MainMap 시드. OnGameDataLoaded 의 다음 틱에서 실행된다 — 인라인은 방송 이후의 매니저 복원에 덮인다.
 	void SeedStageA(FName PresetRow);
 
 	// OfficeMap 최초 진입 시드 (좌석 배정 + 초상화 캡처 큐).
@@ -41,9 +42,14 @@ private:
 	// SeedStageA 가 다음 틱에 호출하는 실제 본체.
 	void RunStageA(FName PresetRow);
 
+	// 사전 점검용 순수 계산 ― 상태를 바꾸지 않는다. 부지 풀은 이 월드에 등록된 부지뿐이다(맵마다 부지 축이 다르다).
+	bool ResolvePlots(const FDevProgressPresetRow& Preset, TArray<FName>& OutOwned, TSet<int32>& OutCompaniesToClear) const;
+	void PlanBuildings(FName PresetRow, const TArray<FName>& OwnedPlots,
+		TArray<FBuildingEntitySaveData>& OutPlanned, int32& OutEligibleRows) const;
+
 	// 시드 단계 ― 호출 순서가 곧 정합성이다 (자원/시총이 반드시 마지막).
-	void SeedPlotsAndCompanies(const FDevProgressPresetRow& Preset);
-	void SeedBuildings(FName PresetRow, const FDevProgressPresetRow& Preset);
+	void ApplyPlotsAndCompanies(const TArray<FName>& Owned, const TSet<int32>& CompaniesToClear);
+	void CommitBuildings(const TArray<FBuildingEntitySaveData>& Planned);
 	void SeedEmployees(const FDevProgressPresetRow& Preset);
 	void SeedProjectHistory(const FDevProgressPresetRow& Preset);
 	void SeedOperations(const FDevProgressPresetRow& Preset);

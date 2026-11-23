@@ -123,7 +123,7 @@ protected:
 
 	// 완전 줌아웃에서 화면에 보일 목표 대수. 풀(TotalCars·cg.Traffic.MaxCars)보다 크면 풀 크기로 잘린다.
 	UPROPERTY(EditAnywhere, Category = "Traffic|Pool", meta = (ClampMin = "0"))
-	int32 MaxActiveCars = 20;
+	int32 MaxActiveCars = 10;
 
 	// 활성 상한 = 목표 + 이 값 — 여유분은 띠에서 화면으로 들어오는 중인 차 몫. 배수로 두면 30Hz 스텝마다 투입돼 화면이 넘친다(2026-10-10 실측).
 	UPROPERTY(EditAnywhere, Category = "Traffic|Pool", meta = (ClampMin = "0"))

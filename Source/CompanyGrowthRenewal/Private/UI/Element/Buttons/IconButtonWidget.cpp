@@ -28,11 +28,6 @@ void UIconButtonWidget::NativeConstruct()
     // 토글 비활성화 (클릭 시 자동 토글 방지)
     SetIsToggleable(false);
 
-    // BindWidget 상태 확인
-    UE_LOG(LogTemp, Warning, TEXT("[IconButtonWidget] NativeConstruct - IconImage: %s, ButtonText: %s"),
-        IconImage ? TEXT("Valid") : TEXT("NULL"),
-        ButtonText ? TEXT("Valid") : TEXT("NULL"));
-
     ApplyIconSettings();
 }
 
@@ -123,12 +118,6 @@ void UIconButtonWidget::SetSelected(bool bInSelected)
         ClearSelection();
         SetIsSelected(false);
     }
-
-    // 디버깅: 실제 선택 상태 확인
-    bool ActualState = GetSelected();
-    UE_LOG(LogTemp, Warning, TEXT("[IconButtonWidget] SetSelected(%s) → Actual State: %s"),
-        bInSelected ? TEXT("True") : TEXT("False"),
-        ActualState ? TEXT("True") : TEXT("False"));
 }
 
 void UIconButtonWidget::NativeOnClicked()

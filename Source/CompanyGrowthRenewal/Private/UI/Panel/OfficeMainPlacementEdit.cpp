@@ -7,9 +7,11 @@
 #include "Components/Overlay.h"
 #include "Components/OverlaySlot.h"
 #include "Components/VerticalBox.h"
+#include "Core/CGGameInstance.h"
 #include "GameFramework/PlayerController.h"
 #include "Engine/Texture2D.h"
 #include "Enum/WidgetType.h"
+#include "Manager/ManufacturingDevelopmentManager.h"
 #include "Manager/TableManagerSubsystem.h"
 #include "Manager/OfficeStageProgressManager.h"
 #include "Player/OfficeCameraPawn.h"
@@ -114,7 +116,15 @@ void UOfficeMainWidget::RefreshPlacementEditControls()
 		? GetWorld()->GetSubsystem<UOfficeStageProgressManager>() : nullptr;
 	if (UWidget* ContentRail = GetWidgetFromName(TEXT("OfficeContentRail")))
 	{
-		const bool bShowContent = !bEditing && StageMgr && StageMgr->GetLifecycle() == EProjectLifecycle::Idle;
+		// 제조 제품 개발은 생애주기가 Idle 인 채로 돈다 ― 진행 줄이 팀 능력/요구치를 이미 보여 주니 직무 능력 판도 같이 걷는다
+		const UCGGameInstance* OfficeGI = Cast<UCGGameInstance>(GetGameInstance());
+		const UManufacturingDevelopmentManager* ResearchMgr = OfficeGI && IsManufacturingType(OfficeGI->GetCurrentBuildingCompanyType())
+			? OfficeGI->GetSubsystem<UManufacturingDevelopmentManager>() : nullptr;
+		const bool bManufacturingResearch = ResearchMgr
+			&& ResearchMgr->GetActiveResearchStatus(OfficeGI->GetCurrentManagedBuildingIndex()).bInProgress;
+		// 재출시 중에는 운영 카드 자리에 재출시 카드가 서므로 대기 열을 운영 중처럼 걷는다
+		const bool bShowContent = !bEditing && !bManufacturingResearch && StageMgr && StageMgr->GetLifecycle() == EProjectLifecycle::Idle
+			&& !IsRerunCardMode();
 		ContentRail->SetVisibility(bShowContent ? ESlateVisibility::SelfHitTestInvisible : ESlateVisibility::Collapsed);
 	}
 	if (StageMgr) RefreshOpCardVisibility(StageMgr->GetLifecycle());

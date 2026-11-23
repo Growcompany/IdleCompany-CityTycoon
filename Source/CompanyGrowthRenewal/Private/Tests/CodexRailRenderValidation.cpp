@@ -39,8 +39,8 @@ namespace CodexRailRender
 	static constexpr int32 CaptureWidths[] = { 2304, 3120 };
 	static constexpr int32 CaptureHeight = 1440;
 
-	// 미진출 포함 6행이 권위 ― 보유 수로 줄어들면 잠긴 산업이 사라진 것이다 (레퍼런스 §1.1-21)
-	static constexpr int32 ExpectedRailTabs = 6;
+	// 출시 업종 4종(미진출 포함)이 권위 ― 보유 수로 줄어들면 잠긴 산업이 사라진 것이다 (레퍼런스 §1.1-21, 결정 §1.6)
+	static constexpr int32 ExpectedRailTabs = 4;
 	// 픽스처가 보유로 만드는 산업 = 게임(0) · IT(3). R2 이후 상호작용 여부로는 못 가르므로
 	// 인덱스로 가른다 ― 이 값은 리포트 표기용이고 단언은 인덱스 쪽이 한다.
 	static constexpr int32 ExpectedOwnedTabs = 2;

@@ -157,10 +157,7 @@ void AOfficeGameMode::StartPlay()
 	SpawnEmployeesInOffice();
 
 	// 스테이지 진행 상태 로드
-	if (CurrentMode != EOfficeMode::Skyline)
-	{
-		LoadStageProgressFromSave();
-	}
+	LoadStageProgressFromSave();
 
 	// 미션 가이드(트래커/오버레이) 재구축은 UIManager::OnLevelLayerReady 신호(ShowOfficeUI 레이어 생성 후)가 구동 —
 	// 여기서 직접 호출하지 않는다(레이어 준비 전 빌드되던 경쟁/깜빡임 제거).
@@ -175,21 +172,6 @@ EOfficeMode AOfficeGameMode::GetCurrentOfficeMode() const
 	return CurrentMode;
 }
 
-void AOfficeGameMode::SwitchOfficeMode(EOfficeMode NewMode)
-{
-	UE_LOG(LogTemp, Log, TEXT("[OfficeGameMode] Switching mode from %d to %d"), (int32)CurrentMode, (int32)NewMode);
-
-	CurrentMode = NewMode;
-
-	// GameInstance에도 모드 업데이트
-	UCGGameInstance* GameInstance = Cast<UCGGameInstance>(GetGameInstance());
-	if (GameInstance)
-	{
-		GameInstance->SetOfficeMode(NewMode);
-	}
-
-}
-
 void AOfficeGameMode::ReturnToMainMap()
 {
 	UCGGameInstance* GameInstance = Cast<UCGGameInstance>(GetGameInstance());
@@ -197,7 +179,7 @@ void AOfficeGameMode::ReturnToMainMap()
 
 	UE_LOG(LogTemp, Log, TEXT("[OfficeGameMode] Returning to Main Map"));
 
-	// 스테이지 진행 상태 저장
+	// 스테이지 진행 상태를 세이브 캐시에 옮긴다(컨티뉴 응답 대기로 전환이 막혀도 캐시 사본일 뿐이라 무해하다)
 	SaveStageProgressToSave();
 
 	// 관리 건물과 모드는 저장 완료까지 GameInstance가 유지한다.
@@ -246,10 +228,7 @@ void AOfficeGameMode::SpawnEmployeesInOffice()
 		return;
 	}
 
-	// 스카이라인 판정은 배치 팀 전체를 사용한다. 실제 오피스의 같은 직원·좌석으로 표시한다.
-	TArray<FEmployeeInstance> Employees = CurrentMode == EOfficeMode::Skyline
-		? EmployeeManager->GetEmployeesInBuilding(BuildingIndex)
-		: EmployeeManager->GetActiveEmployeesInBuilding(BuildingIndex);
+	TArray<FEmployeeInstance> Employees = EmployeeManager->GetActiveEmployeesInBuilding(BuildingIndex);
 
 	UE_LOG(LogTemp, Log, TEXT("[OfficeGameMode] Found %d active employees in building %d"), Employees.Num(), BuildingIndex);
 
@@ -259,7 +238,6 @@ void AOfficeGameMode::SpawnEmployeesInOffice()
 		GetMoviePlayer()->StopMovie();
 		bOfficeEmployeesReady = true;
 		OnOfficeEmployeesReady.Broadcast();
-		if (CurrentMode == EOfficeMode::Skyline) return;
 
 		// 직원 없어도 1초 후 수익 수집 체크
 		GetWorld()->GetTimerManager().SetTimer(
@@ -284,11 +262,12 @@ void AOfficeGameMode::SpawnEmployeesInOffice()
 	GetMoviePlayer()->StopMovie();
 	UE_LOG(LogTemp, Log, TEXT("[OfficeGameMode] Loading screen stopped, starting distributed spawn"));
 
-	// 로딩 화면 종료 후 다음 프레임에서 스폰 시작
-	GetWorld()->GetTimerManager().SetTimerForNextTick([this]()
+	// 로딩 화면 종료 후 다음 프레임에서 스폰 시작.
+	// 월드 타이머는 GameInstance 소유라 레벨 전환 뒤에도 남으므로 GameMode 수명에 묶인 약한 바인딩을 쓴다.
+	GetWorld()->GetTimerManager().SetTimerForNextTick(FTimerDelegate::CreateWeakLambda(this, [this]()
 	{
 		SpawnNextEmployee();
-	});
+	}));
 }
 
 void AOfficeGameMode::SpawnNextEmployee()
@@ -355,38 +334,35 @@ void AOfficeGameMode::SpawnNextEmployee()
 
 		// 운영 수익률 라이브 동기화 — ActualRevenuePerSecond 는 감쇠/변동으로 매초 변하는데
 		// 배포가 입장 1회뿐이면 직원 플로팅 합이 표시 수익/초와 어긋남 → 1초마다 재배포
-		if (CurrentMode != EOfficeMode::Skyline)
-		{
-			FTimerHandle IncomeSyncTimerHandle;
-			GetWorld()->GetTimerManager().SetTimer(
-				IncomeSyncTimerHandle,
-				FTimerDelegate::CreateWeakLambda(this, [this]()
+		FTimerHandle IncomeSyncTimerHandle;
+		GetWorld()->GetTimerManager().SetTimer(
+			IncomeSyncTimerHandle,
+			FTimerDelegate::CreateWeakLambda(this, [this]()
+			{
+				UCGGameInstance* SyncGI = Cast<UCGGameInstance>(GetGameInstance());
+				if (!SyncGI) return;
+				UProjectOperationManager* SyncOpMgr = SyncGI->GetSubsystem<UProjectOperationManager>();
+				if (!SyncOpMgr) return;
+				FOperationData* SyncOp = SyncOpMgr->GetOperationByBuildingID(SyncGI->GetCurrentManagedBuildingIndex());
+				if (!SyncOp) return;
+				const int32 SyncEmpCount = SpawnedEmployees.Num();
+				if (SyncEmpCount <= 0) return;
+				const float SyncPerEmp = SyncOp->ActualRevenuePerSecond / static_cast<float>(SyncEmpCount);
+				for (AOfficeworker* SyncWorker : SpawnedEmployees)
 				{
-					UCGGameInstance* SyncGI = Cast<UCGGameInstance>(GetGameInstance());
-					if (!SyncGI) return;
-					UProjectOperationManager* SyncOpMgr = SyncGI->GetSubsystem<UProjectOperationManager>();
-					if (!SyncOpMgr) return;
-					FOperationData* SyncOp = SyncOpMgr->GetOperationByBuildingID(SyncGI->GetCurrentManagedBuildingIndex());
-					if (!SyncOp) return;
-					const int32 SyncEmpCount = SpawnedEmployees.Num();
-					if (SyncEmpCount <= 0) return;
-					const float SyncPerEmp = SyncOp->ActualRevenuePerSecond / static_cast<float>(SyncEmpCount);
-					for (AOfficeworker* SyncWorker : SpawnedEmployees)
+					if (SyncWorker && SyncWorker->BehaviorComponent)
 					{
-						if (SyncWorker && SyncWorker->BehaviorComponent)
-						{
-							SyncWorker->BehaviorComponent->SetOperationIncome(SyncPerEmp);
-						}
+						SyncWorker->BehaviorComponent->SetOperationIncome(SyncPerEmp);
 					}
-				}),
-				1.0f, true);
-		}
+				}
+			}),
+			1.0f, true);
 
 		// 0.1초 후 모든 직원 표시 (GPU Skin Cache 버퍼 초기화 시간 확보)
 		FTimerHandle VisibilityTimerHandle;
 		GetWorld()->GetTimerManager().SetTimer(
 			VisibilityTimerHandle,
-			[this]()
+			FTimerDelegate::CreateWeakLambda(this, [this]()
 			{
 				for (AOfficeworker* Worker : SpawnedEmployees)
 				{
@@ -398,79 +374,17 @@ void AOfficeGameMode::SpawnNextEmployee()
 				UE_LOG(LogTemp, Log, TEXT("[OfficeGameMode] All %d employees now visible"), SpawnedEmployees.Num());
 				bOfficeEmployeesReady = true;
 				OnOfficeEmployeesReady.Broadcast();
-				if (CurrentMode == EOfficeMode::Skyline) return;
 
 				// 직원 표시 후 1초 뒤 수익 수집 연출 트리거
 				GetWorld()->GetTimerManager().SetTimer(
 					RevenueCollectionTimerHandle,
 					this, &AOfficeGameMode::CheckAndCollectStoredRevenue,
 					1.0f, false);
-			},
+			}),
 			0.1f,
 			false
 		);
 	}
-}
-
-bool AOfficeGameMode::CanStartSkylineDevelopment() const
-{
-	const UCGGameInstance* GI = Cast<UCGGameInstance>(GetGameInstance());
-	const UOfficeManager* OfficeMgr = GetWorld()->GetSubsystem<UOfficeManager>();
-	const UEmployeeManager* EmployeeMgr = GI ? GI->GetSubsystem<UEmployeeManager>() : nullptr;
-	if (CurrentMode != EOfficeMode::Skyline || !bOfficeEmployeesReady || !GI || !EmployeeMgr
-		|| !OfficeMgr || !OfficeMgr->IsInteriorRestored() || SpawnedEmployees.IsEmpty()) return false;
-
-	const TArray<FEmployeeInstance> Team = EmployeeMgr->GetEmployeesInBuilding(GI->GetCurrentManagedBuildingIndex());
-	if (Team.Num() != SpawnedEmployees.Num()) return false;
-	for (const FEmployeeInstance& Employee : Team)
-	{
-		const AOfficeworker* Worker = FindEmployeeActorByID(Employee.EmployeeID);
-		const AWorkstationActorBase* Desk = Worker ? Worker->GetAssignedWorkstation() : nullptr;
-		if (!IsValid(Worker) || !Worker->BehaviorComponent || !IsValid(Desk)
-			|| Worker->GetAssignedSeatIndex() < 0 || Worker->GetAssignedSeatIndex() >= Desk->GetChairCount()
-			|| Desk->GetAssignedEmployeeID(Worker->GetAssignedSeatIndex()) != Employee.EmployeeID) return false;
-	}
-	return true;
-}
-
-void AOfficeGameMode::SetSkylineEmployeesWorking(bool bWorking)
-{
-	if (CurrentMode != EOfficeMode::Skyline) return;
-	for (AOfficeworker* Worker : SpawnedEmployees)
-	{
-		if (!IsValid(Worker) || !Worker->BehaviorComponent || !Worker->GetAssignedWorkstation()) continue;
-		UEmployeeBehaviorComponent* Behavior = Worker->BehaviorComponent;
-		if (bWorking)
-		{
-			Behavior->SetBehaviorMode(EEmployeeBehaviorMode::Stage);
-		}
-		else if (Behavior->GetBehaviorMode() == EEmployeeBehaviorMode::Stage)
-		{
-			Behavior->StartCheerSitting();
-		}
-	}
-}
-
-void AOfficeGameMode::SetSkylineClimbFloors(const int32 ClearedCount)
-{
-	if (CurrentMode != EOfficeMode::Skyline) return;
-
-	const int32 Count = FMath::Max(0, ClearedCount);
-	if (AOfficeCameraPawn* Camera = Cast<AOfficeCameraPawn>(UGameplayStatics::GetPlayerPawn(GetWorld(), 0)))
-	{
-		Camera->SetSkylineClimbFloors(Count);
-	}
-	TArray<AActor*> ExteriorActors;
-	UGameplayStatics::GetAllActorsOfClass(GetWorld(), AOfficeExteriorShell::StaticClass(), ExteriorActors);
-	for (AActor* ExteriorActor : ExteriorActors)
-	{
-		CastChecked<AOfficeExteriorShell>(ExteriorActor)->SetSkylineClimbLift(Count * 400.f);
-	}
-}
-
-void AOfficeGameMode::ResetSkylineClimbPresentation()
-{
-	SetSkylineClimbFloors(0);
 }
 
 void AOfficeGameMode::SpawnSingleEmployee(const FEmployeeInstance& Employee)
@@ -707,38 +621,6 @@ EGachaTier AOfficeGameMode::ResolveGachaTier(const FEmployeeInstance& Employee)
 	return AFunnyOfficeworker::ResolveGachaTier(Employee);
 }
 
-bool AOfficeGameMode::GetRandomSpawnLocationOnNavMesh(FVector& OutLocation)
-{
-	UNavigationSystemV1* NavSys = UNavigationSystemV1::GetCurrent(GetWorld());
-	if (!NavSys)
-	{
-		UE_LOG(LogTemp, Error, TEXT("[OfficeGameMode] NavigationSystem is NULL!"));
-		return false;
-	}
-
-	// NavMesh 데이터 확인
-	ANavigationData* NavData = NavSys->GetDefaultNavDataInstance();
-	if (!NavData)
-	{
-		UE_LOG(LogTemp, Error, TEXT("[OfficeGameMode] No NavData found! Check if NavMeshBoundsVolume exists in level."));
-		return false;
-	}
-
-	// 전체 NavMesh 영역에서 랜덤 위치 찾기
-	FNavLocation NavLocation;
-	bool bFound = NavSys->GetRandomPoint(NavLocation);
-
-	if (bFound)
-	{
-		OutLocation = NavLocation.Location;
-		UE_LOG(LogTemp, Log, TEXT("[OfficeGameMode] Found NavMesh location: %s"), *OutLocation.ToString());
-		return true;
-	}
-
-	UE_LOG(LogTemp, Warning, TEXT("[OfficeGameMode] GetRandomPoint failed - NavMesh may not be built or is empty"));
-	return false;
-}
-
 AOfficeworker* AOfficeGameMode::FindEmployeeActorByID(int32 EmployeeID) const
 {
 	for (AOfficeworker* Employee : SpawnedEmployees)
@@ -749,18 +631,6 @@ AOfficeworker* AOfficeGameMode::FindEmployeeActorByID(int32 EmployeeID) const
 		}
 	}
 	return nullptr;
-}
-
-void AOfficeGameMode::OnEmployeeClicked(AOfficeworker* ClickedEmployee)
-{
-	if (!ClickedEmployee)
-	{
-		UE_LOG(LogTemp, Warning, TEXT("[OfficeGameMode] OnEmployeeClicked - ClickedEmployee is null"));
-		return;
-	}
-
-	int32 EmployeeID = ClickedEmployee->GetEmployeeID();
-	UE_LOG(LogTemp, Log, TEXT("[OfficeGameMode] Employee clicked: %d"), EmployeeID);
 }
 
 // ========== Portrait 촬영 ==========
@@ -886,6 +756,13 @@ void AOfficeGameMode::EndPlay(const EEndPlayReason::Type EndPlayReason)
 	// 수익 수집 타이머 정리
 	GetWorld()->GetTimerManager().ClearTimer(RevenueCollectionTimerHandle);
 
+	// 촬영이 끝나기 전에 맵을 떠나면 남은 대기 카드는 CaptureNextPortrait 가 해제하지 못한다
+	for (FEmployeeInstance* Card : PendingPortraitCards)
+	{
+		delete Card;
+	}
+	PendingPortraitCards.Empty();
+
 	// 델리게이트 해제
 	UCGGameInstance* GameInstance = Cast<UCGGameInstance>(GetGameInstance());
 	if (GameInstance)
@@ -895,13 +772,6 @@ void AOfficeGameMode::EndPlay(const EEndPlayReason::Type EndPlayReason)
 		if (EmpMgr)
 		{
 			EmpMgr->OnEmployeeHireCompleted.Remove(PortraitCaptureHandle);
-		}
-
-		// StageProgressManager 델리게이트 해제 (WorldSubsystem이므로 World에서 가져옴)
-		UOfficeStageProgressManager* StageMgr = GetWorld()->GetSubsystem<UOfficeStageProgressManager>();
-		if (StageMgr)
-		{
-			StageMgr->OnStageComplete.RemoveAll(this);
 		}
 	}
 
@@ -932,7 +802,7 @@ void AOfficeGameMode::CheckAndCollectStoredRevenue()
 	UResourceItemManager* RMgr = GI->GetSubsystem<UResourceItemManager>();
 	if (RMgr)
 	{
-		RMgr->StoreResource(EResourceType::Money, CollectedInt, /*bShouldSave=*/false);
+		RMgr->StoreRevenue(CollectedInt, /*bShouldSave=*/false);
 	}
 	if (USaveLoadManager* SaveMgr = GI->GetSubsystem<USaveLoadManager>())
 	{
@@ -958,41 +828,6 @@ UOfficeStageProgressManager* AOfficeGameMode::GetStageProgressManager() const
 {
 	// WorldSubsystem이므로 World에서 가져옴
 	return GetWorld()->GetSubsystem<UOfficeStageProgressManager>();
-}
-
-void AOfficeGameMode::StartProject(const FProjectData& ProjectData)
-{
-	UOfficeStageProgressManager* StageMgr = GetStageProgressManager();
-	if (!StageMgr)
-	{
-		UE_LOG(LogTemp, Error, TEXT("[OfficeGameMode] StartProject - StageProgressManager is null!"));
-		return;
-	}
-
-	// 델리게이트 연결 (이미 연결되어 있으면 무시됨)
-	StageMgr->OnStageComplete.AddDynamic(this, &AOfficeGameMode::OnStageCompleted);
-
-	// 프로젝트 번호 1, 스테이지 1부터 시작
-	StageMgr->StartNewStage(ProjectData, 1, 1);
-
-	UE_LOG(LogTemp, Log, TEXT("[OfficeGameMode] StartProject - Project '%s' started"), *ProjectData.ProjectName.ToString());
-}
-
-void AOfficeGameMode::EndCurrentProject()
-{
-	UOfficeStageProgressManager* StageMgr = GetStageProgressManager();
-	if (StageMgr)
-	{
-		StageMgr->EndCurrentStage();
-		UE_LOG(LogTemp, Log, TEXT("[OfficeGameMode] EndCurrentProject - Project ended"));
-	}
-}
-
-void AOfficeGameMode::OnStageCompleted()
-{
-	UE_LOG(LogTemp, Warning, TEXT("[OfficeGameMode] OnStageCompleted - Stage 4 completed! Show release choice UI"));
-
-	// TODO: 출시 선택 UI 표시 (자동 운영 슬롯 vs 직접 운영)
 }
 
 void AOfficeGameMode::LoadStageProgressFromSave()

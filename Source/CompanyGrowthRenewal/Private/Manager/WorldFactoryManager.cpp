@@ -2,13 +2,15 @@
 
 #include "Manager/WorldFactoryManager.h"
 #include "Manager/TableManagerSubsystem.h"
-#include "Manager/PlayFabManagerSubsystem.h"
+#include "Manager/PlayerSessionSubsystem.h"
+#include "Manager/GameClockSubsystem.h"
 #include "Manager/WorldMapManager.h"
 #include "Manager/CloudEconomySubsystem.h"
 #include "Manager/SaveLoadManager.h"
 #include "Data/WorldFactoryUpgradeData.h"
 #include "Data/FacilityInstantFinishRules.h"
 #include "Engine/GameInstance.h"
+#include "Utils/OverseasHoldBoostRules.h"
 #include <limits>
 
 namespace
@@ -24,27 +26,30 @@ void UWorldFactoryManager::Initialize(FSubsystemCollectionBase& Collection)
 {
 	Super::Initialize(Collection);
 
-	TickerHandle = FTSTicker::GetCoreTicker().AddTicker(
-		FTickerDelegate::CreateUObject(this, &UWorldFactoryManager::TickInternal), 0.25f);
-
-	// PlayFab 서버 시간 권위 catchup — SaveLoadManager 와 같은 listener 패턴
-	if (UPlayFabManagerSubsystem* PFMgr = GetGameInstance()->GetSubsystem<UPlayFabManagerSubsystem>())
+	// 서버 경과 초 권위 catchup — SaveLoadManager 와 같은 listener 패턴
+	// 생성 순서상 세션이 아직 없으면 구독이 조용히 빠진다 ― 먼저 초기화를 보장한다
+	Collection.InitializeDependency<UPlayerSessionSubsystem>();
+	if (UPlayerSessionSubsystem* Session = GetGameInstance()->GetSubsystem<UPlayerSessionSubsystem>())
 	{
-		PFMgr->OnOfflineGainsRequested.AddUObject(this, &UWorldFactoryManager::ApplyServerOfflineCatchup);
+		Session->OnOfflineGainsRequested.AddUObject(this, &UWorldFactoryManager::ApplyServerOfflineCatchup);
+	}
+	// 라인 시각은 경제 시계 축 위에 있다 ― 시계가 건너뛴 만큼 기록을 옮겨 받는다
+	Collection.InitializeDependency<UGameClockSubsystem>();
+	if (UGameClockSubsystem* Clock = GetGameInstance()->GetSubsystem<UGameClockSubsystem>())
+	{
+		Clock->OnEconomyTimeRebased.AddUObject(this, &UWorldFactoryManager::HandleEconomyTimeRebased);
 	}
 }
 
 void UWorldFactoryManager::Deinitialize()
 {
-	if (UPlayFabManagerSubsystem* PFMgr = GetGameInstance()->GetSubsystem<UPlayFabManagerSubsystem>())
+	if (UPlayerSessionSubsystem* Session = GetGameInstance()->GetSubsystem<UPlayerSessionSubsystem>())
 	{
-		PFMgr->OnOfflineGainsRequested.RemoveAll(this);
+		Session->OnOfflineGainsRequested.RemoveAll(this);
 	}
-
-	if (TickerHandle.IsValid())
+	if (UGameClockSubsystem* Clock = GetGameInstance()->GetSubsystem<UGameClockSubsystem>())
 	{
-		FTSTicker::GetCoreTicker().RemoveTicker(TickerHandle);
-		TickerHandle.Reset();
+		Clock->OnEconomyTimeRebased.RemoveAll(this);
 	}
 	Super::Deinitialize();
 }
@@ -95,9 +100,10 @@ int32 UWorldFactoryManager::StartProduction(ECountryType Country, ECompanyType C
 	Line.Grade = Grade;
 	Line.ProductName = ProductName;
 	Line.IconPath = IconPath;
-	Line.RatePerSecond = BaseRatePerSecond * GetSpeedMultiplier(Country);
+	Line.RatePerSecond = BaseRatePerSecond * GetProductSpeedMultiplier(Country, CompanyType, ProductIndex);
 	Line.TargetQty = TargetQty;
-	Line.StartWallUtc = FDateTime::UtcNow();  // wall-clock lazy 모델 — 이 시점부터 누적 시간 계산
+	Line.StartWallUtc = GetEconomyNow();  // 경제 시각 lazy 모델 — 이 시점부터 누적 시간 계산
+	Line.bStartedAfterUnsettledGap = UGameClockSubsystem::IsOfflineGapUnsettledFor(GetGameInstance());
 	// CurrentQty/LineElapsedSec/bCompleted 는 lazy 계산 — 저장 안 함
 
 	Factory.ActiveLines.Add(Line);
@@ -116,10 +122,11 @@ bool UWorldFactoryManager::InstantFinishLine(ECountryType Country, int32 LineId)
 	FWorldFactoryLineState& Line = Factory->ActiveLines[Idx];
 	if (Line.RatePerSecond <= 0.0f) return false;
 
-	// Wall-clock 모델 — StartWallUtc 를 과거로 점프시켜 즉시 TargetQty 도달.
+	// 경제 시각 모델 — StartWallUtc 를 과거로 점프시켜 즉시 TargetQty 도달.
 	// 틱(100ns) 반올림과 float 속도 때문에 딱 맞춘 시각은 목표보다 1개 모자라게 계산될 수 있다 ― 10ms 더 앞으로 민다.
-	const double NeededSec = static_cast<double>(Line.TargetQty) / static_cast<double>(Line.RatePerSecond) + 0.01;
-	const FDateTime AlreadyDoneStart = FDateTime::UtcNow() - FTimespan::FromSeconds(NeededSec);
+	const double NeededSec = static_cast<double>(Line.TargetQty)
+		/ (static_cast<double>(Line.RatePerSecond) * GetHoldBoostMultiplier(Country)) + 0.01;
+	const FDateTime AlreadyDoneStart = GetEconomyNow() - FTimespan::FromSeconds(NeededSec);
 
 	if (Line.StartWallUtc <= AlreadyDoneStart) return false;  // 이미 완료 상태
 	Line.StartWallUtc = AlreadyDoneStart;
@@ -182,6 +189,8 @@ void UWorldFactoryManager::RequestInstantFinish(ECountryType Country, int32 Line
 		Done.ExecuteIfBound(false, NAME_None);
 		return;
 	}
+	// 결제 견적의 cycleStart 는 저장 스냅샷의 기본 속도 timestamp 와 같아야 한다.
+	if (ActiveHoldCountry == Country) ClearHoldBoost();
 	int64 Cost = 0;
 	FCloudMeta Meta;
 	FWorldFactoryLineState Before;
@@ -209,7 +218,7 @@ bool UWorldFactoryManager::ClaimLine(ECountryType Country, int32 LineId)
 	return ClaimLineAndGetQuantity(Country, LineId) > 0;
 }
 
-int64 UWorldFactoryManager::ClaimLineAndGetQuantity(ECountryType Country, int32 LineId)
+int64 UWorldFactoryManager::ClaimLineAndGetQuantity(ECountryType Country, int32 LineId, bool bShouldSave)
 {
 	if (IsInstantFinishPending(Country, LineId)) return 0;
 	FCountryFactoryData* Factory = CountryFactories.Find(Country);
@@ -218,7 +227,7 @@ int64 UWorldFactoryManager::ClaimLineAndGetQuantity(ECountryType Country, int32 
 	const int32 Idx = FindLineIndexById(*Factory, LineId);
 	if (Idx == INDEX_NONE) return 0;
 
-	// wall-clock lazy 결과로 완료 여부 + 수령량 결정
+	// 경제 시각 lazy 결과로 완료 여부 + 수령량 결정
 	FWorldFactoryLineState LazyState;
 	if (!GetLineState(Country, LineId, LazyState)) return 0;
 	if (!LazyState.bCompleted) return 0;
@@ -287,7 +296,7 @@ int64 UWorldFactoryManager::ClaimLineAndGetQuantity(ECountryType Country, int32 
 	Factory->ActiveLines.RemoveAt(Idx);
 	if (NextCarry > 0.0) Factory->QualityBonusCarry.Add(CarryKey, NextCarry);
 	else Factory->QualityBonusCarry.Remove(CarryKey);
-	WorldMapMgr->AddProduct(ProductKey, FinalQty, LazyState.Grade, /*bShouldSave=*/true);
+	WorldMapMgr->AddProduct(ProductKey, FinalQty, LazyState.Grade, bShouldSave);
 
 	OnLineClaimed.Broadcast(Country, LineId, FinalQty);
 	OnLineRemoved.Broadcast(Country, LineId);
@@ -343,11 +352,12 @@ bool UWorldFactoryManager::GetLineState(ECountryType Country, int32 LineId, FWor
 
 	OutState = Factory->ActiveLines[Idx];
 
-	// Wall-clock lazy 계산 — 라인 시작 후 wall-clock 흐른 시간 × Rate = 현재 누적량.
+	// 경제 시각 lazy 계산 — 라인 시작 후 경제 시각으로 흐른 시간 × Rate = 현재 누적량(기기 시계 무관).
 	// hidden/탭전환/레벨전환/PIE재시작 무관 자동 catch-up. ticker 의존 폐기.
-	const double Elapsed = (FDateTime::UtcNow() - OutState.StartWallUtc).GetTotalSeconds();
+	const double Elapsed = (GetEconomyNow() - OutState.StartWallUtc).GetTotalSeconds();
 	OutState.LineElapsedSec = FMath::Max(Elapsed, 0.0);
 
+	OutState.RatePerSecond *= GetHoldBoostMultiplier(Country);
 	const double RawQty = OutState.LineElapsedSec * static_cast<double>(OutState.RatePerSecond);
 	OutState.CurrentQty = FMath::Min<int64>(static_cast<int64>(FMath::FloorToDouble(RawQty)), OutState.TargetQty);
 	OutState.bCompleted = (OutState.TargetQty > 0) && (OutState.CurrentQty >= OutState.TargetQty);
@@ -404,13 +414,14 @@ bool UWorldFactoryManager::UpgradeLevelUp(ECountryType Country, EWorldFactoryUpg
 		if (!FMath::IsFinite(OldMultiplier) || OldMultiplier <= 0.0 ||
 			!FMath::IsFinite(NewMultiplier) || NewMultiplier <= 0.0) return false;
 
-		const FDateTime UpgradeUtc = FDateTime::UtcNow();
+		const FDateTime UpgradeUtc = GetEconomyNow();
 		TArray<FWorldFactoryLineState> UpdatedLines = Factory.ActiveLines;
 		for (FWorldFactoryLineState& Line : UpdatedLines)
 		{
 			if (!FMath::IsFinite(Line.RatePerSecond) || Line.RatePerSecond <= 0.0f || Line.TargetQty <= 0) return false;
 			const double ElapsedSeconds = FMath::Max((UpgradeUtc - Line.StartWallUtc).GetTotalSeconds(), 0.0);
-			const double RawProgress = ElapsedSeconds * static_cast<double>(Line.RatePerSecond);
+			const double HoldMultiplier = GetHoldBoostMultiplier(Country);
+			const double RawProgress = ElapsedSeconds * static_cast<double>(Line.RatePerSecond) * HoldMultiplier;
 			if (!FMath::IsFinite(RawProgress)) return false;
 			if (RawProgress >= static_cast<double>(Line.TargetQty)) continue;
 
@@ -421,7 +432,8 @@ bool UWorldFactoryManager::UpgradeLevelUp(ECountryType Country, EWorldFactoryUpg
 			if (!FMath::IsFinite(StoredNewRate) || StoredNewRate <= 0.0f) return false;
 			Line.RatePerSecond = StoredNewRate;
 			if (Line.StartWallUtc > UpgradeUtc) continue;
-			Line.StartWallUtc = UpgradeUtc - FTimespan::FromSeconds(RawProgress / static_cast<double>(StoredNewRate));
+			Line.StartWallUtc = UpgradeUtc - FTimespan::FromSeconds(
+				RawProgress / (static_cast<double>(StoredNewRate) * HoldMultiplier));
 		}
 		Factory.ActiveLines = MoveTemp(UpdatedLines);
 	}
@@ -451,6 +463,90 @@ float UWorldFactoryManager::GetSpeedMultiplier(ECountryType Country) const
 		return 1.0f;
 	}
 	return 1.0f + Def.PerLevel * GetUpgradeLevel(Country, EWorldFactoryUpgradeType::Automation);
+}
+
+float UWorldFactoryManager::GetSpecialtySpeedMultiplier(ECountryType Country, ECompanyType CompanyType, int32 ProductIndex) const
+{
+	if (Country == ECountryType::None || !IsManufacturingType(CompanyType) || ProductIndex <= 0) return 1.0f;
+	const UGameInstance* GameInstance = GetGameInstance();
+	const UTableManagerSubsystem* Tables = GameInstance ? GameInstance->GetSubsystem<UTableManagerSubsystem>() : nullptr;
+	if (!Tables) return 1.0f;
+
+	bool bRecipeFound = false;
+	const FProductRecipeTable Recipe = Tables->GetProductRecipe(CompanyType, ProductIndex, bRecipeFound);
+	if (!bRecipeFound || Recipe.FactorySpecialtyCountry != Country) return 1.0f;
+
+	bool bCountryFound = false;
+	const FCountryInfoTable Info = Tables->GetCountryInfo(Country, bCountryFound);
+	if (!bCountryFound || !Info.bSupportsFactory || !Info.SupportedIndustries.Contains(CompanyType)
+		|| !FMath::IsFinite(Info.FactorySpecialtySpeedMultiplier) || Info.FactorySpecialtySpeedMultiplier < 1.0f)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[WorldFactory] Invalid specialty configuration: country=%d industry=%d product=%d"),
+			static_cast<int32>(Country), static_cast<int32>(CompanyType), ProductIndex);
+		return 1.0f;
+	}
+	return Info.FactorySpecialtySpeedMultiplier;
+}
+
+float UWorldFactoryManager::GetProductSpeedMultiplier(ECountryType Country, ECompanyType CompanyType, int32 ProductIndex) const
+{
+	return GetSpeedMultiplier(Country) * GetSpecialtySpeedMultiplier(Country, CompanyType, ProductIndex);
+}
+
+float UWorldFactoryManager::GetHoldBoostMultiplier(ECountryType Country) const
+{
+	return Country != ECountryType::None && Country == ActiveHoldCountry ? OverseasHoldBoost::Multiplier : 1.0f;
+}
+
+void UWorldFactoryManager::RebaseHoldCountry(ECountryType Country, float NewMultiplier)
+{
+	FCountryFactoryData* Factory = CountryFactories.Find(Country);
+	if (!Factory) return;
+	const double OldMultiplier = GetHoldBoostMultiplier(Country);
+	const FDateTime Now = GetEconomyNow();
+	for (FWorldFactoryLineState& Line : Factory->ActiveLines)
+	{
+		if (!FMath::IsFinite(Line.RatePerSecond) || Line.RatePerSecond <= 0.0f || Line.TargetQty <= 0
+			|| Line.StartWallUtc > Now) continue;
+		const double OldRate = static_cast<double>(Line.RatePerSecond) * OldMultiplier;
+		const double NewRate = static_cast<double>(Line.RatePerSecond) * NewMultiplier;
+		const double Elapsed = FMath::Max(0.0, (Now - Line.StartWallUtc).GetTotalSeconds());
+		const double Progress = FMath::Min(Elapsed * OldRate, static_cast<double>(Line.TargetQty));
+		Line.StartWallUtc = Now - FTimespan::FromSeconds(Progress / NewRate + 0.00001);
+	}
+}
+
+void UWorldFactoryManager::ClearHoldBoost()
+{
+	if (ActiveHoldCountry == ECountryType::None) return;
+	RebaseHoldCountry(ActiveHoldCountry, 1.0f);
+	ActiveHoldCountry = ECountryType::None;
+}
+
+bool UWorldFactoryManager::SetHoldBoostActive(ECountryType Country, bool bActive)
+{
+	if (!bActive)
+	{
+		if (Country == ECountryType::None || Country == ActiveHoldCountry) ClearHoldBoost();
+		return true;
+	}
+	if (Country != ECountryType::None && Country == ActiveHoldCountry) return true;
+	ClearHoldBoost();
+	if (Country == ECountryType::None || !StaticEnum<ECountryType>()->IsValidEnumValue(static_cast<int64>(Country))) return false;
+	const FCountryFactoryData* Factory = FindFactory(Country);
+	if (!Factory || Factory->ActiveLines.IsEmpty())
+	{
+		ActiveHoldCountry = Country;
+		return true;
+	}
+	for (const FWorldFactoryLineState& Line : Factory->ActiveLines)
+	{
+		if (IsInstantFinishPending(Country, Line.LineId)) return false;
+	}
+	// 완료 라인만 있어도 다른 생산 매니저의 가동 라인을 위해 요청은 수락한다.
+	RebaseHoldCountry(Country, OverseasHoldBoost::Multiplier);
+	ActiveHoldCountry = Country;
+	return true;
 }
 
 float UWorldFactoryManager::GetRewardMultiplier(ECountryType Country) const
@@ -503,24 +599,52 @@ int64 UWorldFactoryManager::GetUpgradeCost(ECountryType Country, EWorldFactoryUp
 
 void UWorldFactoryManager::SerializeForSave(TMap<ECountryType, FCountryFactoryData>& OutData) const
 {
-	// LineElapsedSec 모델은 절대 timestamp 가 아니라 catchup 자동 흐름 없음 — 단순 카피
 	OutData = CountryFactories;
+	if (FCountryFactoryData* Factory = OutData.Find(ActiveHoldCountry))
+	{
+		const FDateTime Now = GetEconomyNow();
+		for (FWorldFactoryLineState& Line : Factory->ActiveLines)
+		{
+			if (Line.StartWallUtc > Now) continue;
+			const double Elapsed = FMath::Max(0.0, (Now - Line.StartWallUtc).GetTotalSeconds());
+			Line.StartWallUtc = Now - FTimespan::FromSeconds(Elapsed * OverseasHoldBoost::Multiplier);
+		}
+	}
 }
 
 void UWorldFactoryManager::LoadFromSave(const TMap<ECountryType, FCountryFactoryData>& InData)
 {
 	CountryFactories = InData;
+	// 저장본은 기본 속도 timestamp 다(SerializeForSave 의 역변환). 라이브 홀드는 입력이 해제할 때까지 이어지므로
+	// 홀드 중인 나라는 지금까지의 진행을 홀드 속도 시계로 다시 표현한다. 저장 뒤 흐른 시간은 기본 속도로만 쌓인다.
+	if (FCountryFactoryData* HeldFactory = CountryFactories.Find(ActiveHoldCountry))
+	{
+		const FDateTime Now = GetEconomyNow();
+		for (FWorldFactoryLineState& Line : HeldFactory->ActiveLines)
+		{
+			if (Line.StartWallUtc > Now) continue;
+			const double Elapsed = FMath::Max(0.0, (Now - Line.StartWallUtc).GetTotalSeconds());
+			Line.StartWallUtc = Now - FTimespan::FromSeconds(Elapsed / OverseasHoldBoost::Multiplier);
+		}
+	}
 	// 진행도는 LineElapsedSec 누적치 그대로 — 게임 종료 동안 추가 흐름 없음.
-	// 오프라인 보상은 PlayFab 의 ApplyServerOfflineCatchup 가 별도로 처리.
+	// 오프라인 보상은 세션 OnOfflineGainsRequested 의 ApplyServerOfflineCatchup 가 별도로 처리.
 }
 
 void UWorldFactoryManager::ApplyServerOfflineCatchup(float OfflineSeconds)
 {
-	// Wall-clock lazy 모델 — 기본 1.0x 는 wall-clock 차이로 이미 자동 적용.
+	// 경제 시각 lazy 모델 — 기본 1.0x 는 경제 시각 차이로 이미 자동 적용
+	// (경제 시계가 서버 시각으로 공백을 건너뛰고, 오프라인 상한을 넘친 몫은 HandleEconomyTimeRebased 가 덜어 낸다).
 	// 추가 OfflineEfficiencyMultiplier (0.2x) 효율 보정 = 점프 양 = OfflineSec × 0.2 만큼 추가 진행.
-	// 단 효율이 1.0 미만이면 wall-clock 자체가 너무 빠르니 음수 점프로 보정 필요.
+	// 단 효율이 1.0 미만이면 경제 시각 진행 자체가 너무 빠르니 음수 점프로 보정 필요.
 	// 현재 OfflineEfficiencyMultiplier=0.2 → 자체 진행분의 (0.2-1.0) = -0.8x 보정 필요 → 양 차이 = -OfflineSec × 0.8 만큼 미래로 (덜 진행).
-	if (OfflineSeconds <= 0.0f) return;
+	// 정산 전 공백 뒤에 시작한 라인은 시계 건너뜀(1.0x)도 받지 않았으므로 보정하지 않는다 ― 보정하면 그만큼 멈춘다.
+	if (OfflineSeconds <= 0.0f)
+	{
+		// 오프라인 초가 0이어도 이 정산으로 공백이 닫힐 수 있다
+		ReleaseSettledGapMarks();
+		return;
+	}
 
 	const double AdjustSec = static_cast<double>(OfflineSeconds) * (OfflineEfficiencyMultiplier - 1.0);  // 음수
 
@@ -528,20 +652,58 @@ void UWorldFactoryManager::ApplyServerOfflineCatchup(float OfflineSeconds)
 	{
 		for (FWorldFactoryLineState& Line : Pair.Value.ActiveLines)
 		{
+			if (Line.bStartedAfterUnsettledGap) continue;
 			// AdjustSec 음수 → StartWallUtc 를 미래로 (덜 진행한 상태로 보정)
-			Line.StartWallUtc -= FTimespan::FromSeconds(AdjustSec);
+			Line.StartWallUtc -= FTimespan::FromSeconds(AdjustSec / GetHoldBoostMultiplier(Pair.Key));
 		}
 	}
+	ReleaseSettledGapMarks();
 
 	UE_LOG(LogTemp, Log, TEXT("[WorldFactory] Server offline catchup: %d countries, OfflineSec=%.0f Adjust=%.0fs (efficiency=%.0f%%)"),
 		CountryFactories.Num(), OfflineSeconds, AdjustSec, OfflineEfficiencyMultiplier * 100.0);
 }
 
-bool UWorldFactoryManager::TickInternal(float /*DeltaTime*/)
+FDateTime UWorldFactoryManager::GetEconomyNow() const
 {
-	// Wall-clock lazy 모델 — 별도 tick 필요 없음 (GetLineState 가 동적 계산).
-	// ticker 자체는 폐기 안 하고 비우기만 함. 향후 broadcast 트리거 등 확장 여지.
-	return true;
+	return UGameClockSubsystem::GetEconomyNowUtcFor(GetGameInstance());
+}
+
+void UWorldFactoryManager::HandleEconomyTimeRebased(const FEconomyTimeRebase& Rebase)
+{
+	// 라인 진행 = (경제 시각 - StartWallUtc) × 속도. 시계가 건너뛴 만큼 시각을 같이 옮긴다 ―
+	// 공백을 겪은 라인은 상한 안 공백만 생산하고(넘친 몫만큼 늦춤), 정산 전 공백 뒤에 시작한 라인은 건너뛴 폭 전체를 옮겨 공백을 생산하지 않는다.
+	// 뒤로 간 시계에서는 둘 다 같은 양을 당겨 이미 흐른 진행(오프라인 효율 보정으로 미래에 둔 시각 포함)을 그대로 둔다.
+	int32 Moved = 0;
+	int32 AfterGap = 0;
+	for (TPair<ECountryType, FCountryFactoryData>& Pair : CountryFactories)
+	{
+		for (FWorldFactoryLineState& Line : Pair.Value.ActiveLines)
+		{
+			const FTimespan& LineShift = Rebase.For(Line.bStartedAfterUnsettledGap);
+			if (LineShift.IsZero()) continue;
+			Line.StartWallUtc += LineShift;
+			++Moved;
+			if (Line.bStartedAfterUnsettledGap) ++AfterGap;
+		}
+	}
+	ReleaseSettledGapMarks();
+	if (Moved > 0)
+	{
+		UE_LOG(LogTemp, Log, TEXT("[WorldFactory] Economy clock rebase: shift=%.1fs afterGapShift=%.1fs lines=%d afterGap=%d"),
+			Rebase.Shift.GetTotalSeconds(), Rebase.AfterGapShift.GetTotalSeconds(), Moved, AfterGap);
+	}
+}
+
+void UWorldFactoryManager::ReleaseSettledGapMarks()
+{
+	if (UGameClockSubsystem::IsOfflineGapUnsettledFor(GetGameInstance())) return;
+	for (TPair<ECountryType, FCountryFactoryData>& Pair : CountryFactories)
+	{
+		for (FWorldFactoryLineState& Line : Pair.Value.ActiveLines)
+		{
+			Line.bStartedAfterUnsettledGap = false;
+		}
+	}
 }
 
 int32 UWorldFactoryManager::FindLineIndexById(const FCountryFactoryData& Factory, int32 LineId) const
@@ -556,7 +718,7 @@ int32 UWorldFactoryManager::FindLineIndexById(const FCountryFactoryData& Factory
 	return INDEX_NONE;
 }
 
-// ApplyProgressToLine 폐기 — wall-clock lazy 모델에서 GetLineState 가 직접 계산.
+// ApplyProgressToLine 폐기 — 경제 시각 lazy 모델에서 GetLineState 가 직접 계산.
 
 bool UWorldFactoryManager::SeedLineProgress(ECountryType Country, int32 LineId, float ProgressRatio)
 {

@@ -8,16 +8,19 @@
 #include "Data/GachaRecruitmentData.h"
 #include "Enum/LootBoxRarity.h"
 #include "Enum/ItemType.h"
+#include "Table/BuildingSkinData.h"
 #include "BuildingSkinManagerSubsystem.generated.h"
 
 class UTableManagerSubsystem;
 class UItemInventoryManager;
 class USaveLoadManager;
 class UCloudEconomySubsystem;
+struct FGachaRarityOddsRow;
+struct FGachaPityRuleRow;
 
 /**
  * 건물 스킨 가챠 매니저 (BUILDING_SKIN_GACHA v1)
- * - 일반/고급 티켓 2종, 독립 천장(소프트40/하드60 Epic/대천장150 Legendary), 합산 마일리지 — 특성 가챠와 동일 모델.
+ * - 일반/고급 티켓 2종, 독립 천장(소프트 Epic 가산/하드 Epic 이상/대천장 Legendary, 회차는 DT_GachaPityRule), 합산 마일리지 — 특성 가챠와 동일 모델.
  * - 소유 스킨은 FGameSaveData.OwnedBuildingSkins(전용 저장소)에 grant. 천장/마일리지만 FBuildingSkinGachaInventory.
  * - 중복(이미 보유) 처리: 같은 등급 미보유 스킨으로 추첨, 등급 전부 보유 시 마일리지 환산.
  * - Mythic 은 일반 풀 제외(특성과 동일). 기본 스킨(SkinID 100)도 풀 제외.
@@ -83,13 +86,22 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Skin|Gacha")
 	int32 GetMileagePoints() const { return Inventory.GachaData.MileagePoints; }
 
-	/** UI 표시용 등급별 확률표 (RollGachaRarity 기본표 미러, 천장 보정 미반영). 특성과 동일 split. */
+	/** DT_GachaRarityOdds 기본표 (천장 보정 미반영). 행이 없으면 빈 배열 */
 	UFUNCTION(BlueprintCallable, Category = "Skin|Gacha")
 	TArray<FGachaRarityChance> GetSkinProbabilityTableForUI(bool bAdvanced) const;
 
-	// 마일리지 상자 교환 (Epic 또는 Legendary 등급의 미보유 스킨 선택). v1 패널 버튼은 스텁.
+	/** 다음 1회 실제 확률표 (천장 반영) ― 실제 뽑기도 같은 계산으로 굴린다 */
 	UFUNCTION(BlueprintCallable, Category = "Skin|Gacha")
-	bool ExchangeMileageBox(bool bLegendaryBox, int32 SelectedSkinID, FBuildingSkinGachaResult& OutResult);
+	TArray<FGachaRarityChance> GetSkinNextPullTableForUI(bool bAdvanced) const;
+
+	/** DT_GachaPityRule 의 Skin 행 (HardPity = 에픽 이상 확정, GrandPity = 레전드 확정). 없으면 nullptr */
+	const FGachaPityRuleRow* GetPityRule() const;
+
+	/** 그 등급에서 뽑기가 고르는 후보(신화·기본 스킨 제외) ― 확률 창 품목 목록도 이 목록을 쓴다 */
+	TArray<FBuildingSkinData> GetGachaPoolSkins(ELootBoxRarity Rarity) const;
+
+	/** 이번 뽑기가 실제로 고르는 후보 = 그 등급의 안 가진 스킨, 다 가졌으면 등급 전체(bOutAllOwned = 중복 → 마일리지) */
+	TArray<FBuildingSkinData> GetGachaPickCandidates(ELootBoxRarity Rarity, bool& bOutAllOwned) const;
 
 	// ========== 소유 조회 ==========
 
@@ -110,8 +122,16 @@ public:
 	FOnSkinGachaCompleted OnSkinGachaCompleted;
 
 private:
-	// 가챠 등급 롤 (천장/소프트 보정 포함) — 특성 RollGachaRarity 와 동일 로직
-	ELootBoxRarity RollGachaRarity(bool bAdvanced, bool& bOutPityGuaranteed);
+	// 가챠 등급 롤 (천장/소프트 보정 포함) — 특성과 같은 GachaOddsMath. 확률표·천장 규칙 행이 없으면 카운터를 그대로 두고 false
+	bool RollGachaRarity(bool bAdvanced, ELootBoxRarity& OutRarity, bool& bOutPityGuaranteed);
+
+	const FGachaRarityOddsRow* FindBaseOddsRow(bool bAdvanced) const;
+
+	// PullSince* = 굴릴 뽑기의 회차(카운터 증가 뒤 값). 표·규칙 행이 없으면 빈 배열
+	TArray<FGachaRarityChance> BuildNextPullTable(bool bAdvanced, int32 PullSinceEpic, int32 PullSinceLegendary) const;
+
+	// 티켓을 쓰기 전에 굴릴 표·천장 규칙이 있는지 본다 ― 없으면 Warning
+	bool HasPullOddsData(bool bAdvanced) const;
 
 	// 등급 내 '미보유' 스킨 ID 랜덤 선택 (기본/Mythic 제외). 전부 보유면 INDEX_NONE.
 	int32 PickUnownedSkinOfRarity(ELootBoxRarity Rarity) const;
@@ -138,6 +158,9 @@ private:
 	void FinishServerPull(bool bAdvanced, bool bOk, int32 Rolls, bool bReplayed, FName ActionKey, FOnSkinPullDone Done);
 
 	UCloudEconomySubsystem* GetCloudEconomy() const;
+
+	friend struct FGachaOddsMathTestAccessor;
+	friend struct FGachaThirtyPullTestAccessor;
 
 	// 캐시
 	UPROPERTY()

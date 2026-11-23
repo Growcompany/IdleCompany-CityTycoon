@@ -1,4 +1,5 @@
 #include "UI/Panel/CountryDrawerModel.h"
+#include "Manager/MineManager.h"
 #include "Table/CountryInfoTable.h"
 #include "Misc/AutomationTest.h"
 
@@ -40,14 +41,14 @@ bool FOverseasDrawerFacilityTabsTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("oil resource = oil field"), Str(CountryDrawer::MineTabLabel(CountryDrawer::IsAllOil({ EResourceType::Oil }))),
 		FString(TEXT("유전")));
 
-	const TArray<EDioramaModule> Singapore = CountryDrawer::FacilitiesOf(MakeRow(false, false, {}, true));
-	TestTrue(TEXT("Singapore = port only"), Singapore.Num() == 1 && Singapore[0] == EDioramaModule::Port);
-	TestFalse(TEXT("Singapore hides tab row"), CountryDrawer::ShouldShowTabs(Singapore));
+	const TArray<EDioramaModule> PortOnly = CountryDrawer::FacilitiesOf(MakeRow(false, false, {}, true));
+	TestTrue(TEXT("port-only fixture = port only"), PortOnly.Num() == 1 && PortOnly[0] == EDioramaModule::Port);
+	TestFalse(TEXT("port-only fixture hides tab row"), CountryDrawer::ShouldShowTabs(PortOnly));
 
 	const TArray<EDioramaModule> China = CountryDrawer::FacilitiesOf(MakeRow(true, false, {}, false));
 	TestTrue(TEXT("China = factory only"), China.Num() == 1 && China[0] == EDioramaModule::Factory);
 	TestFalse(TEXT("China hides tab row"), CountryDrawer::ShouldShowTabs(China));
-	TestEqual(TEXT("mixed resources = mine"), Str(CountryDrawer::MineTabLabel(CountryDrawer::IsAllOil({ EResourceType::Oil, EResourceType::Wood }))),
+	TestEqual(TEXT("mixed resources = mine"), Str(CountryDrawer::MineTabLabel(CountryDrawer::IsAllOil({ EResourceType::Oil, EResourceType::Copper }))),
 		FString(TEXT("광산")));
 
 	const TArray<EDioramaModule> NoResources = CountryDrawer::FacilitiesOf(MakeRow(false, true, {}, false));
@@ -96,10 +97,8 @@ bool FOverseasDrawerHeroSummaryTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("mine title"), Str(CountryDrawer::MineTitle(false, 2)), FString(TEXT("광산 2곳")));
 	TestEqual(TEXT("oil title"), Str(CountryDrawer::MineTitle(true, 1)), FString(TEXT("유전 1곳")));
 	const TArray<FText> Names = { FText::FromString(TEXT("희토류")), FText::FromString(TEXT("철광석")) };
-	TestEqual(TEXT("mine summary storage"), Str(CountryDrawer::MineSummary(Names, false, 200)),
+	TestEqual(TEXT("mine summary storage"), Str(CountryDrawer::MineSummary(Names, 200)),
 		FString(TEXT("희토류 · 철광석 · 200개씩 보관")));
-	TestEqual(TEXT("mine summary auto"), Str(CountryDrawer::MineSummary(Names, true, 200)),
-		FString(TEXT("희토류 · 철광석 · 가득 차면 자동으로 받습니다")));
 
 	TestEqual(TEXT("port title"), Str(CountryDrawer::PortTitle(FText::FromString(TEXT("미국")))), FString(TEXT("미국 무역항")));
 	TestEqual(TEXT("port summary with orders"), Str(CountryDrawer::PortSummary(1.35f, 2)),
@@ -112,9 +111,30 @@ bool FOverseasDrawerHeroSummaryTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("port order detail (spec §2.8)"), Str(CountryDrawer::OrderDetail(80, 1.5f)), FString(TEXT("80개 납품 · 보상 ×1.5")));
 
 	TestEqual(TEXT("factory CTA"), Str(CountryDrawer::ClaimFactoryLabel()), FString(TEXT("모두 받기")));
-	TestEqual(TEXT("mine CTA"), Str(CountryDrawer::ClaimMineLabel()), FString(TEXT("모두 받기")));
+	TestEqual(TEXT("mine intake title"), Str(CountryDrawer::MineIntakeTitle()), FString(TEXT("자동 입고")));
 	TestEqual(TEXT("port CTA"), Str(CountryDrawer::SellAllLabel()), FString(TEXT("모두 판매")));
-	TestEqual(TEXT("empty line CTA"), Str(CountryDrawer::StartLineLabel()), FString(TEXT("생산 시작")));
+	TestEqual(TEXT("empty line CTA"), Str(CountryDrawer::StartLineLabel()), FString(TEXT("제품 선택")));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOverseasDrawerMineIntakeTextsTest, "CGR.Overseas.Drawer.MineIntakeTexts",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+bool FOverseasDrawerMineIntakeTextsTest::RunTest(const FString& Parameters)
+{
+	using namespace OverseasDrawerTests;
+	FMineIntakeState Filling;
+	Filling.Stock = 1240;
+	Filling.Cap = 2000;
+	Filling.SecondsToFull = 22800.0;
+	TestEqual(TEXT("filling line info"), Str(CountryDrawer::MineInfoText(Filling)), FString(TEXT("가득 차기까지 6시간 20분")));
+	FMineIntakeState Full;
+	Full.Stock = 2000;
+	Full.Cap = 2000;
+	Full.bFull = true;
+	TestEqual(TEXT("full line info"), Str(CountryDrawer::MineInfoText(Full)), FString(TEXT("창고 가득 · 채광 멈춤")));
+	TestEqual(TEXT("bar text uses grouped numbers"), Str(CountryDrawer::MineBarText(1240, 2000)), FString(TEXT("1,240 / 2,000개")));
+	TestEqual(TEXT("intake summary"), Str(CountryDrawer::MineIntakeSummary(12.0f)), FString(TEXT("분당 +12개")));
+	TestEqual(TEXT("intake summary keeps one decimal"), Str(CountryDrawer::MineIntakeSummary(3.64f)), FString(TEXT("분당 +3.6개")));
 	return true;
 }
 
@@ -160,7 +180,7 @@ bool FOverseasDrawerDurationsTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("no rounding up"), Str(CountryDrawer::DurationLabel(FTimespan::FromSeconds(12.9))), FString(TEXT("12초")));
 
 	TestEqual(TEXT("factory remaining"), Str(CountryDrawer::FactoryRemainingLabel(FTimespan(0, 4, 59))), FString(TEXT("남은 4분 59초")));
-	TestEqual(TEXT("mine full eta"), Str(CountryDrawer::MineFullEtaLabel(FTimespan::FromSeconds(72))), FString(TEXT("가득까지 1분 12초")));
+	TestEqual(TEXT("mine full eta"), Str(CountryDrawer::MineFullEtaLabel(FTimespan::FromSeconds(72))), FString(TEXT("가득 차기까지 1분 12초")));
 	TestEqual(TEXT("completed"), Str(CountryDrawer::CompletedStatus()), FString(TEXT("완료")));
 	TestEqual(TEXT("full"), Str(CountryDrawer::FullStatus()), FString(TEXT("가득 참")));
 	TestEqual(TEXT("bar count"), Str(CountryDrawer::BarCountLabel(38, 81)), FString(TEXT("38 / 81개")));
@@ -176,7 +196,7 @@ bool FOverseasDrawerLockedLineTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("below max shows locked line"), CountryDrawer::ShowsLockedLine(3, 6));
 	TestFalse(TEXT("at max hides locked line"), CountryDrawer::ShowsLockedLine(6, 6));
 	TestEqual(TEXT("locked line name"), Str(CountryDrawer::LockedLineName(4)), FString(TEXT("4번 라인")));
-	TestEqual(TEXT("locked line detail"), Str(CountryDrawer::LockedLineDetail()), FString(TEXT("강화의 라인 증설로 열립니다")));
+	TestEqual(TEXT("locked line detail"), Str(CountryDrawer::LockedLineDetail()), FString(TEXT("강화에서 라인을 늘리면 열립니다")));
 	TestEqual(TEXT("empty line detail"), Str(CountryDrawer::EmptyLineDetail()), FString(TEXT("제품을 고르면 생산을 시작합니다")));
 	TestEqual(TEXT("empty mine detail"), Str(CountryDrawer::EmptyMineDetail()), FString(TEXT("캘 자원을 고릅니다")));
 	return true;
@@ -200,11 +220,10 @@ bool FOverseasDrawerModalCopyTest::RunTest(const FString& Parameters)
 {
 	using namespace OverseasDrawerTests;
 
-	TestEqual(TEXT("instant finish factory"), Str(CountryDrawer::InstantFinishMessage(5, 43, false)),
-		FString(TEXT("다이아 5개로 남은 43개를 지금 바로 만듭니다")));
-	TestTrue(TEXT("instant finish mine digs"), Str(CountryDrawer::InstantFinishMessage(2, 3, true)).EndsWith(TEXT("캡니다")));
-	TestEqual(TEXT("instant finish title"), Str(CountryDrawer::InstantFinishTitle()), FString(TEXT("즉시 완료")));
-	TestEqual(TEXT("instant finish cancel"), Str(CountryDrawer::CancelLabel()), FString(TEXT("취소")));
+	TestEqual(TEXT("instant finish factory"), Str(CountryDrawer::InstantFinishMessage(43, false)),
+		FString(TEXT("보석으로 남은 43개를 바로 만듭니다")));
+	TestTrue(TEXT("instant finish mine digs"), Str(CountryDrawer::InstantFinishMessage(3, true)).EndsWith(TEXT("캡니다")));
+	TestEqual(TEXT("instant finish title"), Str(CountryDrawer::InstantFinishTitle()), FString(TEXT("가속")));
 
 	TestEqual(TEXT("limit band without batchim"),
 		Str(CountryDrawer::ProductionLimitBand(FText::FromString(TEXT("석유")), 3, 1)),
@@ -258,11 +277,11 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOverseasDrawerNextMineResourceTest, "CGR.Overs
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
 bool FOverseasDrawerNextMineResourceTest::RunTest(const FString& Parameters)
 {
-	const TArray<EResourceType> Canada = { EResourceType::Oil, EResourceType::Wood };
-	TestTrue(TEXT("no lines = first in DT order"), CountryDrawer::NextMineResource(Canada, {}) == EResourceType::Oil);
-	TestTrue(TEXT("first taken = next"), CountryDrawer::NextMineResource(Canada, { EResourceType::Oil }) == EResourceType::Wood);
-	TestTrue(TEXT("taken out of order"), CountryDrawer::NextMineResource(Canada, { EResourceType::Wood }) == EResourceType::Oil);
-	TestTrue(TEXT("pool exhausted"), CountryDrawer::NextMineResource(Canada, { EResourceType::Wood, EResourceType::Oil }) == EResourceType::None);
+	const TArray<EResourceType> Brazil = { EResourceType::Aluminum, EResourceType::Silicon };
+	TestTrue(TEXT("no lines = first in DT order"), CountryDrawer::NextMineResource(Brazil, {}) == EResourceType::Aluminum);
+	TestTrue(TEXT("first taken = next"), CountryDrawer::NextMineResource(Brazil, { EResourceType::Aluminum }) == EResourceType::Silicon);
+	TestTrue(TEXT("taken out of order"), CountryDrawer::NextMineResource(Brazil, { EResourceType::Silicon }) == EResourceType::Aluminum);
+	TestTrue(TEXT("pool exhausted"), CountryDrawer::NextMineResource(Brazil, { EResourceType::Silicon, EResourceType::Aluminum }) == EResourceType::None);
 	TestTrue(TEXT("empty pool"), CountryDrawer::NextMineResource({}, {}) == EResourceType::None);
 	TestEqual(TEXT("StartMineLabel"), CountryDrawer::StartMineLabel().ToString(), FString(TEXT("자원 선택")));
 	return true;

@@ -14,7 +14,6 @@ uint32 DioramaPalette::ResourceColor(EResourceType Resource)
 	case EResourceType::Gold: return 0xE3B54A;
 	case EResourceType::RareEarth: return 0x8E7BB5;
 	case EResourceType::Oil: return 0x2B2F36;
-	case EResourceType::Wood: return 0xA8743F;
 	default: return 0x8E6A45;
 	}
 }

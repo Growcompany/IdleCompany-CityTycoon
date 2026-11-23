@@ -138,6 +138,7 @@ public:
 
 	// 건물 배치/재배치 시 떠오르는 효과
 	// bImmediate가 true면 애니메이션 없이 바로 떠있는 상태로 시작
+	// 이미 떠 있을 때: 즉시 모드는 현재 높이를 새 지면으로 삼아 다시 띄우고, 애니메이션 모드는 기존 지면을 유지한 채 상승만 재개한다
 	UFUNCTION(BlueprintCallable, Category = "Building|Animation")
 	void StartFloating(float Height = 50.0f, bool bImmediate = false);
 
@@ -149,6 +150,9 @@ public:
 	void LandBuilding();
 
 	bool IsFloating() const { return bIsFloating; }
+
+	// 떠 있는 동안엔 내려앉을 지면 높이, 아니면 현재 높이 — 화면에 최종적으로 놓이는 높이다
+	float GetGroundedZ() const { return bIsFloating ? OriginalZ : static_cast<float>(GetActorLocation().Z); }
 
 	// TopModule위치만 계산해주는 함수
 	float CalculateTopModuleHeight() const;
@@ -406,7 +410,7 @@ public:
 	// 칸수(가로×세로). 캐시가 비어 있으면 DT 를 직접 조회하고, 그마저 실패하면 Warning 을 남긴다.
 	int32 GetFootprintCells() const;
 
-	// 증축 비용 배수의 단일 출처(기본 건설비, 벽돌, 누진 전) — 표시(패널)와 청구(액터)가 반드시 같은 값을 써야 한다.
+	// 증축 기준의 단일 출처(BuildCostBrick, 0이면 카드 신축비) — 표시와 청구가 같은 값을 쓴다.
 	int64 GetBaseBuildCostBricks() const;
 
 	// 건물 본체 메시(MainMesh + Body/Top/TopEmpty ISM)의 월드 바운드 합산.

@@ -64,6 +64,9 @@ public:
 	FVector2D GetExtent() const { return CachedExtent; }
 	FVector GetCenter() const { return GetActorLocation(); }
 
+	// World-axis rectangles covering usable logical cells; excluded cells contribute no land.
+	void GetBuildableRectangles(TArray<FBox2D>& OutRectangles) const;
+
 	// 이 부지 블록 메시 위에 footprint 사각형이 통째로 얹혀 있는지(깎인 모서리/블록 밖이면 false).
 	// 사각형 4코너 + 중심에서 아래로 StreetSurface(ECC_GameTraceChannel3) 트레이스(bTraceComplex)해 전부
 	// 이 부지 블록(또는 /TheRiverwalkCity/ 메시)에 맞아야 true.
@@ -104,11 +107,10 @@ public:
 	// 부수효과 없이 회사 정리·인접·자금 조건을 판정한다. 가이드 타겟팅과 구매 확정 직전 검증이 공유한다.
 	bool CanBePurchasedNow() const;
 
-	// 튜토리얼 부지 설명 — 탭으로 연 하단 인수 카드가 떠 있는지와 그 [닫기]
+	// 튜토리얼 부지 구매 — 탭으로 연 하단 인수 카드가 떠 있는지와 그 [부지 인수]
 	bool IsPurchaseDialogOpen() const;
-	UWidget* GetPurchaseDialogCloseButtonWidget() const;
 	UWidget* GetPurchaseDialogConfirmButtonWidget() const;
-	// 튜토리얼 부지 설명 동안 선택 바닥을 켜 둔다 ― 매 틱 불러도 사라지기 전에만 시계를 되감는다
+	// 튜토리얼 부지 구매 동안 선택 바닥을 켜 둔다 ― 매 틱 불러도 사라지기 전에만 시계를 되감는다
 	void HoldSelectionHighlight();
 
 	// IInputHandler — 미소유=TryPurchase(), 소유=no-op.
@@ -196,7 +198,7 @@ protected:
 	// 부지 중심의 실제 바닥 Z. 무응답이면 액터 Z.
 	float TraceGroundZ() const;
 
-	void BuildFloorGlowMesh(UMaterialInterface* GlowMat, double Cell, int32 CellsX, int32 CellsY,
+	void BuildFloorGlowMesh(UMaterialInterface* GlowMat, const FVector2D& CellSize, int32 CellsX, int32 CellsY,
 		const FVector& Center, double OriginX, double OriginY);
 
 	// footprint 5점(중심 + 4코너)의 개별 접지 결과. IsFootprintOnGround(전부 통과 판정)와
@@ -237,6 +239,10 @@ protected:
 	// 박스는 OnConstruction 이 이 값으로 매번 다시 그리는 산출물이다.
 	UPROPERTY(EditAnywhere, Category = "Plot", meta = (DisplayName = "Plot Size (cells)", ClampMin = "1", UIMin = "1"))
 	FIntPoint PlotSizeCells = FIntPoint(3, 3);
+
+	// Optional surveyed dimensions for subdivisions along existing ground. Zero uses city cell spacing.
+	UPROPERTY(EditAnywhere, Category = "Plot", meta = (ClampMin = "0", Units = "cm"))
+	FVector2D PlotSizeCmOverride = FVector2D::ZeroVector;
 
 	// 직사각형에서 **빼낼 칸**(좌하단 0,0 기준 칸 좌표). 비어 있으면 순수 직사각형 = 기존 동작 그대로다.
 	// 블록 한 귀퉁이가 파인 부지를 표현하려고 둔다 — 부지를 둘로 쪼개면 가격·배지·수용량·인접 판정이

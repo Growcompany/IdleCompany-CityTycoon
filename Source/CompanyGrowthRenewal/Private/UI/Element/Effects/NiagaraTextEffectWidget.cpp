@@ -88,15 +88,6 @@ void UNiagaraTextEffectWidget::NativeTick(const FGeometry& MyGeometry, float InD
 
 void UNiagaraTextEffectWidget::SetStyle(ETextEffectStyle Style)
 {
-	// 디버그: 모든 스타일 바인딩 상태 확인
-	UE_LOG(LogTemp, Warning, TEXT("[NiagaraTextEffect] SetStyle called. Style: %d"), static_cast<int32>(Style));
-	UE_LOG(LogTemp, Warning, TEXT("[NiagaraTextEffect] Style1 bound: %s"), NiagaraEffect_Style1 ? TEXT("YES") : TEXT("NO"));
-	UE_LOG(LogTemp, Warning, TEXT("[NiagaraTextEffect] Style2 bound: %s"), NiagaraEffect_Style2 ? TEXT("YES") : TEXT("NO"));
-	UE_LOG(LogTemp, Warning, TEXT("[NiagaraTextEffect] Style3 bound: %s"), NiagaraEffect_Style3 ? TEXT("YES") : TEXT("NO"));
-	UE_LOG(LogTemp, Warning, TEXT("[NiagaraTextEffect] Style4 bound: %s"), NiagaraEffect_Style4 ? TEXT("YES") : TEXT("NO"));
-	UE_LOG(LogTemp, Warning, TEXT("[NiagaraTextEffect] Style5 bound: %s"), NiagaraEffect_Style5 ? TEXT("YES") : TEXT("NO"));
-	UE_LOG(LogTemp, Warning, TEXT("[NiagaraTextEffect] Style6 bound: %s"), NiagaraEffect_Style6 ? TEXT("YES") : TEXT("NO"));
-
 	// 선택된 스타일 저장 (Visibility 조작 없이)
 	TArray<UNiagaraSystemWidget*> AllWidgets = GetAllNiagaraWidgets();
 	int32 StyleIndex = static_cast<int32>(Style);
@@ -104,19 +95,14 @@ void UNiagaraTextEffectWidget::SetStyle(ETextEffectStyle Style)
 	if (AllWidgets.IsValidIndex(StyleIndex))
 	{
 		ActiveNiagaraWidget = AllWidgets[StyleIndex];
-		UE_LOG(LogTemp, Warning, TEXT("[NiagaraTextEffect] ActiveNiagaraWidget set: %s"),
-			ActiveNiagaraWidget ? TEXT("YES") : TEXT("NO"));
 	}
 }
 
 void UNiagaraTextEffectWidget::PlayEffectAndRemove()
 {
-	UE_LOG(LogTemp, Warning, TEXT("[NiagaraTextEffect] PlayEffectAndRemove called"));
-
 	// 활성화된 Niagara 효과 재생
 	if (ActiveNiagaraWidget)
 	{
-		UE_LOG(LogTemp, Warning, TEXT("[NiagaraTextEffect] Activating Niagara System..."));
 		ActiveNiagaraWidget->DeactivateSystem();
 		ActiveNiagaraWidget->ActivateSystem(true);
 	}

@@ -1,4 +1,5 @@
 #include "Entity/Plot/CityPlotStreetFurniture.h"
+#include "Entity/Ambient/CitySmallPropCullSubsystem.h"
 #include "Entity/Ambient/StreetLampSpotPool.h"
 
 #include "Components/InstancedStaticMeshComponent.h"
@@ -368,6 +369,7 @@ void FCityPlotStreetFurniture::RebuildGenerated(TConstArrayView<FCityStreetSurfa
 			}
 			OwningActor->AddInstanceComponent(Instances);
 			Instances->RegisterComponent();
+			UCitySmallPropCullSubsystem::ApplyToComponent(Instances);
 			ChangedLevels.AddUnique(OwningActor->GetLevel());
 		}
 		bool bSame = bReusedInstance && Previous
@@ -438,3 +440,4 @@ void FCityPlotStreetFurniture::InvalidateSources()
 	Sources.Reset();
 	bSourcesDirty = true;
 }
+

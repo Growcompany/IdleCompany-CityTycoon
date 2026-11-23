@@ -15,10 +15,13 @@ void UNotificationElementWidget::NativeConstruct()
 	Super::NativeConstruct();
 	SetVisibility(ESlateVisibility::HitTestInvisible);
 
-	// 초기 상태 설정 (숨김 상태로 시작)
-	SetWidgetAlpha(0.0f);
-	SetRenderOffset(SlideDistance);
-	CurrentAnimState = ENotificationAnimState::Idle;
+	// 처음 붙을 때만 숨김 상태로 시작한다. 컨테이너가 새 알림을 맨 위에 넣으려 자식을 다시 붙이면
+	// 슬레이트 위젯이 재생성돼 여기로 다시 들어오는데, 그때 표시 중인 알림은 진행 상태를 그대로 이어 간다.
+	if (CurrentAnimState == ENotificationAnimState::Idle)
+	{
+		SetWidgetAlpha(0.0f);
+		SetRenderOffset(SlideDistance);
+	}
 }
 
 void UNotificationElementWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTime)

@@ -16,7 +16,7 @@ UCGGameInstance
 │  ├─ Table / UI / SaveLoad
 │  ├─ Employee / Building / Mission
 │  ├─ Production / Mine / Trade
-│  └─ PlayFab / Ranking / Chat
+│  └─ Firebase Auth / Economy / Ranking / Chat
 └─ Level
    └─ GameMode / Controller / Pawn / ActorComponent
 ```

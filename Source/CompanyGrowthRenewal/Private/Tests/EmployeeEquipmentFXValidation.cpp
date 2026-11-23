@@ -11,6 +11,7 @@
 #include "AssetCompilingManager.h"
 #include "Entity/Officeworker/FunnyOfficeworker.h"
 #include "Manager/EmployeeManager.h"
+#include "Manager/GameClockSubsystem.h"
 #include "Manager/SaveLoadManager.h"
 #include "Manager/TableManagerSubsystem.h"
 #include "Utils/EmployeeEquipmentVisuals.h"
@@ -88,10 +89,10 @@ namespace EmployeeEquipmentFXValidation
         FGameSaveData Before;
         TArray<uint8> DiskBefore;
         const bool bHadDisk = UGameplayStatics::DoesSaveGameExist(TEXT("GameSlot"), 0);
-        const FDateTime BeforeCaptureStart = FDateTime::UtcNow();
+        const FDateTime BeforeCaptureStart = UGameClockSubsystem::GetEconomyNowUtcFor(Instance);
         const bool bReady = WorldCount == 1 && Employees && Tables && Save && !Employees->GetAllEmployees().IsEmpty()
             && Save->GetCurrentSaveData() && Save->BuildCurrentSnapshot(Before) && (!bHadDisk || UGameplayStatics::LoadDataFromSlot(DiskBefore, TEXT("GameSlot"), 0));
-        const FDateTime BeforeCaptureEnd = FDateTime::UtcNow();
+        const FDateTime BeforeCaptureEnd = UGameClockSubsystem::GetEconomyNowUtcFor(Instance);
         if (Check(bReady, TEXT("One loaded PIE instance and an existing employee; snapshots captured read-only")))
         {
             const FGameSaveData CachedBefore = Save->GetCurrentSaveData()->GameData;
@@ -251,9 +252,9 @@ namespace EmployeeEquipmentFXValidation
             };
             bPassed &= Validate();
             FGameSaveData After; TArray<uint8> DiskAfter;
-            const FDateTime AfterCaptureStart = FDateTime::UtcNow();
+            const FDateTime AfterCaptureStart = UGameClockSubsystem::GetEconomyNowUtcFor(Instance);
             const bool bAfterCaptured = Save->BuildCurrentSnapshot(After);
-            const FDateTime AfterCaptureEnd = FDateTime::UtcNow();
+            const FDateTime AfterCaptureEnd = UGameClockSubsystem::GetEconomyNowUtcFor(Instance);
             Check(bAfterCaptured, TEXT("Final live snapshot collected"));
             if (bAfterCaptured)
             {
@@ -261,16 +262,16 @@ namespace EmployeeEquipmentFXValidation
                 for (TFieldIterator<FProperty> Property(FGameSaveData::StaticStruct()); Property; ++Property)
                     if (!Property->Identical_InContainer(&Before, &After, 0)) ChangedFields.Add(MakeShared<FJsonValueString>(Property->GetName()));
                 Report->SetArrayField(TEXT("snapshot_changed_fields"), ChangedFields);
-                Report->SetStringField(TEXT("snapshot_worldmap_last_save_utc_before"), Before.WorldMap_LastSaveUtc.ToIso8601());
-                Report->SetStringField(TEXT("snapshot_worldmap_last_save_utc_after"), After.WorldMap_LastSaveUtc.ToIso8601());
-                const bool bOnlyGeneratedTimestamp = ChangedFields.Num() == 1 && ChangedFields[0]->AsString() == TEXT("WorldMap_LastSaveUtc")
-                    && Before.WorldMap_LastSaveUtc >= BeforeCaptureStart && Before.WorldMap_LastSaveUtc <= BeforeCaptureEnd
-                    && After.WorldMap_LastSaveUtc >= AfterCaptureStart && After.WorldMap_LastSaveUtc <= AfterCaptureEnd;
-                Report->SetBoolField(TEXT("only_generated_worldmap_timestamp_differs"), bOnlyGeneratedTimestamp);
-                // WorldMapManager::SerializeForSave는 상태와 무관하게 이 출력 필드에 UtcNow를 쓴다.
-                // 실제 diff가 그 한 필드이며 두 수집 호출 시각 안에 생성됐을 때만 비교값을 정규화한다.
+                Report->SetStringField(TEXT("snapshot_economy_clock_utc_before"), Before.EconomyClockUtc.ToIso8601());
+                Report->SetStringField(TEXT("snapshot_economy_clock_utc_after"), After.EconomyClockUtc.ToIso8601());
+                const bool bOnlyGeneratedTimestamp = ChangedFields.Num() == 1 && ChangedFields[0]->AsString() == TEXT("EconomyClockUtc")
+                    && Before.EconomyClockUtc >= BeforeCaptureStart && Before.EconomyClockUtc <= BeforeCaptureEnd
+                    && After.EconomyClockUtc >= AfterCaptureStart && After.EconomyClockUtc <= AfterCaptureEnd;
+                Report->SetBoolField(TEXT("only_generated_economy_timestamp_differs"), bOnlyGeneratedTimestamp);
+                // 스냅샷 수집은 상태와 무관하게 이 출력 필드에 그 순간의 경제 시각을 쓴다.
+                // 실제 diff가 그 한 필드이며 두 수집 호출 사이의 경제 시각 안에 생성됐을 때만 비교값을 정규화한다.
                 FGameSaveData ComparableAfter = After;
-                if (bOnlyGeneratedTimestamp) ComparableAfter.WorldMap_LastSaveUtc = Before.WorldMap_LastSaveUtc;
+                if (bOnlyGeneratedTimestamp) ComparableAfter.EconomyClockUtc = Before.EconomyClockUtc;
                 Check(FGameSaveData::StaticStruct()->CompareScriptStruct(&Before, &ComparableAfter, 0), TEXT("Full live state unchanged apart from verified snapshot-generation timestamp"));
             }
             const USaveGame_GameData* CachedAfter = Save->GetCurrentSaveData();

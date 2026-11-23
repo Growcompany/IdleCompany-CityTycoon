@@ -96,6 +96,12 @@ TArray<int32> GachaRevealModel::PickRecommended(const TArray<FGachaRevealEntry>&
 	return Picked;
 }
 
+float GachaRevealModel::BestPanelWidth(int32 Count, float CanvasWidth)
+{
+	return Count <= 10 ? (CanvasWidth >= 2560.f ? 530.f : 470.f)
+		: (CanvasWidth >= 2560.f ? 470.f : 430.f);
+}
+
 TArray<FGachaRevealRect> GachaRevealModel::ComputeSlots(int32 Count, float CanvasWidth, bool bSettled)
 {
 	TArray<FGachaRevealRect> Out;
@@ -109,27 +115,29 @@ TArray<FGachaRevealRect> GachaRevealModel::ComputeSlots(int32 Count, float Canva
 
 	if (Count == 1)
 	{
-		constexpr float SingleSize = 200.f;
-		const float SingleX = bSettled ? CanvasWidth / 2.f - 340.f : CanvasWidth / 2.f - SingleSize / 2.f;
-		Out.Add(FGachaRevealRect{SingleX, 460.f, SingleSize, SingleSize});
+		const float SingleX = bSettled ? CanvasWidth / 2.f - SingleCardRightOffset - SingleCardSize
+			: CanvasWidth / 2.f - SingleCardSize / 2.f;
+		Out.Add(FGachaRevealRect{SingleX, SingleCardCenterY - SingleCardSize / 2.f, SingleCardSize, SingleCardSize});
 		return Out;
 	}
 
 	// 시안은 1·10·30만 다룬다. 일부만 지급된 장수는 그 등급(2..10 / 11..30)의 배치를 쓴다.
 	const bool bTen = Count <= 10;
-	const float BestColumnW = bTen ? 470.f : 430.f;
+	const float BestColumnW = BestPanelWidth(Count, CanvasWidth);
 	if (bSettled) { X0 += BestColumnW + 50.f; }
 	const int32 Cols = bTen ? 5 : 8;
 	const int32 Rows = FMath::DivideAndRoundUp(Count, Cols);
 	const float Gap = bTen ? 26.f : 16.f;
-	const float Ratio = bTen ? 1.2f : 1.f;
 	const float AvailW = X1 - X0;
+	// 공개 단계도 결과판이 들어온 뒤의 폭으로 크기를 정해 정리 중 축소를 막는다.
+	const float CardAreaW = X1 - (100.f + BestColumnW + 50.f);
 	const float AvailH = GridBottom - GridTop;
+	// 카드는 1·10·30회 모두 1:1
 	const float CardW = FMath::FloorToFloat(FMath::Min3(
-		bTen ? 290.f : 224.f,
-		(AvailW - Gap * static_cast<float>(Cols - 1)) / static_cast<float>(Cols),
-		(AvailH - Gap * static_cast<float>(Rows - 1)) / static_cast<float>(Rows) / Ratio));
-	const float CardH = FMath::RoundToFloat(CardW * Ratio);
+		bTen ? 380.f : 250.f,
+		(CardAreaW - Gap * static_cast<float>(Cols - 1)) / static_cast<float>(Cols),
+		(AvailH - Gap * static_cast<float>(Rows - 1)) / static_cast<float>(Rows)));
+	const float CardH = CardW;
 	const float GridH = static_cast<float>(Rows) * CardH + static_cast<float>(Rows - 1) * Gap;
 	const float Y0 = GridTop + (AvailH - GridH) / 2.f;
 

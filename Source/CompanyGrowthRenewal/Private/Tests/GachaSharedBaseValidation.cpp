@@ -1,7 +1,7 @@
 #if WITH_EDITOR
 
 #include "UI/Panel/BuildingTraitGachaPanelWidget.h"
-#include "UI/Panel/TraitGachaProbabilityWidget.h"
+#include "UI/Panel/ProbabilityInfo/ProbabilityInfoPanelWidget.h"
 #include "UI/Element/Buttons/ButtonWidget.h"
 #include "UI/Element/Buttons/GachaBannerButton.h"
 #include "UI/Element/Buttons/CloseButtonWidget.h"
@@ -14,6 +14,7 @@
 #include "Manager/ItemInventoryManager.h"
 #include "Data/BuildingTraitSaveData.h"
 #include "Table/GachaBoxVisualTable.h"
+#include "Table/GachaOddsTable.h"
 #include "Table/ShopItemTable.h"
 #include "Player/MainMapPlayerController.h"
 #include "Tests/WidgetDeepLookup.h"
@@ -243,22 +244,33 @@ struct FGachaSharedBaseValidation
     // 라벨·활성 규칙은 현행 UpdateCTALabel 그대로 — 리팩터가 바꾸면 안 되는 거동
     void CheckPullButton(bool bAdvanced)
     {
-        auto* Button = Cast<UButtonWidget>(W(TEXT("PullButton")));
-        auto* Label = Button ? Cast<UTextBlock>(Button->GetWidgetFromName(TEXT("ButtonText"))) : nullptr;
-        const EItemType Ticket = bAdvanced ? EItemType::BuildingTraitTicketAdvanced : EItemType::BuildingTraitTicketNormal;
+        const auto* GachaPanel = Cast<UBuildingTraitGachaPanelWidget>(Panel.Get());
+        const bool bSkin = GachaPanel && GachaPanel->IsSkinCategory();
+        const EItemType Ticket = bSkin
+            ? (bAdvanced ? EItemType::SkinTicketAdvanced : EItemType::SkinTicketNormal)
+            : (bAdvanced ? EItemType::BuildingTraitTicketAdvanced : EItemType::BuildingTraitTicketNormal);
         const int32 Owned = Items.IsValid() ? Items->GetItemCount(Ticket) : 0;
-        auto* Cost = Button ? Cast<UTextBlock>(Button->GetWidgetFromName(TEXT("CountText"))) : nullptr;
-        const FString ExpectedCost = Owned >= 1 ? TEXT("×1") : FString::Printf(TEXT("%d/1"), Owned);
-        const FString Prefix = Key() + (bAdvanced ? TEXT("_advanced") : TEXT("_normal"));
-        Check(Prefix + TEXT("_pull_label"), Label && Label->GetText().ToString() == TEXT("뽑기"));
-        Check(Prefix + TEXT("_pull_cost"), Cost && Cost->GetText().ToString() == ExpectedCost);
-        // 모자라도 눌러야 부족 안내가 뜬다
-        Check(Prefix + TEXT("_pull_enabled_even_if_short"), Button && Button->GetIsEnabled());
+        const TCHAR* ButtonNames[] = {TEXT("PullButton"), TEXT("PullButton10"), TEXT("PullButton30")};
+        const int32 PullCounts[] = {1, 10, 30};
+        for (int32 PullIndex = 0; PullIndex < UE_ARRAY_COUNT(PullCounts); ++PullIndex)
+        {
+            auto* Button = Cast<UButtonWidget>(W(ButtonNames[PullIndex]));
+            auto* Label = Button ? Cast<UTextBlock>(Button->GetWidgetFromName(TEXT("ButtonText"))) : nullptr;
+            auto* Cost = Button ? Cast<UTextBlock>(Button->GetWidgetFromName(TEXT("CountText"))) : nullptr;
+            const FString ExpectedCost = FString::Printf(TEXT("보유 %s/%d"), *FText::AsNumber(Owned).ToString(), PullCounts[PullIndex]);
+            const FString ExpectedLabel = FString::Printf(TEXT("%d회 뽑기"), PullCounts[PullIndex]);
+            const FString Prefix = Key() + (bSkin ? TEXT("_skin") : TEXT("_trait"))
+                + (bAdvanced ? TEXT("_advanced") : TEXT("_normal")) + FString::Printf(TEXT("_pull_%d"), PullCounts[PullIndex]);
+            Check(Prefix + TEXT("_label"), Label && Label->GetText().ToString() == ExpectedLabel);
+            Check(Prefix + TEXT("_owned"), Cost && Cost->GetText().ToString() == ExpectedCost);
+            // 모자라도 눌러야 부족 안내가 뜬다
+            Check(Prefix + TEXT("_enabled_even_if_short"), Button && Button->GetIsEnabled());
+        }
     }
 
     void CheckUtility()
     {
-        const TArray<TPair<const TCHAR*, float>> Names{ {TEXT("ProbabilityInfoButton"), 240.f}, {TEXT("DismantleShopButton"), 240.f}, {TEXT("MileageExchangeButton"), 280.f} };
+        const TArray<TPair<const TCHAR*, float>> Names{ {TEXT("ProbabilityInfoButton"), 240.f}, {TEXT("MileageExchangeButton"), 280.f} };
         for (const TPair<const TCHAR*, float>& Pair : Names)
         {
             auto* Button = Cast<UCommonButtonBase>(W(Pair.Key));
@@ -275,12 +287,16 @@ struct FGachaSharedBaseValidation
         }
     }
 
-    // 기대 문구도 패널 게이트와 같은 규칙 상수로 조립한다 ― 상수가 바뀌면 라벨과 검사가 함께 따라간다
+    // 기대 문구도 패널 게이트와 같은 규칙 행(DT_GachaPityRule)으로 조립한다 ― 값이 바뀌면 라벨과 검사가 함께 따라간다
     void CheckExchangeLabel()
     {
         auto* Button = Cast<UButtonWidget>(W(TEXT("MileageExchangeButton")));
         auto* Label = Button ? Cast<UTextBlock>(Button->GetWidgetFromName(TEXT("ButtonText"))) : nullptr;
-        const FString Expected = FString::Printf(TEXT("마일리지 교환 %dP"), FGachaTraitData::MileageEpicBox);
+        const FGachaPityRuleRow* PityRule = Tables.IsValid() ? Tables->FindGachaPityRule(GachaOddsRows::PityTrait) : nullptr;
+        Check(Key() + TEXT("_exchange_rule_row"), PityRule != nullptr);
+        const FString Expected = PityRule
+            ? FString::Printf(TEXT("마일리지 교환 %dP"), PityRule->MileageEpicCost)
+            : FString(TEXT("마일리지 교환"));
         const FString Actual = Label ? Label->GetText().ToString() : FString();
         Check(Key() + TEXT("_exchange_label"), Label && Actual == Expected,
             !Label ? FString(TEXT("missing")) : Actual.IsEmpty() ? FString(TEXT("(empty)")) : Actual);
@@ -289,9 +305,18 @@ struct FGachaSharedBaseValidation
     void CheckProbabilityOverlay()
     {
         TArray<UUserWidget*> Found;
-        UWidgetBlueprintLibrary::GetAllWidgetsOfClass(PlayWorld.Get(), Found, UTraitGachaProbabilityWidget::StaticClass(), true);
-        Check(Key() + TEXT("_probability_overlay_opened"), Found.Num() == 1);
-        for (UUserWidget* Widget : Found) Widget->RemoveFromParent();
+        UWidgetBlueprintLibrary::GetAllWidgetsOfClass(PlayWorld.Get(), Found, UProbabilityInfoPanelWidget::StaticClass(), true);
+        Check(Key() + TEXT("_probability_overlay_opened"), Found.Num() == 1, FString::FromInt(Found.Num()));
+        const UProbabilityInfoPanelWidget* Odds = Found.Num() == 1 ? Cast<UProbabilityInfoPanelWidget>(Found[0]) : nullptr;
+        // 이 단계 직전에 고급 특성 배너를 골랐다 ― 창은 특성 제목으로, 고급 탭(1)이 열린 채로 떠야 한다
+        Check(Key() + TEXT("_probability_overlay_title"), Odds && Odds->GetSpec().Title.ToString() == TEXT("특성 뽑기 확률 정보"),
+            Odds ? Odds->GetSpec().Title.ToString() : FString(TEXT("missing")));
+        Check(Key() + TEXT("_probability_overlay_advanced_tab"), Odds && Odds->GetSelectedTab() == 1,
+            Odds ? FString::FromInt(Odds->GetSelectedTab()) : FString(TEXT("missing")));
+        for (UUserWidget* Widget : Found)
+        {
+            if (UProbabilityInfoPanelWidget* OddsWidget = Cast<UProbabilityInfoPanelWidget>(Widget)) OddsWidget->Close();
+        }
     }
 
     void ClickMileageExchangeSafely()
@@ -329,7 +354,7 @@ struct FGachaSharedBaseValidation
         }
         Check(Name + TEXT("_saved"), bSaved);
         const FGeometry& Root = Panel->GetCachedGeometry();
-        for (const TCHAR* WidgetName : { TEXT("PullButton"), TEXT("ProbabilityInfoButton"), TEXT("MileageExchangeButton"), TEXT("DismantleShopButton") })
+        for (const TCHAR* WidgetName : { TEXT("PullButton"), TEXT("ProbabilityInfoButton"), TEXT("MileageExchangeButton") })
         {
             UWidget* Widget = W(WidgetName);
             const FString Prefix = FString::Printf(TEXT("%s_%d_%s"), *CaptureName, CaptureWidth, WidgetName);
@@ -435,7 +460,7 @@ struct FGachaSharedBaseValidation
             CheckTitle(TEXT("일반 스킨 뽑기"));
             CheckFrameTitle(TEXT("스킨 뽑기"));
             CheckTraitBanners(true);
-            CheckSkinBox(false); CheckOddsCell(TEXT("skin_normal"));
+            CheckSkinBox(false); CheckOddsCell(TEXT("skin_normal")); CheckPullButton(false);
             auto* SkinPull30 = Cast<UCommonButtonBase>(W(TEXT("PullButton30")));
             Check(TEXT("skin_pull30_bound"), SkinPull30 && Bound(TEXT("PullButton30")) == SkinPull30
                 && SkinPull30->OnClicked().IsBoundToObject(Panel.Get()));
@@ -446,7 +471,7 @@ struct FGachaSharedBaseValidation
         case 8:
         {
             CheckTitle(TEXT("고급 스킨 뽑기"));
-            CheckTraitBanners(true); CheckSkinBox(true); CheckOddsCell(TEXT("skin_advanced"));
+            CheckTraitBanners(true); CheckSkinBox(true); CheckOddsCell(TEXT("skin_advanced")); CheckPullButton(true);
             Check(Key() + TEXT("_skin_banner_switch_rebuilds_odds"),
                 PillTexts().Num() > 0 && PillTexts() != SkinNormalPills);
             CaptureName = TEXT("skin");

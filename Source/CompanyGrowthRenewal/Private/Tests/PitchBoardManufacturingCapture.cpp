@@ -208,6 +208,27 @@ static TSharedPtr<FJsonObject> Shoot(UPitchBoardWidget& Board, const FString& Di
 			Shot->SetNumberField(TEXT("detail_have_h"), Have);
 			bPassed &= Need <= Have + 0.5f;
 		}
+		if (bManufacturing)
+		{
+			const UPanelWidget* Grid = Cast<UPanelWidget>(Board.GetWidgetFromName(TEXT("TileGrid")));
+			const UWidget* Viewport = Board.GetWidgetFromName(TEXT("GridScroll"));
+			bool bFirstNineVisible = Grid && Viewport && Grid->GetChildrenCount() >= 9;
+			if (bFirstNineVisible)
+			{
+				const FGeometry& ViewGeometry = Viewport->GetCachedGeometry();
+				for (int32 Index = 0; Index < 9; ++Index)
+				{
+					const FGeometry& TileGeometry = Grid->GetChildAt(Index)->GetCachedGeometry();
+					const FVector2D Top = ViewGeometry.AbsoluteToLocal(TileGeometry.LocalToAbsolute(FVector2D::ZeroVector));
+					const FVector2D Bottom = ViewGeometry.AbsoluteToLocal(TileGeometry.LocalToAbsolute(TileGeometry.GetLocalSize()));
+					bFirstNineVisible &= TileGeometry.GetLocalSize().X > 0.f && TileGeometry.GetLocalSize().Y > 0.f
+						&& Top.X >= -0.5f && Top.Y >= -0.5f && Bottom.X <= ViewGeometry.GetLocalSize().X + 0.5f
+						&& Bottom.Y <= ViewGeometry.GetLocalSize().Y + 0.5f;
+				}
+			}
+			Shot->SetBoolField(TEXT("first_nine_visible"), bFirstNineVisible);
+			bPassed &= bFirstNineVisible;
+		}
 		bPassed &= Overflow.IsEmpty() && Shot->GetBoolField(TEXT("saved"));
 		Widths.Add(MakeShared<FJsonValueObject>(Shot));
 	}
@@ -217,8 +238,8 @@ static TSharedPtr<FJsonObject> Shoot(UPitchBoardWidget& Board, const FString& Di
 	{
 		TSharedPtr<FJsonObject> Texts = MakeShared<FJsonObject>();
 		for (const TCHAR* Name : {TEXT("MfgStatusSecuredText"), TEXT("ManufacturingQuantityText"), TEXT("MfgReserveLabel"),
-			TEXT("MfgReserveSub"), TEXT("MfgShortageTitle"), TEXT("MfgFieldValue0"), TEXT("MfgFieldSub0"), TEXT("MfgFieldSub2"),
-			TEXT("MfgPresetQuarterCount"), TEXT("MfgPresetMaxCount"), TEXT("MfgTimeValue"), TEXT("MfgUnlockCount")})
+			TEXT("MfgReserveMoreLabel"), TEXT("MfgShortageTitle"), TEXT("MfgFieldValue0"), TEXT("MfgFieldSub0"), TEXT("MfgFieldSub2"),
+			TEXT("MfgTimeValue"), TEXT("MfgPointsHeading"), TEXT("MfgListTitle")})
 		{
 			Texts->SetStringField(Name, TextOf(Board, Name));
 		}
@@ -234,7 +255,7 @@ static TSharedPtr<FJsonObject> Click(UPitchBoardWidget& Board, const TCHAR* Butt
 	TSharedPtr<FJsonObject> Entry = MakeShared<FJsonObject>();
 	UButtonWidget* Button = Cast<UButtonWidget>(Board.GetWidgetFromName(ButtonName));
 	const FString Before = TextOf(Board, TEXT("ManufacturingQuantityText"));
-	if (Button) Button->OnClicked().Broadcast();
+	if (Button) Button->SimulateClick();
 	const FString After = TextOf(Board, TEXT("ManufacturingQuantityText"));
 	Entry->SetStringField(TEXT("button"), ButtonName);
 	Entry->SetBoolField(TEXT("found"), Button != nullptr);
@@ -288,7 +309,7 @@ static bool ApplyState(const FContext& Context, const FString& State)
 		else Tier.ClearedProjects.Remove(Session.Product);
 		ApplyTier(Context, Tier);
 		Context.Office->ManufacturingResearch.ProjectIndex = bResearching ? Session.Product : INDEX_NONE;
-		Context.Office->ManufacturingResearch.CompletedWorkSeconds = bResearching ? Session.RequiredSeconds * 0.43 : 0.0;
+		Context.Office->ManufacturingResearch.ElapsedSeconds = bResearching ? Session.RequiredSeconds * 0.43 : 0.0;
 	};
 	auto AddOrder = [&Context](int32 Quantity)
 	{
@@ -334,7 +355,7 @@ static void Step(const TArray<FString>& Args, UWorld* World)
 			if (Context.Development->GetResearchStatus(Context.BuildingID, Index).bValid) Session.Product = Index;
 		}
 		Session.Unit = Context.Orders->GetDevelopmentPointCosts(Context.BuildingID, Session.Product);
-		Session.RequiredSeconds = Session.Product > 0 ? Context.Development->GetResearchStatus(Context.BuildingID, Session.Product).RequiredWorkSeconds : 0.f;
+		Session.RequiredSeconds = Session.Product > 0 ? Context.Development->GetResearchStatus(Context.BuildingID, Session.Product).DurationSeconds : 0.f;
 		Session.bValid = Session.Product > 0 && Session.Unit.Num() == 3;
 		bPassed = Session.bValid;
 	}
@@ -369,11 +390,12 @@ static void Step(const TArray<FString>& Args, UWorld* World)
 		TArray<TSharedPtr<FJsonValue>> Clicks;
 		if (Board && Max > 1)
 		{
-			Clicks.Add(MakeShared<FJsonValueObject>(Click(*Board, TEXT("MfgPresetHalfButton"), *Num(FMath::Max(1, Max / 2)))));
+			Clicks.Add(MakeShared<FJsonValueObject>(Click(*Board, TEXT("ManufacturingMinButton"), *Num(1))));
+			Clicks.Add(MakeShared<FJsonValueObject>(Click(*Board, TEXT("ManufacturingMinusButton"), *Num(1))));
 			Clicks.Add(MakeShared<FJsonValueObject>(Click(*Board, TEXT("ManufacturingMaxButton"), *Num(Max))));
 			Clicks.Add(MakeShared<FJsonValueObject>(Click(*Board, TEXT("ManufacturingMinusButton"), *Num(Max - 1))));
 			Clicks.Add(MakeShared<FJsonValueObject>(Click(*Board, TEXT("ManufacturingPlusButton"), *Num(Max))));
-			Clicks.Add(MakeShared<FJsonValueObject>(Click(*Board, TEXT("MfgPresetQuarterButton"), *Num(FMath::Max(1, Max / 4)))));
+			Clicks.Add(MakeShared<FJsonValueObject>(Click(*Board, TEXT("ManufacturingMinButton"), *Num(1))));
 		}
 		bPassed = !Clicks.IsEmpty();
 		for (const TSharedPtr<FJsonValue>& Entry : Clicks) bPassed &= Entry->AsObject()->GetBoolField(TEXT("passed"));
@@ -496,7 +518,7 @@ static void ClickFactory(UWorld* World)
 		{
 			UButtonWidget* Button = Cast<UButtonWidget>(It->GetWidgetFromName(TEXT("MfgFactoryButton")));
 			const bool bShown = IsShown(Button);
-			if (Button && bShown) Button->OnClicked().Broadcast();
+			if (Button && bShown) Button->SimulateClick();
 			UE_LOG(LogTemp, Display, TEXT("PitchBoardUI.MfgClickFactory clicked=%d"), Button && bShown);
 			return;
 		}

@@ -7,6 +7,7 @@
 #include "Manager/TableManagerSubsystem.h"
 #include "Table/ProjectDataTable.h"
 #include "Enum/QualityGrade.h"
+#include "Enum/CompanyType.h"
 #include "Components/Border.h"
 #include "Components/Image.h"
 #include "Components/Overlay.h"
@@ -135,6 +136,7 @@ void UProjectReportWidget::SetReportData(const FProjectReportData& InData)
 		for (int32 SlotIdx = 0; SlotIdx < UE_ARRAY_COUNT(DiscBars); ++SlotIdx)
 		{
 			if (!DiscBars[SlotIdx]) { continue; }
+			DiscBars[SlotIdx]->SetDisciplineSlot(SlotIdx, GetDisciplineCountForCompany(InData.CompanyType));
 
 			// 라벨 SOT = DT_DisciplineDisplay — 매니저 스텝 표시명과 같은 출처(패키지 빌드 안전)
 			const FText Name = DiscTableMgr

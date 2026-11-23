@@ -4,7 +4,6 @@
 #include "Components/Image.h"
 #include "Components/PanelWidget.h"
 #include "Components/SizeBox.h"
-#include "UI/Element/Common/ResourceWidget.h"
 #include "UI/Element/Buttons/ButtonWidget.h"
 #include "UI/UISoundTags.h"
 #include "Manager/TableManagerSubsystem.h"
@@ -12,6 +11,7 @@
 #include "Manager/ResourceItemManager.h"
 #include "Manager/CityAcquisitionManager.h"
 #include "Manager/SoundManagerSubsystem.h"
+#include "Components/AudioComponent.h"
 #include "Table/CityCompanyData.h"
 #include "Enum/ResourceType.h"
 #include "Global/GlobalUtilFunctions.h"
@@ -20,20 +20,54 @@
 
 namespace
 {
-	// 라이트 플레이트 잉크 (#232C39 본문 / #46566A 보조 / #5A6B7D 캡션) — 전부 linear
-	const FLinearColor CardInkColor(0.016795f, 0.025334f, 0.041069f, 1.f);
-	const FLinearColor CardInkBodyColor(0.061254f, 0.093067f, 0.144161f, 1.f);
-	const FLinearColor CardInkCapColor(0.102263f, 0.147063f, 0.205079f, 1.f);
+	// 라이트 플레이트 금액 잉크 #1E2733 — 결과 착지색에서 견적으로 돌아올 때 복원값 (linear)
+	const FLinearColor AmountInkColor(0.012983f, 0.020289f, 0.033105f, 1.f);
 
-	// 팔레트 레드 #C22B2E — 위치로 뜻이 갈린다(카드 안=손해 가능 / 카드 밖=자금 부족)
+	// 팔레트 레드 #C22B2E — 손해 가능 / 손해 확정
 	const FLinearColor PaletteRedColor(0.539424f, 0.024301f, 0.027475f, 1.f);
+
+	// 판정 그린 #2E8B3E — 운이 나빠도 손해 없음
+	const FLinearColor JudgeGreenColor(0.027321f, 0.258183f, 0.048172f, 1.f);
 
 	// 착지 골드 #B8770E — 라이트 플레이트 대비 3.47:1 (구 #C98A18 은 2.95:1 로 폐기)
 	const FLinearColor LandGoldColor(0.479320f, 0.184475f, 0.004391f, 1.f);
 
-	constexpr float RevealCountUpSeconds = 0.9f;
-	constexpr float RevealPunchScale = 1.12f;
-	constexpr float RevealPunchSeconds = 0.22f;
+	constexpr float RevealCountUpSeconds = 1.4f;
+	constexpr float VerdictRiseSeconds = 0.3f;
+	constexpr float VerdictRiseOffsetY = 30.f;
+
+	// 흰 판(#EEF0F3 기준 휘도 0.87) 위 글자가 4.5:1 을 넘는 상대 휘도 상한
+	constexpr float LightPlateMaxInkLuminance = 0.15f;
+
+	// DT 업종색은 다크 HUD 기준으로 밝다 — 색상은 유지한 채 선형 RGB 를 같은 비율로 낮춰 흰 판 대비만 맞춘다
+	FLinearColor DarkenForLightPlate(const FLinearColor& In)
+	{
+		const float Luminance = 0.2126f * In.R + 0.7152f * In.G + 0.0722f * In.B;
+		if (Luminance <= LightPlateMaxInkLuminance || Luminance <= KINDA_SMALL_NUMBER)
+		{
+			return FLinearColor(In.R, In.G, In.B, 1.f);
+		}
+		const float Scale = LightPlateMaxInkLuminance / Luminance;
+		return FLinearColor(In.R * Scale, In.G * Scale, In.B * Scale, 1.f);
+	}
+
+	// 금액을 숫자부/단위부 두 블록에 나눠 쓴다 — 내는 돈·받는 돈이 같은 조판 규칙을 쓴다
+	void ApplySplitAmount(UCommonTextBlock* ValueText, UCommonTextBlock* UnitText, int64 Amount, ENumberRoundMode RoundMode)
+	{
+		FString NumberPart;
+		FString UnitPart;
+		UGlobalUtilFunctions::SplitAbbreviatedNumber(Amount, NumberPart, UnitPart, ENumberAbbrevStyle::Auto, RoundMode);
+
+		if (ValueText)
+		{
+			ValueText->SetText(FText::FromString(NumberPart));
+		}
+		if (UnitText)
+		{
+			UnitText->SetText(FText::FromString(UnitPart));
+			UnitText->SetVisibility(UnitPart.IsEmpty() ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
+		}
+	}
 }
 
 void UCityCompanyInfoWidget::NativePreConstruct()
@@ -66,7 +100,8 @@ void UCityCompanyInfoWidget::NativeConstruct()
 
 void UCityCompanyInfoWidget::NativeDestruct()
 {
-	StopOwnedMoneyFollow();
+	if (UAudioComponent* ActiveSound = AcquisitionResultSound.Get()) { ActiveSound->Stop(); if (IsValid(ActiveSound)) ActiveSound->DestroyComponent(); }
+	AcquisitionResultSound.Reset();
 	if (ConfirmCancelWidget)
 	{
 		ConfirmCancelWidget->OnConfirm.RemoveAll(this);
@@ -91,8 +126,9 @@ void UCityCompanyInfoWidget::NativeOnActivated()
 
 void UCityCompanyInfoWidget::NativeOnDeactivated()
 {
+	if (UAudioComponent* ActiveSound = AcquisitionResultSound.Get()) { ActiveSound->Stop(); if (IsValid(ActiveSound)) ActiveSound->DestroyComponent(); }
+	AcquisitionResultSound.Reset();
 	Super::NativeOnDeactivated();
-	StopOwnedMoneyFollow();
 
 	// 관리 패널로 잇는 체인이면 Push 만 하고 GoToNormalMode 는 건너뜀 — 관리 패널 NativeOnActivated 가 다시 GoToUIMode 를 불러
 	// Normal→UI 로 한 프레임 튀며 그 사이 월드 입력이 열리는 사고(스치는 탭이 뒤 빌딩에 꽂힘)를 막는다.
@@ -124,7 +160,7 @@ void UCityCompanyInfoWidget::NativeTick(const FGeometry& MyGeometry, float InDel
 {
 	Super::NativeTick(MyGeometry, InDeltaTime);
 
-	// 리빌 애니메이션 구동 전용 — 끝나면 아무 상태도 만지지 않는다(데이터 폴링 아님)
+	// 결과 연출 구동 전용 — 끝나면 아무 상태도 만지지 않는다(데이터 폴링 아님)
 	if (!bRevealRunning)
 	{
 		return;
@@ -133,8 +169,7 @@ void UCityCompanyInfoWidget::NativeTick(const FGeometry& MyGeometry, float InDel
 	if (RevealCountUp.IsPlaying())
 	{
 		const float Alpha = RevealCountUp.Tick(InDeltaTime);
-		const double Span = double(RevealToAmount) - double(RevealFromAmount);
-		ApplyReturnAmount(RevealFromAmount + int64(Span * double(Alpha)));
+		ApplyReturnAmount(int64(double(RevealToAmount) * double(Alpha)));
 
 		if (!RevealCountUp.IsPlaying())
 		{
@@ -144,27 +179,21 @@ void UCityCompanyInfoWidget::NativeTick(const FGeometry& MyGeometry, float InDel
 		return;
 	}
 
-	if (RevealPunch.IsPlaying())
+	if (VerdictRiseElapsed >= 0.f)
 	{
-		const float PunchValue = RevealPunch.Tick(InDeltaTime);
-		if (RevealPunchTarget)
-		{
-			RevealPunchTarget->SetRenderScale(FVector2D(PunchValue, PunchValue));
-		}
+		VerdictRiseElapsed = FMath::Min(VerdictRiseElapsed + InDeltaTime, VerdictRiseSeconds);
+		ApplyVerdictRise(VerdictRiseElapsed / VerdictRiseSeconds);
 
-		if (!RevealPunch.IsPlaying())
+		if (VerdictRiseElapsed >= VerdictRiseSeconds)
 		{
-			if (RevealPunchTarget)
-			{
-				RevealPunchTarget->SetRenderScale(FVector2D(1.f, 1.f));
-			}
+			VerdictRiseElapsed = -1.f;
 			bRevealRunning = false;
 			HandleRevealFinished();
 		}
 		return;
 	}
 
-	// 어느 채널도 안 돌면 리빌이 끝난 것 — 안전망
+	// 어느 채널도 안 돌면 연출이 끝난 것 — 안전망
 	bRevealRunning = false;
 	HandleRevealFinished();
 }
@@ -174,31 +203,50 @@ UWidget* UCityCompanyInfoWidget::GetAcquireButtonWidget() const
 	return ConfirmCancelWidget ? ConfirmCancelWidget->GetConfirmButtonWidget() : nullptr;
 }
 
+UWidget* UCityCompanyInfoWidget::GetCloseButtonWidget() const
+{
+	return ConfirmCancelWidget && !bAwaitingResultConfirm ? ConfirmCancelWidget->GetCancelButtonWidget() : nullptr;
+}
+
 void UCityCompanyInfoWidget::ConfigureForCompany(int32 InKey)
 {
 	CompanyKey = InKey;
+	ShownPayCost = 0;
 
-	// 위젯 풀 재사용 리셋 — 안 하면 다음 회사 모달이 열리자마자 Confirm 이 "확인" 라벨로 뜨거나
-	// 첫 클릭이 곧장 관리 패널로 빠지고, Cancel 이 이전 회사에서 잠기거나 숨겨진 채로 남는다.
+	// 위젯 풀 재사용 리셋 — 안 하면 다음 회사 모달이 결과 화면(제목·버튼·판정 문구)을 그대로 들고 열리고
+	// 첫 클릭이 곧장 관리 패널로 빠지거나, Cancel 이 이전 회사에서 숨겨진 채로 남는다.
 	bAwaitingResultConfirm = false;
 	bPendingManagePanelOpen = false;
 	bRevealRunning = false;
 	RevealCountUp.Finish();
-	if (RevealPunchTarget)
-	{
-		RevealPunchTarget->SetRenderScale(FVector2D(1.f, 1.f)); // 이전 회사의 펀치 스케일이 남으면 숫자가 커진 채로 뜬다
-	}
-	RevealPunchTarget = nullptr;
+	VerdictRiseElapsed = -1.f;
 
 	if (ConfirmCancelWidget)
 	{
+		ConfirmCancelWidget->SetTitle(FText::FromString(TEXT("회사 인수")));
 		ConfirmCancelWidget->SetConfirmButtonText(FText::FromString(TEXT("인수")));
-		ConfirmCancelWidget->SetConfirmOnly(false); // 리빌 때 숨긴 Cancel 을 되살림
+		ConfirmCancelWidget->SetConfirmOnly(false); // 결과 연출 때 숨긴 Cancel 을 되살림
+		if (UWidget* ConfirmW = ConfirmCancelWidget->GetConfirmButtonWidget())
+		{
+			ConfirmW->SetVisibility(ESlateVisibility::Visible); // 결과 연출 동안 자리만 남기고 숨긴 것을 되돌림
+		}
 		if (UWidget* CancelW = ConfirmCancelWidget->GetCancelButtonWidget())
 		{
 			CancelW->SetIsEnabled(true);
 		}
 	}
+
+	if (Text_ReturnApprox) { Text_ReturnApprox->SetVisibility(ESlateVisibility::HitTestInvisible); }
+	if (Text_Range)        { Text_Range->SetVisibility(ESlateVisibility::HitTestInvisible); }
+	if (JudgeRow)          { JudgeRow->SetVisibility(ESlateVisibility::HitTestInvisible); }
+	if (Text_Verdict)
+	{
+		Text_Verdict->SetVisibility(ESlateVisibility::Collapsed);
+		Text_Verdict->SetRenderTranslation(FVector2D::ZeroVector);
+		Text_Verdict->SetRenderOpacity(1.f);
+	}
+	if (Text_ReturnValue) { Text_ReturnValue->SetColorAndOpacity(FSlateColor(AmountInkColor)); }
+	if (Text_ReturnUnit)  { Text_ReturnUnit->SetColorAndOpacity(FSlateColor(AmountInkColor)); }
 
 	UCGGameInstance* GI = Cast<UCGGameInstance>(GetGameInstance());
 	if (!GI) { return; }
@@ -209,24 +257,29 @@ void UCityCompanyInfoWidget::ConfigureForCompany(int32 InKey)
 	FCityCompanyData D;
 	if (!TableMgr->GetCityCompanyData(InKey, D)) { return; }
 
-	bool bCompanyOk = false;
-	const FCompanyInfoTable CompanyInfo = TableMgr->GetCompanyInfo(D.Industry, bCompanyOk);
+	FCityCompanyIndustryLook IndustryLook;
+	const bool bIndustryOk = TableMgr->GetCityCompanyIndustryLook(D, IndustryLook);
 
 	if (Text_CompanyName)
 	{
 		Text_CompanyName->SetText(FText::FromString(D.GetDisplayName()));
 	}
 
-	// 산업명 = DT_CompanyInfo.DisplayName 단일 진실. 구 enum DisplayName 조회는 UMETA 가 에디터 전용이라
+	// 산업명 = 회사 행의 업종 표시(그룹) 또는 DT_CompanyInfo.DisplayName. 구 enum DisplayName 조회는 UMETA 가 에디터 전용이라
 	// 패키징 빌드에서 "Game"/"Finance" 로 떨어졌다. 미등록이면 비우고 경고(코드 폴백 금지).
 	if (Chip_Industry)
 	{
-		const FText IndustryName = bCompanyOk ? CompanyInfo.DisplayName : FText::GetEmpty();
+		const FText IndustryName = bIndustryOk ? IndustryLook.Name : FText::GetEmpty();
 		if (IndustryName.IsEmpty())
 		{
 			UE_LOG(LogTemp, Warning, TEXT("[CityCompanyInfo] DT_CompanyInfo DisplayName 없음 (Industry=%d)"), static_cast<int32>(D.Industry));
+			Chip_Industry->SetText(FText::GetEmpty());
 		}
-		Chip_Industry->SetText(IndustryName);
+		else
+		{
+			Chip_Industry->SetText(FText::FromString(FString::Printf(TEXT("%s 업종"), *IndustryName.ToString())));
+			Chip_Industry->SetColorAndOpacity(FSlateColor(DarkenForLightPlate(IndustryLook.Accent)));
+		}
 	}
 
 	if (Image_CompanyIcon)
@@ -235,10 +288,10 @@ void UCityCompanyInfoWidget::ConfigureForCompany(int32 InKey)
 		FLinearColor IconTint = FLinearColor::White;
 
 		// 로고 미등록 행(향후 확장분) 방어 — 산업 글리프로 대체
-		if (!IconTex && bCompanyOk && !CompanyInfo.GlyphIcon.IsNull())
+		if (!IconTex && bIndustryOk && !IndustryLook.Glyph.IsNull())
 		{
-			IconTex = CompanyInfo.GlyphIcon.LoadSynchronous();
-			IconTint = CompanyInfo.AccentColor;
+			IconTex = IndustryLook.Glyph.LoadSynchronous();
+			IconTint = IndustryLook.Accent;
 		}
 
 		if (IconTex)
@@ -264,73 +317,45 @@ void UCityCompanyInfoWidget::ConfigureForCompany(int32 InKey)
 		}
 	}
 
-	// 등급색은 표시되는 본전이상%(GetBreakEvenPct) 에서 파생 — 카드 윗변 라인에만 주입한다.
-	// 금액에 칠하면 "이 돈이 위험하다" 로 읽힌다.
-	const int32 BreakEven = D.GetBreakEvenPct();
-	FLinearColor GradeColor;
-	if      (BreakEven >= 90) { GradeColor = FLinearColor(0.027f,    0.342f,    0.105f,    1.f); }
-	else if (BreakEven >= 75) { GradeColor = LandGoldColor; }
-	else if (BreakEven >= 50) { GradeColor = FLinearColor(0.644f,    0.141f,    0.013f,    1.f); }
-	else                      { GradeColor = FLinearColor(0.540f,    0.024f,    0.027f,    1.f); }
-
-	if (Image_GradeLine)
+	const UCityAcquisitionManager* CostAcq = GetWorld() ? GetWorld()->GetSubsystem<UCityAcquisitionManager>() : nullptr;
+	const int64 PayCost = CostAcq ? CostAcq->GetEffectiveAcquisitionCost(InKey) : D.AcquisitionCost;
+	ShownPayCost = PayCost;
+	ApplySplitAmount(Text_CostValue, Text_CostUnit, PayCost, ENumberRoundMode::Ceil);
+	if (PayCost <= 0 && D.AcquisitionCost > 0 && Text_CostValue)
 	{
-		Image_GradeLine->SetColorAndOpacity(GradeColor);
+		Text_CostValue->SetText(NSLOCTEXT("CityCompanyInfo", "TutorialFreeAcquire", "무료"));
 	}
-
-	if (Resource_Cost)
-	{
-		Resource_Cost->AmountRoundMode = ENumberRoundMode::Ceil; // 비용은 올림 표시
-		Resource_Cost->SetResourceType(EResourceType::Money, /*bUseTypeColor=*/false); // DT 초록은 다크 HUD 전제 — 라이트 카드에선 인스턴스 잉크색 사용
-		Resource_Cost->SetValue(D.AcquisitionCost);
-	}
-
-	if (Text_ReturnLabel)
-	{
-		Text_ReturnLabel->SetText(FText::FromString(TEXT("예상 회수")));
-	}
-
 	ApplyReturnAmount(D.GetExpectedReturn());
-	if (Text_ReturnValue) { Text_ReturnValue->SetColorAndOpacity(FSlateColor(CardInkColor)); }
-	if (Text_ReturnUnit)  { Text_ReturnUnit->SetColorAndOpacity(FSlateColor(CardInkColor)); }
 
 	const int64 MinReturn = D.GetMinReturn();
-	// 손해 가능(최소 회수 < 인수 비용)은 최소 쪽 블록에만 칠한다 — 최대값은 이 딜의 가장 좋은 결과라
-	// 경고색이 물들면 뜻이 뒤집힌다. CommonTextBlock 에 런별 색이 없어 블록을 둘로 나눠 뒀다.
-	if (Text_MinPart)
+	if (Text_Range)
 	{
-		Text_MinPart->SetText(FText::FromString(FString::Printf(TEXT("최소 %s"),
-			*UGlobalUtilFunctions::AbbreviateNumber(MinReturn).ToString())));
-		Text_MinPart->SetColorAndOpacity(FSlateColor(MinReturn < D.AcquisitionCost ? PaletteRedColor : CardInkBodyColor));
-		Text_MinPart->SetVisibility(ESlateVisibility::SelfHitTestInvisible); // 인스턴스 재사용 시 리빌의 Collapsed 해제
-	}
-	if (Text_MaxPart)
-	{
-		Text_MaxPart->SetText(FText::FromString(FString::Printf(TEXT(" · 최대 %s"),
+		Text_Range->SetText(FText::FromString(FString::Printf(TEXT("운에 따라 %s ~ %s"),
+			*UGlobalUtilFunctions::AbbreviateNumber(MinReturn).ToString(),
 			*UGlobalUtilFunctions::AbbreviateNumber(D.GetMaxReturn()).ToString())));
-		Text_MaxPart->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
+	}
+
+	// 판정은 아이콘 모양(삼각 경고 / 원형 체크) + 문구 + 색 세 가지로 말한다 — 색만으로 손해 여부를 전하지 않는다
+	const bool bMayLose = MinReturn < PayCost;
+	if (Image_JudgeWarn) { Image_JudgeWarn->SetVisibility(bMayLose ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed); }
+	if (Image_JudgeOk)   { Image_JudgeOk->SetVisibility(bMayLose ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible); }
+	if (Text_Judge)
+	{
+		Text_Judge->SetText(FText::FromString(bMayLose
+			? TEXT("운이 나쁘면 손해를 볼 수도 있습니다.")
+			: TEXT("운이 나빠도 손해는 없습니다.")));
+		Text_Judge->SetColorAndOpacity(FSlateColor(bMayLose ? PaletteRedColor : JudgeGreenColor));
 	}
 
 	if (Text_EstTime)
 	{
-		Text_EstTime->SetText(FText::FromString(FString::Printf(TEXT("약 %s에 걸쳐 들어옵니다"),
+		Text_EstTime->SetText(FText::FromString(FString::Printf(TEXT("약 %s 동안 조금씩 들어옵니다"),
 			*UGlobalUtilFunctions::FormatEstimateDurationKorean(D.GetExpectedSeconds()).ToString())));
 	}
 
 	UResourceItemManager* ResMgr = GI->GetSubsystem<UResourceItemManager>();
 	const int64 OwnedMoney = ResMgr ? ResMgr->GetResourceAmount(EResourceType::Money) : 0;
-	const bool bShortOnMoney = ResMgr && OwnedMoney < D.AcquisitionCost; // 매니저가 없으면 "부족"으로 단정하지 않는다
-
-	if (Text_Owned)
-	{
-		// 카드 밖 레드 = "못 산다". 얼마 모자란지까지 말한다 — 상단 HUD 보유액은 딤+블러 아래라 안 보인다.
-		Text_Owned->SetText(FText::FromString(bShortOnMoney
-			? FString::Printf(TEXT("보유 %s ― %s 부족"),
-				*UGlobalUtilFunctions::AbbreviateNumber(OwnedMoney).ToString(),
-				*UGlobalUtilFunctions::AbbreviateNumber(D.AcquisitionCost - OwnedMoney, ENumberAbbrevStyle::Auto, ENumberRoundMode::Ceil).ToString())
-			: FString::Printf(TEXT("보유 %s"), *UGlobalUtilFunctions::AbbreviateNumber(OwnedMoney).ToString())));
-		Text_Owned->SetColorAndOpacity(FSlateColor(bShortOnMoney ? PaletteRedColor : CardInkCapColor));
-	}
+	const bool bShortOnMoney = ResMgr && OwnedMoney < PayCost; // 매니저가 없으면 "부족"으로 단정하지 않는다
 
 	// 인수 게이트 — 확인 버튼 상태
 	if (ConfirmCancelWidget)
@@ -340,12 +365,12 @@ void UCityCompanyInfoWidget::ConfigureForCompany(int32 InKey)
 
 		if (UButtonWidget* ConfirmBtn = Cast<UButtonWidget>(ConfirmCancelWidget->GetConfirmButtonWidget()))
 		{
-			// 자금만 모자란 거면 버튼을 살려 둔다 — 비활성이면 왜 못 사는지 말할 기회가 없다.
+			// 자금만 모자란 거면 버튼을 살려 둔다 — 창에 보유액이 없으니 누르면 부족 토스트가 얼마 모자란지 말한다.
 			// 이미 인수됨/DT 행 없음 같은 구조적 불가는 그대로 비활성.
 			ConfirmBtn->SetIsEnabled(bCanAcquire || bShortOnMoney); // 재호출 대비 매번 명시적 토글
 			if (!bCanAcquire && bShortOnMoney)
 			{
-				ConfirmBtn->SetRejectInsufficient(EResourceType::Money, D.AcquisitionCost);
+				ConfirmBtn->SetRejectInsufficient(EResourceType::Money, PayCost);
 			}
 			else
 			{
@@ -355,47 +380,26 @@ void UCityCompanyInfoWidget::ConfigureForCompany(int32 InKey)
 	}
 }
 
-void UCityCompanyInfoWidget::ApplyOwnedMoney(int64 Amount)
+void UCityCompanyInfoWidget::ApplyReturnAmount(int64 Amount)
 {
-	if (Text_Owned)
-	{
-		Text_Owned->SetText(FText::FromString(FString::Printf(TEXT("보유 %s"), *UGlobalUtilFunctions::AbbreviateNumber(Amount).ToString())));
-	}
+	ApplySplitAmount(Text_ReturnValue, Text_ReturnUnit, Amount, ENumberRoundMode::Floor);
 }
 
-void UCityCompanyInfoWidget::StopOwnedMoneyFollow()
+void UCityCompanyInfoWidget::ApplyVerdictRise(float T01)
 {
-	if (!OwnedMoneyHandle.IsValid())
+	if (!Text_Verdict)
 	{
 		return;
 	}
-	if (UResourceItemManager* OwnedMgr = GetGameInstance() ? GetGameInstance()->GetSubsystem<UResourceItemManager>() : nullptr)
-	{
-		OwnedMgr->OnResourceChanged.Remove(OwnedMoneyHandle);
-	}
-	OwnedMoneyHandle.Reset();
-}
-
-void UCityCompanyInfoWidget::ApplyReturnAmount(int64 Amount)
-{
-	FString NumberPart;
-	FString UnitPart;
-	UGlobalUtilFunctions::SplitAbbreviatedNumber(Amount, NumberPart, UnitPart);
-
-	if (Text_ReturnValue)
-	{
-		Text_ReturnValue->SetText(FText::FromString(NumberPart));
-	}
-	if (Text_ReturnUnit)
-	{
-		Text_ReturnUnit->SetText(FText::FromString(UnitPart));
-		Text_ReturnUnit->SetVisibility(UnitPart.IsEmpty() ? ESlateVisibility::Collapsed : ESlateVisibility::SelfHitTestInvisible);
-	}
+	const float Eased = FMath::InterpEaseOut(0.f, 1.f, FMath::Clamp(T01, 0.f, 1.f), 3.f);
+	const float OffsetY = FMotionGate::IsReduced() ? 0.f : VerdictRiseOffsetY * (1.f - Eased);
+	Text_Verdict->SetRenderTranslation(FVector2D(0.f, OffsetY));
+	Text_Verdict->SetRenderOpacity(Eased);
 }
 
 void UCityCompanyInfoWidget::HandleAcquireConfirmed()
 {
-	// 리빌 완료 후 Confirm 이 "확인" 으로 바뀐 상태의 클릭 — 관리 패널로 전환.
+	// 결과 연출 후 Confirm 이 "회수 현황 보기" 로 바뀐 상태의 클릭 — 관리 패널로 전환.
 	// 닫기(DeactivateWidget)를 먼저 호출하고 push 는 NativeOnDeactivated 에서 — 순서를 바꾸면 안 된다.
 	if (bAwaitingResultConfirm)
 	{
@@ -406,6 +410,19 @@ void UCityCompanyInfoWidget::HandleAcquireConfirmed()
 	}
 
 	UCityAcquisitionManager* Acq = GetWorld() ? GetWorld()->GetSubsystem<UCityAcquisitionManager>() : nullptr;
+	// 손익 기준은 실제로 낸 돈(튜토리얼 무료면 0) — Acquire 가 미션을 넘기면 무료 판정이 사라지므로 그 전에 읽는다
+	const int64 PaidCost = Acq ? Acq->GetEffectiveAcquisitionCost(CompanyKey) : 0;
+	if (Acq && PaidCost != ShownPayCost)
+	{
+		// 창에 보인 금액과 지금 낼 금액이 다르다 — 보이지 않은 금액으로 결제하지 않고 새 금액을 보여 다시 누르게 한다
+		ConfigureForCompany(CompanyKey);
+		if (UUIManagerSubsystem* UIMgr = GetGameInstance() ? GetGameInstance()->GetSubsystem<UUIManagerSubsystem>() : nullptr)
+		{
+			UIMgr->ShowRejectNotification(
+				NSLOCTEXT("CityCompanyInfo", "AcquireCostChanged", "인수 금액이 바뀌었습니다. 다시 확인해 주세요."));
+		}
+		return;
+	}
 	if (!Acq || !Acq->Acquire(CompanyKey))
 	{
 		// Acquire 내부 CanAcquire 재검사에서 탈락. 조용히 닫으면 인수된 줄 알게 되므로
@@ -418,73 +435,66 @@ void UCityCompanyInfoWidget::HandleAcquireConfirmed()
 		return;
 	}
 
-	// 「보유」는 창을 열 때 값이라 인수비가 빠진 지금 값으로 다시 쓰고, 결과를 보는 동안 들어오는 수익도 따라간다(부족 표시는 이제 의미 없다)
-	if (Text_Owned)
-	{
-		UResourceItemManager* OwnedMgr = GetGameInstance() ? GetGameInstance()->GetSubsystem<UResourceItemManager>() : nullptr;
-		ApplyOwnedMoney(OwnedMgr ? OwnedMgr->GetResourceAmount(EResourceType::Money) : 0);
-		Text_Owned->SetColorAndOpacity(FSlateColor(CardInkCapColor));
-		StopOwnedMoneyFollow();
-		if (OwnedMgr)
-		{
-			OwnedMoneyHandle = OwnedMgr->OnResourceChanged.AddWeakLambda(this, [this](EResourceType Type, int64 NewValue)
-			{
-				if (Type == EResourceType::Money)
-				{
-					ApplyOwnedMoney(NewValue);
-				}
-			});
-		}
-	}
-
 	// 굴린 회수액 역산 — 인수 직후라 Earned=0 이므로 Remaining 이 곧 총액이다.
 	// 원 굴림값이 아니라 RTotal 에서 뽑는다: 플레이어가 실제로 받는 값이라 이쪽이 정확하다.
 	int64 RolledTotal = 0;
-	RevealPct = 0;
 	int64 Cost = 0, Earned = 0, Remaining = 0;
 	bool bDepleted = false;
 	if (Acq->GetCompanyProgress(CompanyKey, Cost, Earned, Remaining, bDepleted) && Cost > 0)
 	{
 		RolledTotal = Earned + Remaining;
-		RevealPct = FMath::RoundToInt(RolledTotal * 100.0 / static_cast<double>(Cost));
 	}
 
-	// 리빌 중 중복 입력 차단 + Cancel 은 아예 숨김 — 인수가 이미 끝나 취소할 대상이 없고, 결과 확인 화면에 버튼은 "확인" 하나여야 한다
 	if (ConfirmCancelWidget)
 	{
-		if (UWidget* ConfirmW = ConfirmCancelWidget->GetConfirmButtonWidget())
-		{
-			ConfirmW->SetIsEnabled(false);
-		}
+		ConfirmCancelWidget->SetTitle(FText::FromString(TEXT("인수 완료")));
+		// 인수가 이미 끝나 취소할 대상이 없다 — Cancel 은 접고, Confirm 은 연출 동안 자리만 남겨 버튼 줄 높이를 지킨다
 		ConfirmCancelWidget->SetConfirmOnly(true);
+		if (RolledTotal > 0)
+		{
+			if (UWidget* ConfirmW = ConfirmCancelWidget->GetConfirmButtonWidget())
+			{
+				ConfirmW->SetVisibility(ESlateVisibility::Hidden);
+			}
+		}
 	}
 
 	if (RolledTotal > 0)
 	{
-		// 예상 회수 → 실제 회수 카운트업. 시작값은 화면에 이미 떠 있는 예상 회수액이라
-		// 숫자가 "예상에서 실제로 굴러가는" 것으로 읽힌다.
-		FCityCompanyData D;
-		UTableManagerSubsystem* TableMgr = GetGameInstance() ? GetGameInstance()->GetSubsystem<UTableManagerSubsystem>() : nullptr;
-		RevealFromAmount = (TableMgr && TableMgr->GetCityCompanyData(CompanyKey, D)) ? D.GetExpectedReturn() : RolledTotal;
-		RevealToAmount = RolledTotal;
+		// 결과가 나왔으므로 "약"·구간·판정은 무의미 — 구간 줄은 두 금액 열 높이가 흔들리지 않게 자리만 남긴다
+		if (Text_ReturnApprox) { Text_ReturnApprox->SetVisibility(ESlateVisibility::Collapsed); }
+		if (Text_Range)        { Text_Range->SetVisibility(ESlateVisibility::Hidden); }
+		if (JudgeRow)          { JudgeRow->SetVisibility(ESlateVisibility::Collapsed); }
 
-		if (Text_ReturnLabel) { Text_ReturnLabel->SetText(FText::FromString(TEXT("실제 회수"))); }
+		RevealToAmount = RolledTotal;
+		RevealCost = PaidCost;
+
 		// 회수 속도는 회사마다 고정이라 걸리는 시간은 굴린 총액이 정한다 ― 관리 창의 남은 시간과 같은 식
 		int64 DripChunk = 0;
 		int64 DripPerSec = 0;
 		float SecPerDrip = 0.f;
 		if (Text_EstTime && Acq->GetDripInfo(CompanyKey, DripChunk, DripPerSec, SecPerDrip) && DripPerSec > 0)
 		{
-			Text_EstTime->SetText(FText::FromString(FString::Printf(TEXT("약 %s에 걸쳐 들어옵니다"),
+			Text_EstTime->SetText(FText::FromString(FString::Printf(TEXT("%s 동안 조금씩 들어옵니다"),
 				*UGlobalUtilFunctions::FormatEstimateDurationKorean(static_cast<double>(RolledTotal) / static_cast<double>(DripPerSec)).ToString())));
 		}
-		// 결과가 나왔으므로 구간은 무의미
-		if (Text_MinPart) { Text_MinPart->SetVisibility(ESlateVisibility::Collapsed); }
-		if (Text_MaxPart) { Text_MaxPart->SetVisibility(ESlateVisibility::Collapsed); }
 
+		// 판정 문구는 지금 확정해 투명한 채 자리를 잡아 둔다 — 착지 순간 레이아웃이 다시 늘어나 창이 튀지 않게
+		if (Text_Verdict)
+		{
+			const bool bProfit = RevealToAmount >= RevealCost;
+			const int64 Diff = bProfit ? RevealToAmount - RevealCost : RevealCost - RevealToAmount;
+			Text_Verdict->SetText(FText::FromString(FString::Printf(bProfit ? TEXT("+%s 이익") : TEXT("-%s 손해"),
+				*UGlobalUtilFunctions::AbbreviateNumber(Diff).ToString())));
+			Text_Verdict->SetColorAndOpacity(FSlateColor(bProfit ? LandGoldColor : PaletteRedColor));
+			Text_Verdict->SetVisibility(ESlateVisibility::HitTestInvisible);
+			ApplyVerdictRise(0.f);
+		}
+
+		ApplyReturnAmount(0);
 		bRevealRunning = true;
 		RevealCountUp.Start(0.f, 1.f, RevealCountUpSeconds); // 알파만 애니 — 실값은 int64 보간
-		return; // 닫기는 확인 클릭 후
+		return; // 닫기는 "회수 현황 보기" 클릭 후
 	}
 
 	HandleRevealFinished();
@@ -492,37 +502,39 @@ void UCityCompanyInfoWidget::HandleAcquireConfirmed()
 
 void UCityCompanyInfoWidget::HandleRevealLanded()
 {
-	// 본전 이상이면 골드, 미만이면 레드 — 카드 안에서 이 색이 붙는 유일한 순간(결과 확정)
-	const FLinearColor LandColor = (RevealPct >= 100) ? LandGoldColor : PaletteRedColor;
+	// 본전 이상이면 골드, 미만이면 레드 — 금액에 색이 붙는 유일한 순간(결과 확정). 판정 문구가 같은 뜻을 글로 말한다.
+	const bool bProfit = RevealToAmount >= RevealCost;
+	const FLinearColor LandColor = bProfit ? LandGoldColor : PaletteRedColor;
 	if (Text_ReturnValue) { Text_ReturnValue->SetColorAndOpacity(FSlateColor(LandColor)); }
 	if (Text_ReturnUnit)  { Text_ReturnUnit->SetColorAndOpacity(FSlateColor(LandColor)); }
 
-	// 펀치는 코인+숫자+단위를 묶은 행에 건다 — 개별 텍스트를 각자 스케일하면 사이가 벌어진다
-	RevealPunchTarget = Text_ReturnValue;
-	if (Text_ReturnValue && Text_ReturnValue->GetParent())
+	// 착지 강조는 크기 펀치 대신 판정 문구의 상승 — 원 크기를 넘는 스케일은 클립·래스터가 깨진다
+	if (Text_Verdict)
 	{
-		RevealPunchTarget = Text_ReturnValue->GetParent();
+		VerdictRiseElapsed = 0.f;
+		ApplyVerdictRise(0.f);
 	}
-	RevealPunch.Start(RevealPunchScale, RevealPunchSeconds);
 
 	// 착지 성패음 — 인수=투자 결과라 돈 계열: 본전 이상 성취음, 미만 은은한 경고
 	if (USoundManagerSubsystem* SoundMgr = GetGameInstance() ? GetGameInstance()->GetSubsystem<USoundManagerSubsystem>() : nullptr)
 	{
-		SoundMgr->PlayUISound(RevealPct >= 100 ? CGUISoundTags::RewardCompanyLevelUp : CGUISoundTags::NotificationWarning);
+		if (bProfit) AcquisitionResultSound = SoundMgr->PlayActionSound(TEXT("Acquisition_ConfirmedProfit"));
+		else SoundMgr->PlayUISound(CGUISoundTags::NotificationWarning);
 	}
 }
 
 void UCityCompanyInfoWidget::HandleRevealFinished()
 {
-	// 인수 후 갈 곳은 항상 관리 패널 — 결과를 띄운 채 대기하다 확인 클릭 시 전환한다.
-	// 역산이 실패해 리빌을 못 켠 경우도 이 경로로 합류 — 리빌만 생략될 뿐 폴백 목적지는 동일하다.
+	// 인수 후 갈 곳은 항상 관리 패널 — 결과를 띄운 채 대기하다 클릭 시 전환한다.
+	// 역산이 실패해 연출을 못 켠 경우도 이 경로로 합류 — 연출만 생략될 뿐 목적지는 동일하다.
 	bAwaitingResultConfirm = true;
 	if (ConfirmCancelWidget)
 	{
-		ConfirmCancelWidget->SetConfirmButtonText(FText::FromString(TEXT("확인")));
+		ConfirmCancelWidget->SetConfirmButtonText(FText::FromString(TEXT("회수 현황 보기")));
 		if (UWidget* ConfirmW = ConfirmCancelWidget->GetConfirmButtonWidget())
 		{
-			ConfirmW->SetIsEnabled(true); // Cancel 은 리빌 시작 때 SetConfirmOnly 로 숨겨진 상태 유지
+			ConfirmW->SetVisibility(ESlateVisibility::Visible);
+			ConfirmW->SetIsEnabled(true); // Cancel 은 SetConfirmOnly 로 접힌 상태 유지
 		}
 	}
 }

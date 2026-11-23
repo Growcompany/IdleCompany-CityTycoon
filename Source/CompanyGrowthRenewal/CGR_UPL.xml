@@ -10,10 +10,287 @@
 	-->
 	<init>
 		<log text="CGR_UPL: WRITE_EXTERNAL_STORAGE capped at maxSdkVersion=32 to bypass startup storage-permission gate"/>
+		<log text="CGR_UPL: Google ID token bridge (androidx.credentials 1.3.0, googleid 1.1.1, compileSdk raised to 34)"/>
+		<log text="CGR_UPL: Firebase auth token store (app-private SharedPreferences cgr_auth)"/>
+		<setBoolIsEqual result="bCGRShipping" arg1="$S(Configuration)" arg2="Shipping"/>
 	</init>
 
 	<androidManifestUpdates>
 		<removePermission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
 		<addPermission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
 	</androidManifestUpdates>
+
+	<!-- Run after the engine and third-party resource copies have populated Gradle. -->
+	<gradleCopies>
+		<isArch arch="arm64-v8a">
+			<if condition="bCGRShipping">
+				<false>
+					<copyFile src="$S(PluginDir)/../../Build/Android/ThirdParty/heapprofd/arm64-v8a/libheapprofd_standalone_client.so"
+						dst="$S(BuildDir)/gradle/app/src/main/libs/arm64-v8a/libheapprofd_standalone_client.so"/>
+					<copyFile src="$S(PluginDir)/../../Build/Android/ThirdParty/Vulkan/arm64-v8a/libVkLayer_khronos_validation.so"
+						dst="$S(BuildDir)/gradle/app/src/main/libs/arm64-v8a/libVkLayer_khronos_validation.so"/>
+				</false>
+			</if>
+		</isArch>
+	</gradleCopies>
+
+	<!--
+		Google ID 토큰 브리지 (설계서 2026-11-09 3단계 §3.8 / 브리지 C++ = Platform/GoogleSignInBridge.*)
+
+		버전 상한의 근거 — UE 5.4 는 AGP 7.4.2 · Gradle 7.5 고정이다.
+		  · compileSdk 35 는 AGP 7.4.2 에 든 aapt2 가 android-35 android.jar 를 읽지 못해(RES_TABLE_TYPE_TYPE) 쓸 수 없다 → 상한 34.
+		  · androidx.credentials 1.5.0 / 1.6.0 은 androidx.core 1.15.0 (minCompileSdk 35) 을 끌고 온다 → 탈락.
+		  · androidx.credentials 1.3.0 은 androidx.compileSdk=34 로 빌드됐고 AndroidX 는 compileSdk 를 minCompileSdk 로 싣는다 → 34 로 통과.
+		  · googleid 1.2.0 / 1.2.1 은 credentials 1.6.0-beta01 / 1.6.0 에 의존해 위 상한을 깬다 → 1.1.1 (credentials 1.3.0-beta01 의존) 에서 멈춘다.
+		엔진 기본 compileSdk 는 "latest" = NDK r25b 최대 플랫폼 33 이라, credentials 가 쓰는 android.credentials.*(API 34) 가 없다
+		→ minimumSDKAPI 로 34 까지 올린다(AGP 7.4.2 의 "tested up to 33" 경고는 gradleProperties 로 끈다).
+
+		Gradle·Java·ProGuard 로 들어가는 본문은 ASCII 만 쓴다 ― 한국어 Windows 의 JDK 17 기본 인코딩(cp949)이 UTF-8 한글을 깨뜨린다.
+	-->
+	<minimumSDKAPI>
+		<insertValue value="34"/>
+		<insertNewline/>
+	</minimumSDKAPI>
+
+	<gradleProperties>
+		<insertValue value="android.suppressUnsupportedCompileSdk=34"/>
+		<insertNewline/>
+	</gradleProperties>
+
+	<!--
+		kotlin-stdlib 1.8+ 가 jdk7/jdk8 클래스를 흡수했다. 옛 jdk7/jdk8(1.6/1.7)이 함께 끌려오면 중복 클래스로 dex 가 깨지므로
+		jdk7/jdk8 을 이 그래프의 stdlib(1.9.0, play-services-fido 21.0.0 이 끌어옴)에 맞춘다. 그래프에 없으면 제약은 아무 일도 하지 않는다.
+	-->
+	<buildGradleAdditions>
+		<insert><![CDATA[
+// CGR Google ID token bridge -- START
+dependencies {
+	implementation 'androidx.credentials:credentials:1.3.0'
+	implementation 'androidx.credentials:credentials-play-services-auth:1.3.0'
+	implementation 'com.google.android.libraries.identity.googleid:googleid:1.1.1'
+	constraints {
+		implementation('org.jetbrains.kotlin:kotlin-stdlib-jdk7:1.9.0') {
+			because 'kotlin-stdlib 1.8+ merged the jdk7 classes; an older jdk7 artifact duplicates them'
+		}
+		implementation('org.jetbrains.kotlin:kotlin-stdlib-jdk8:1.9.0') {
+			because 'kotlin-stdlib 1.8+ merged the jdk8 classes; an older jdk8 artifact duplicates them'
+		}
+	}
+}
+// CGR Google ID token bridge -- END
+]]></insert>
+	</buildGradleAdditions>
+
+	<!--
+		R8 은 For Distribution(assembleRelease)에서만 돈다. credentials 는 play-services 구현을 매니페스트 메타데이터 문자열로
+		리플렉션 생성하므로 공식 문서의 keep 규칙을 그대로 둔다. GameActivity 의 JNI 진입점은 엔진 규칙(public *)에도 걸리지만
+		이 브리지가 기대는 이름이라 명시해 둔다.
+	-->
+	<proguardAdditions>
+		<insert><![CDATA[
+# CGR Google ID token bridge -- START
+-if class androidx.credentials.CredentialManager
+-keep class androidx.credentials.playservices.** {
+	*** *(...);
+	<init>(...);
+}
+-keep class com.google.android.libraries.identity.googleid.** { *; }
+-keepclassmembers class com.epicgames.unreal.GameActivity {
+	public boolean AndroidThunkJava_CGRRequestGoogleIdToken(java.lang.String);
+	public native void nativeCGRGoogleIdTokenResult(boolean, java.lang.String, int, java.lang.String);
+}
+# CGR Google ID token bridge -- END
+# CGR auth token store -- START
+-keepclassmembers class com.epicgames.unreal.GameActivity {
+	public java.lang.String AndroidThunkJava_CGRAuthStoreRead();
+	public boolean AndroidThunkJava_CGRAuthStoreWrite(java.lang.String);
+}
+# CGR auth token store -- END
+]]></insert>
+	</proguardAdditions>
+
+	<!--
+		GameActivity 에 넣는 Java 브리지. 다른 플러그인의 import 추가분과 단순 이름이 부딪히지 않게 import 없이 전체 이름만 쓴다.
+		오류 코드 값은 GoogleSignInBridge.cpp 의 GoogleSignInKindFromPlatform 과 같아야 한다.
+		토큰은 Java 로그에도 남기지 않는다(결과 종류만).
+	-->
+	<gameActivityClassAdditions>
+		<insert><![CDATA[
+	// CGR Google ID token bridge (FGoogleSignInBridge) -- START
+	private static final int CGR_GOOGLE_ERR_NONE = 0;
+	private static final int CGR_GOOGLE_ERR_CANCELLED = 1;
+	private static final int CGR_GOOGLE_ERR_NO_CREDENTIAL = 2;
+	private static final int CGR_GOOGLE_ERR_UNSUPPORTED = 3;
+	private static final int CGR_GOOGLE_ERR_OTHER = 4;
+
+	public native void nativeCGRGoogleIdTokenResult(boolean bOk, String idToken, int errorKind, String message);
+
+	// Called from the game thread. The Credential Manager UI is started from the UI thread.
+	public boolean AndroidThunkJava_CGRRequestGoogleIdToken(final String serverClientId)
+	{
+		if (serverClientId == null || serverClientId.isEmpty())
+		{
+			return false;
+		}
+		final Activity activity = this;
+		runOnUiThread(new Runnable()
+		{
+			@Override
+			public void run()
+			{
+				CGRStartGoogleIdTokenRequest(activity, serverClientId);
+			}
+		});
+		return true;
+	}
+
+	private void CGRStartGoogleIdTokenRequest(Activity activity, String serverClientId)
+	{
+		// Exactly one native result per request, whichever path finishes first.
+		final java.util.concurrent.atomic.AtomicBoolean reported = new java.util.concurrent.atomic.AtomicBoolean(false);
+		try
+		{
+			com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption option =
+				new com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption.Builder(serverClientId).build();
+			androidx.credentials.GetCredentialRequest request =
+				new androidx.credentials.GetCredentialRequest.Builder().addCredentialOption(option).build();
+			androidx.credentials.CredentialManager manager = androidx.credentials.CredentialManager.create(activity);
+			manager.getCredentialAsync(
+				activity,
+				request,
+				new android.os.CancellationSignal(),
+				new java.util.concurrent.Executor()
+				{
+					@Override
+					public void execute(Runnable command)
+					{
+						command.run();
+					}
+				},
+				new androidx.credentials.CredentialManagerCallback<androidx.credentials.GetCredentialResponse, androidx.credentials.exceptions.GetCredentialException>()
+				{
+					@Override
+					public void onResult(androidx.credentials.GetCredentialResponse response)
+					{
+						CGRHandleGoogleCredential(reported, response);
+					}
+
+					@Override
+					public void onError(androidx.credentials.exceptions.GetCredentialException e)
+					{
+						CGRReportGoogleIdToken(reported, false, "", CGRClassifyGoogleError(e), e.getType() + ": " + e.getMessage());
+					}
+				});
+		}
+		catch (Throwable t)
+		{
+			CGRReportGoogleIdToken(reported, false, "", CGR_GOOGLE_ERR_OTHER, "request failed: " + t.getClass().getName() + ": " + t.getMessage());
+		}
+	}
+
+	private void CGRHandleGoogleCredential(java.util.concurrent.atomic.AtomicBoolean reported, androidx.credentials.GetCredentialResponse response)
+	{
+		try
+		{
+			androidx.credentials.Credential credential = response.getCredential();
+			if (credential instanceof androidx.credentials.CustomCredential
+				&& com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL.equals(credential.getType()))
+			{
+				com.google.android.libraries.identity.googleid.GoogleIdTokenCredential googleCredential =
+					com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.createFrom(((androidx.credentials.CustomCredential) credential).getData());
+				String idToken = googleCredential.getIdToken();
+				if (idToken != null && !idToken.isEmpty())
+				{
+					CGRReportGoogleIdToken(reported, true, idToken, CGR_GOOGLE_ERR_NONE, "");
+				}
+				else
+				{
+					CGRReportGoogleIdToken(reported, false, "", CGR_GOOGLE_ERR_OTHER, "empty id token");
+				}
+				return;
+			}
+			CGRReportGoogleIdToken(reported, false, "", CGR_GOOGLE_ERR_OTHER, "unexpected credential type: " + credential.getType());
+		}
+		catch (Throwable t)
+		{
+			// Message omitted on purpose: parse errors may echo credential data.
+			CGRReportGoogleIdToken(reported, false, "", CGR_GOOGLE_ERR_OTHER, "credential parse failed: " + t.getClass().getName());
+		}
+	}
+
+	private static int CGRClassifyGoogleError(androidx.credentials.exceptions.GetCredentialException e)
+	{
+		if (e instanceof androidx.credentials.exceptions.GetCredentialCancellationException)
+		{
+			return CGR_GOOGLE_ERR_CANCELLED;
+		}
+		if (e instanceof androidx.credentials.exceptions.NoCredentialException)
+		{
+			return CGR_GOOGLE_ERR_NO_CREDENTIAL;
+		}
+		if (e instanceof androidx.credentials.exceptions.GetCredentialUnsupportedException
+			|| e instanceof androidx.credentials.exceptions.GetCredentialProviderConfigurationException)
+		{
+			return CGR_GOOGLE_ERR_UNSUPPORTED;
+		}
+		return CGR_GOOGLE_ERR_OTHER;
+	}
+
+	private void CGRReportGoogleIdToken(java.util.concurrent.atomic.AtomicBoolean reported, boolean bOk, String idToken, int errorKind, String message)
+	{
+		if (!reported.compareAndSet(false, true))
+		{
+			return;
+		}
+		Log.debug("[JAVA] CGR Google ID token result ok=" + bOk + " kind=" + errorKind);
+		nativeCGRGoogleIdTokenResult(bOk, idToken, errorKind, message == null ? "" : message);
+	}
+	// CGR Google ID token bridge -- END
+
+	// CGR auth token store (FAuthTokenStore) -- START
+	// App-private SharedPreferences (internal storage, MODE_PRIVATE). The whole record is one key written with a
+	// single commit, so the token and the switch record always change together. Values are never logged.
+	private static final String CGR_AUTH_PREFS = "cgr_auth";
+	private static final String CGR_AUTH_KEY = "record";
+
+	// Returns "" when nothing is stored and null when the preferences could not be read.
+	public String AndroidThunkJava_CGRAuthStoreRead()
+	{
+		try
+		{
+			android.content.SharedPreferences prefs = getSharedPreferences(CGR_AUTH_PREFS, android.content.Context.MODE_PRIVATE);
+			return prefs.getString(CGR_AUTH_KEY, "");
+		}
+		catch (Throwable t)
+		{
+			Log.debug("[JAVA] CGR auth store read failed: " + t.getClass().getName());
+			return null;
+		}
+	}
+
+	// An empty record removes the key.
+	public boolean AndroidThunkJava_CGRAuthStoreWrite(String record)
+	{
+		try
+		{
+			android.content.SharedPreferences.Editor editor = getSharedPreferences(CGR_AUTH_PREFS, android.content.Context.MODE_PRIVATE).edit();
+			if (record == null || record.isEmpty())
+			{
+				editor.remove(CGR_AUTH_KEY);
+			}
+			else
+			{
+				editor.putString(CGR_AUTH_KEY, record);
+			}
+			return editor.commit();
+		}
+		catch (Throwable t)
+		{
+			Log.debug("[JAVA] CGR auth store write failed: " + t.getClass().getName());
+			return false;
+		}
+	}
+	// CGR auth token store (FAuthTokenStore) -- END
+]]></insert>
+	</gameActivityClassAdditions>
 </root>

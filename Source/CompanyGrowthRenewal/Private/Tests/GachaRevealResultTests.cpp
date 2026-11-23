@@ -5,6 +5,7 @@
 #include "Misc/AutomationTest.h"
 #include "UI/Panel/GachaRevealPresentationWidget.h"
 #include "Tests/GachaRevealTestTables.h"
+#include "Tests/GachaOddsTestTables.h"
 #include "Enum/WidgetType.h"
 #include "UI/Element/Gacha/GachaRevealCardWidget.h"
 #include "UI/Element/Buttons/ButtonWidget.h"
@@ -14,11 +15,29 @@
 #include "Components/SizeBox.h"
 #include "Components/TextBlock.h"
 #include "Components/WidgetSwitcher.h"
-#include "CommonTextBlock.h"
 #include "Blueprint/WidgetTree.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
 #include "UObject/StrongObjectPtr.h"
+#include "Enum/BuildingTraitTarget.h"
+#include "Table/BuildingSkinData.h"
+#include "Table/BuildingTraitTable.h"
+#include "Table/EmployeeEquipmentTable.h"
+#include "UI/Element/Employee/EmployeeEquipmentDetailBuilder.h"
+#include "Engine/TextureRenderTarget2D.h"
+#include "ImageUtils.h"
+#include "Misc/App.h"
+#include "Misc/CommandLine.h"
+#include "Misc/Parse.h"
+#include "Misc/Paths.h"
+#include "Misc/FileHelper.h"
+#include "Misc/ScopeExit.h"
+#include "HAL/FileManager.h"
+#include "ShaderCompiler.h"
+#include "Slate/WidgetRenderer.h"
+#include "Widgets/SOverlay.h"
+#include "CommonInputSettings.h"
+#include "ICommonInputModule.h"
 
 struct FGachaRevealResultTestAccessor
 {
@@ -209,7 +228,6 @@ struct FGachaRevealResultTestAccessor
 	{
 		return Widget.MakeRecommendedRequest(0, Equipment);
 	}
-	static void RestoreDetails(UGachaRevealPresentationWidget& Widget) { Widget.ConfigureResultDetails(); }
 	static void SetRecommendedPair(UGachaRevealPresentationWidget& Widget, const FGuid& HeadId, const FGuid& EyewearId)
 	{
 		FGachaRevealEntry HeadEntry;
@@ -260,7 +278,195 @@ struct FGachaRevealResultTestAccessor
 			Widget.TallyKoreanTexts[Grade] = Korean;
 		}
 	}
+	static void PrepareDisplay(FRig& Rig)
+	{
+		Rig.Tables = GachaRevealTestTables::MakeBoxTables();
+		FGachaOddsTableTestAccessor::Initialize(*Rig.Tables);
+		Rig.Widget->TablesOverride = Rig.Tables.Get();
+	}
+	static void ReleaseDisplay(FRig& Rig) { Rig.Widget->ReleaseSlateResources(true); }
+	static void Resize(FRig& Rig, float Width)
+	{
+		Rig.Widget->NativeTick(FGeometry::MakeRoot(FVector2D(Width, 1440.f), FSlateLayoutTransform()), 0.f);
+	}
+	static void BeginDisplay(FRig& Rig, EGachaRevealKind Kind, const TArray<FGachaRevealCardData>& Catalog, int32 Count, float Width)
+	{
+		UGachaRevealPresentationWidget& Widget = *Rig.Widget;
+		Widget.Runner.Reset();
+		Widget.ResetPresentation();
+		Widget.LastGeometryWidth = Width;
+		Widget.RevealEmployeeId = Kind == EGachaRevealKind::Equipment ? 1 : INDEX_NONE;
+		Widget.AwardContext.bOwnedBefore.Init(false, Count);
+		Widget.AwardContext.GradeWeights = {45, 30, 18, 6, 1, 0};
+		Widget.AwardContext.MileageGained = Count;
+		Widget.AwardContext.MileageBalance = 62;
+		Widget.AwardContext.PityBefore = 10;
+		Widget.AwardContext.PityAfter = 10 + Count;
+		Widget.AwardContext.PityThreshold = 200;
+		Widget.bSkinDuplicates.Init(false, Count);
+		TArray<FGachaRevealEntry> Entries;
+		TArray<FGachaRevealCardData> Cards;
+		TArray<FText> Meta;
+		for (int32 Index = 0; Index < Count; ++Index)
+		{
+			const int32 DesiredGrade = Index == 0 ? 3 : Index % 3;
+			const FGachaRevealCardData* Selected = Catalog.FindByPredicate([DesiredGrade](const FGachaRevealCardData& Card) { return Card.Grade == DesiredGrade; });
+			if (!Selected) { Selected = &Catalog[0]; }
+			FGachaRevealCardData& Card = Cards.Add_GetRef(*Selected);
+			Card.bNew = Index == 0;
+			FGachaRevealEntry& Entry = Entries.AddDefaulted_GetRef();
+			Entry.PullIndex = Index;
+			Entry.Grade = Card.Grade;
+			Entry.bNew = Card.bNew;
+			Entry.bEmployeeKnown = Kind == EGachaRevealKind::Equipment;
+			Entry.SlotKey = 0;
+			Meta.Add(FText::FromString(Kind == EGachaRevealKind::Equipment ? TEXT("장비") : Kind == EGachaRevealKind::Trait ? TEXT("특성") : TEXT("스킨")));
+		}
+		const EGachaBoxType BoxType = Kind == EGachaRevealKind::Equipment ? EGachaBoxType::EquipmentNormal
+			: Kind == EGachaRevealKind::Trait ? EGachaBoxType::TraitNormal : EGachaBoxType::SkinNormal;
+		Widget.BeginReveal(Kind, BoxType, FText::FromString(TEXT("뽑기 결과")), Entries, Cards, Meta);
+		Widget.DebugSkipToResult();
+		Widget.DebugAdvanceTime(1.f);
+	}
 };
+
+namespace GachaResultReadabilityTests
+{
+	static TArray<FGachaRevealCardData> Catalog(EGachaRevealKind Kind)
+	{
+		const TCHAR* Path = Kind == EGachaRevealKind::Equipment ? TEXT("/Game/CompanyGrowth/Table/Employee/DT_EmployeeEquipmentDefinition")
+			: Kind == EGachaRevealKind::Trait ? TEXT("/Game/CompanyGrowth/Table/Building/DT_BuildingTrait") : TEXT("/Game/CompanyGrowth/Table/Building/DT_BuildingSkin");
+		UDataTable* Table = LoadObject<UDataTable>(nullptr, Path);
+		TArray<FGachaRevealCardData> Result;
+		if (!Table) { return Result; }
+		UDataTable* Effects = Kind == EGachaRevealKind::Equipment
+			? LoadObject<UDataTable>(nullptr, TEXT("/Game/CompanyGrowth/Table/Employee/DT_EmployeeEquipmentEffect")) : nullptr;
+		TArray<FName> Names = Table->GetRowNames();
+		Names.Sort(FNameLexicalLess());
+		for (FName Name : Names)
+		{
+			FGachaRevealCardData Card;
+			Card.Kind = Kind;
+			if (Kind == EGachaRevealKind::Skin)
+			{
+				const auto* Row = Table->FindRow<FBuildingSkinData>(Name, TEXT("Readability"));
+				if (!Row || Row->SkinID == 100) { continue; }
+				Card.Name = Row->DisplayName; Card.Icon = Row->Icon; Card.Grade = static_cast<int32>(Row->Rarity);
+			}
+			else if (Kind == EGachaRevealKind::Trait)
+			{
+				const auto* Row = Table->FindRow<FBuildingTraitTableRow>(Name, TEXT("Readability"));
+				if (!Row) { continue; }
+				Card.Name = Row->DisplayName; Card.Icon = Row->Icon; Card.Grade = static_cast<int32>(Row->Rarity);
+				Card.EffectLine = FormatTraitEffectText(GetTargetForCategory(Row->Category), Row->BaseEffect);
+			}
+			else
+			{
+				const auto* Row = Table->FindRow<FEmployeeEquipmentDefinitionRow>(Name, TEXT("Readability"));
+				if (!Row) { continue; }
+				Card.Name = Row->DisplayName; Card.Icon = Row->Icon; Card.Grade = static_cast<int32>(Row->Grade);
+				const auto* Effect = Effects ? Effects->FindRow<FEmployeeEquipmentEffectRow>(Row->PrimaryEffectId, TEXT("Readability")) : nullptr;
+				if (Effect && Effect->GradeValues.IsValidIndex(Card.Grade))
+				{
+					Card.EffectLine = FText::FromString(Effect->DisplayName.ToString() + TEXT(" ")
+						+ CGEquipmentDetail::FormatEffectValue(*Effect, Effect->GradeValues[Card.Grade]));
+				}
+				if (Effects && !Row->UniqueEffectIds.IsEmpty())
+				{
+					if (const auto* Unique = Effects->FindRow<FEmployeeEquipmentEffectRow>(Row->UniqueEffectIds[0], TEXT("Readability")))
+					{
+						Card.UniqueLine = Unique->DisplayName;
+					}
+				}
+			}
+			if (!Card.Icon.IsNull() && Card.Grade >= 0 && Card.Grade <= 3) { Result.Add(Card); }
+		}
+		return Result;
+	}
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FGachaRevealResultReadabilityTest,
+	"CGR.Gacha.Reveal.Result.Readability", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FGachaRevealResultReadabilityTest::RunTest(const FString& Parameters)
+{
+	ICommonInputModule::GetSettings().LoadData();
+	const bool bCapture = FParse::Param(FCommandLine::Get(), TEXT("GachaReadabilityCapture"));
+	if (bCapture && !FApp::CanEverRender()) { AddError(TEXT("Readability captures require an RHI")); return false; }
+	const FString Directory = FPaths::ProjectSavedDir() / TEXT("GachaReadability20261030/Captures");
+	if (bCapture) { IFileManager::Get().MakeDirectory(*Directory, true); }
+	for (EGachaRevealKind Kind : {EGachaRevealKind::Equipment, EGachaRevealKind::Trait, EGachaRevealKind::Skin})
+	{
+		FGachaRevealResultTestAccessor::FRig Rig;
+		ON_SCOPE_EXIT { FGachaRevealResultTestAccessor::Destroy(Rig); };
+		if (!FGachaRevealResultTestAccessor::Make(*this, Rig)) { return false; }
+		FGachaRevealResultTestAccessor::PrepareDisplay(Rig);
+		const TArray<FGachaRevealCardData> Catalog = GachaResultReadabilityTests::Catalog(Kind);
+		if (!TestTrue(TEXT("실제 표시 카탈로그 존재"), !Catalog.IsEmpty())) { return false; }
+		const TSharedRef<SWidget> Slate = Rig.Widget->TakeWidget();
+		for (float Width : {2304.f, 3120.f})
+		{
+			for (int32 Count : {1, 10, 30})
+			{
+				FGachaRevealResultTestAccessor::BeginDisplay(Rig, Kind, Catalog, Count, Width);
+				TestNull(TEXT("단건 바로 장착 버튼 제거"), FGachaRevealResultTestAccessor::Named(*Rig.Widget, TEXT("SingleEquipButton")));
+				const TCHAR* Prefix = Count == 1 ? TEXT("Single") : TEXT("Best");
+				const auto* Compare = Cast<UTextBlock>(FGachaRevealResultTestAccessor::Named(*Rig.Widget, *FString::Printf(TEXT("%sCompareGoodText"), Prefix)));
+				if (!TestNotNull(TEXT("비교 글자"), Compare)) { return false; }
+				TestEqual(TEXT("비교는 큰 글자로 표시"), Compare->GetFont().Size, 31.5f);
+				TestTrue(TEXT("긴 비교 문구 줄바꿈 허용"), Compare->GetAutoWrapText());
+				if (Kind == EGachaRevealKind::Equipment && Count == 10)
+				{
+					FGachaRevealResultTestAccessor::SortPullOrder(*Rig.Widget);
+					Rig.Widget->DebugAdvanceTime(0.05f);
+					FGachaRevealResultTestAccessor::Resize(Rig, Width == 2304.f ? 3120.f : 2304.f);
+					Rig.Widget->DebugAdvanceTime(0.05f);
+					for (int32 Index = 0; Index < Count; ++Index)
+					{
+						const FGachaRevealRect& Cell = FGachaRevealResultTestAccessor::Cell(*Rig.Widget, Index);
+						const UCanvasPanelSlot* CardSlot = FGachaRevealResultTestAccessor::CardSlot(*Rig.Widget, Index);
+						TestTrue(TEXT("정렬 도중 폭 변경 후 이전 좌표로 되튀지 않음"), CardSlot && CardSlot->GetPosition().Equals(FVector2D(Cell.X, Cell.Y), 0.01));
+					}
+					FGachaRevealResultTestAccessor::BeginDisplay(Rig, Kind, Catalog, Count, Width);
+				}
+				if (!bCapture) { continue; }
+				FWidgetRenderer Renderer(true);
+				TStrongObjectPtr<UTextureRenderTarget2D> Target(FWidgetRenderer::CreateTargetFor(FVector2D(Width, 1440.f), TF_Bilinear, false));
+				if (!TestNotNull(TEXT("캡처 타깃"), Target.Get())) { return false; }
+				for (int32 Pass = 0; Pass < 5; ++Pass)
+				{
+					Renderer.DrawWidget(Target.Get(), Slate, 1.f, FVector2D(Width, 1440.f), 0.f);
+					FlushRenderingCommands();
+					if (Pass == 1 && GShaderCompilingManager) { GShaderCompilingManager->FinishAllCompilation(); }
+				}
+				const UWidget* Action = FGachaRevealResultTestAccessor::Named(*Rig.Widget, *FString::Printf(TEXT("%sEquipButton"), Prefix));
+				if (Kind == EGachaRevealKind::Equipment && Action)
+				{
+					const FGeometry& CompareGeometry = Compare->GetCachedGeometry();
+					const double CompareBottom = CompareGeometry.LocalToAbsolute(CompareGeometry.GetLocalSize()).Y;
+					TestTrue(TEXT("비교 문구는 장착 버튼과 겹치지 않음"), CompareBottom <= Action->GetCachedGeometry().GetAbsolutePosition().Y + 1.0);
+					if (Count > 1)
+					{
+						const UWidget* Panel = FGachaRevealResultTestAccessor::Named(*Rig.Widget, TEXT("BestPanel"));
+						const double PanelBottom = Panel->GetCachedGeometry().LocalToAbsolute(Panel->GetCachedGeometry().GetLocalSize()).Y;
+						const double ActionBottom = Action->GetCachedGeometry().LocalToAbsolute(Action->GetCachedGeometry().GetLocalSize()).Y;
+						TestTrue(TEXT("장착 버튼은 대표판 안에 위치"), ActionBottom <= PanelBottom - 20.0);
+					}
+				}
+				TestTrue(TEXT("비교 글자가 실제 슬롯 폭 안에서 배치"), Compare->GetDesiredSize().X <= Compare->GetCachedGeometry().GetLocalSize().X + 2.0);
+				FImage Image;
+				if (!TestTrue(TEXT("실제 RHI 위젯 캡처"), FImageUtils::GetRenderTargetImage(Target.Get(), Image))) { return false; }
+				Image.GammaSpace = EGammaSpace::sRGB;
+				TArray64<uint8> Png;
+				FImageUtils::CompressImage(Png, TEXT("png"), Image);
+				const FString File = Directory / FString::Printf(TEXT("kind%d_count%d_w%.0f.png"), static_cast<int32>(Kind), Count, Width);
+				TestTrue(TEXT("캡처 저장"), FFileHelper::SaveArrayToFile(Png, *File));
+				Target->ReleaseResource(); FlushRenderingCommands();
+			}
+		}
+		FGachaRevealResultTestAccessor::ReleaseDisplay(Rig);
+	}
+	return true;
+}
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FGachaRevealResultTallySumTest,
 	"CGR.Gacha.Reveal.Result.TallySum", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
@@ -387,13 +593,15 @@ bool FGachaRevealResultMileageLimitTest::RunTest(const FString& Parameters)
 {
 	FGachaRevealResultTestAccessor::FRig Rig;
 	if (!FGachaRevealResultTestAccessor::Make(*this, Rig)) { FGachaRevealResultTestAccessor::Destroy(Rig); return false; }
+	// 상한 = DT_GachaPityRule 의 Trait·Skin 행 MileageLegendaryCost
+	FGachaOddsTableTestAccessor::Initialize(*Rig.Tables);
 	FGachaRevealResultTestAccessor::Begin(Rig, {4});
 	UGachaRevealPresentationWidget& Widget = *Rig.Widget;
 	for (EGachaRevealKind Kind : {EGachaRevealKind::Trait, EGachaRevealKind::Skin})
 	{
 		FGachaRevealResultTestAccessor::SetMileage(Widget, Kind, 92, 0);
-		TestEqual(TEXT("mileage count reaches legendary exchange tier"), FGachaRevealResultTestAccessor::Text(Widget, TEXT("PityCount")), FString(TEXT("92/150")));
-		TestTrue(TEXT("mileage fill uses legendary exchange tier"), FMath::IsNearlyEqual(FGachaRevealResultTestAccessor::GaugeWidth(Widget), 420.f * 92.f / 150.f, .1f));
+		TestEqual(TEXT("mileage count reaches legendary exchange tier"), FGachaRevealResultTestAccessor::Text(Widget, TEXT("PityCount")), FString(TEXT("92/400")));
+		TestTrue(TEXT("mileage fill uses legendary exchange tier"), FMath::IsNearlyEqual(FGachaRevealResultTestAccessor::GaugeWidth(Widget), 420.f * 92.f / 400.f, .1f));
 	}
 	FGachaRevealResultTestAccessor::Destroy(Rig);
 	return true;
@@ -465,20 +673,9 @@ bool FGachaRevealResultNoEmployeeTest::RunTest(const FString& Parameters)
 	FGachaRevealResultTestAccessor::FRig Rig;
 	if (!FGachaRevealResultTestAccessor::Make(*this, Rig)) { FGachaRevealResultTestAccessor::Destroy(Rig); return false; }
 	FGachaRevealResultTestAccessor::Begin(Rig, {5});
-	for (const TCHAR* Name : {TEXT("SingleEquipButton"), TEXT("SingleCompare")})
-	{
-		const UWidget* Item = FGachaRevealResultTestAccessor::Named(*Rig.Widget, Name);
-		TestTrue(*FString::Printf(TEXT("%s hidden without employee"), Name), Item && Item->GetVisibility() == ESlateVisibility::Collapsed);
-	}
-	if (UButtonWidget* EquipButton = Cast<UButtonWidget>(FGachaRevealResultTestAccessor::Named(*Rig.Widget, TEXT("SingleEquipButton"))))
-	{
-		EquipButton->SetIsEnabled(false);
-		EquipButton->SetButtonText(FText::FromString(TEXT("장착 완료")));
-		FGachaRevealResultTestAccessor::RestoreDetails(*Rig.Widget);
-		TestTrue(TEXT("reused result restores equip control enabled state"), EquipButton->GetIsEnabled());
-		const UCommonTextBlock* Label = Cast<UCommonTextBlock>(EquipButton->GetWidgetFromName(TEXT("ButtonText")));
-		TestTrue(TEXT("reused single result restores 바로 장착 label"), Label && Label->GetText().ToString() == TEXT("바로 장착"));
-	}
+	TestNull(TEXT("single result has no equip button"), FGachaRevealResultTestAccessor::Named(*Rig.Widget, TEXT("SingleEquipButton")));
+	const UWidget* Compare = FGachaRevealResultTestAccessor::Named(*Rig.Widget, TEXT("SingleCompare"));
+	TestTrue(TEXT("SingleCompare hidden without employee"), Compare && Compare->GetVisibility() == ESlateVisibility::Collapsed);
 	FGachaRevealResultTestAccessor::Destroy(Rig);
 	return true;
 }

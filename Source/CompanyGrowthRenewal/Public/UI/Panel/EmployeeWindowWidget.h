@@ -31,7 +31,6 @@ class UOverlay;
 class USizeBox;
 class UEmployeeEquipmentManagerSubsystem;
 class UPotentialResetWorkspaceWidget;
-class UEmployeeEquipmentPanelWidget;
 class UEmployeeEquipmentListWidget;
 class UEquipmentDetailWindowWidget;
 enum class EWidgetType : uint8;
@@ -308,7 +307,22 @@ protected:
 	UPROPERTY(meta = (BindWidget)) UButtonWidget* StatPlusButton3;
 	UPROPERTY(meta = (BindWidget)) UButtonWidget* StatPlusButton4;
 	UPROPERTY(meta = (BindWidgetOptional)) UButtonWidget* StatPlusButton5;
+	UButtonWidget* GetStatPlusButton(int32 StatIndex) const;
+	// 짧게 누르면 뗄 때(OnClicked) 1회, 0.3초 이상 누르면 0.1초 간격 반복. 누름만으로는 투자하지 않아
+	// 버튼 위에서 시작한 스크롤 끌기는 캡처 손실로 투자 없이 멈춘다
+	void HandleStatPlusPressed(int32 StatIndex);
 	void HandleStatPlusClicked(int32 StatIndex);
+	bool TryAllocateSelectedStatPoint(int32 StatIndex);
+	void StopStatPlusHold();
+	void OnStatPlusHoldTick();
+	FTimerHandle StatPlusHoldTimer;
+	int32 HeldStatIndex = INDEX_NONE;
+	int32 HeldStatEmployeeID = INDEX_NONE;
+	FName StatHoldMissionID = NAME_None;
+	// 이번 누름에서 홀드 타이머가 한 번이라도 터졌는지 ― 손 뗌이 클릭보다 먼저 오므로 멈춤에서 지우지 않는다
+	bool bStatHoldFired = false;
+	float StatHoldInitialDelay = 0.3f;
+	float StatHoldRepeatInterval = 0.1f;
 
 	// 왼쪽 성장 카드: 개인 경험치로 레벨업하고 주 직능과 SP를 얻는다.
 	// UIE_EmployeeLevelUpCard is the growth action for the selected employee.
@@ -443,7 +457,7 @@ private:
 	TWeakObjectPtr<UEnhanceStarforceModalWidget> OpenEnhanceModal;
 
 	// 열려 있는 확률표 (강화 모달과 같은 뷰포트 오버레이 — 직원창 닫힘 시 함께 정리)
-	TWeakObjectPtr<class UPotentialOddsWidget> OpenOddsPanel;
+	TWeakObjectPtr<class UProbabilityInfoPanelWidget> OpenOddsPanel;
 
 	// 등장 스태거 상태 (-1 = 비활성). 대상은 이름 조회(바인딩 불필요) — WBP 이름 변경 시 자연 무시
 	float IntroElapsed = -1.f;
@@ -464,6 +478,11 @@ private:
 	// 필터 칩 SDF 레이어 — 크기 재주입은 틱 경로라 이름 조회를 여기서 1회로 끝낸다
 	TWeakObjectPtr<UWidget> FilterChipSizeWidget;
 	TWeakObjectPtr<UImage> FilterChipLayers[2];
+
+	// SDF 판·칩 표면(UpdateSurfaceMaterialSizes 표 순서) — 틱 경로라 이름 조회는 첫 호출 1회뿐
+	static constexpr int32 NumSdfSurfaces = 5;
+	TWeakObjectPtr<UImage> SdfSurfaceImages[NumSdfSurfaces];
+	bool bSdfSurfaceImagesCached = false;
 
 	void CacheEffectWidgets();
 
@@ -563,6 +582,9 @@ private:
 
 	// 부서 필터 — EProductionDiscipline::Count = "전체"(직능 없음과 같은 센티넬 규약, DepartmentToDiscipline 참조)
 	EProductionDiscipline RosterFilterDiscipline = EProductionDiscipline::Count;
+
+	// 옵션 재구성 중 ― ClearOptions/SetSelectedIndex 가 선택 변경을 방송해 기억한 필터를 덮지 않게 한다
+	bool bSettingUpRosterFilter = false;
 
 	// 히어로 + 능력치 + 잠재 일괄 갱신 (선택 직원 기준)
 	void RefreshSelected();

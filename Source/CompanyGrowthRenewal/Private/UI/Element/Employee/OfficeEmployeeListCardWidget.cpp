@@ -1,7 +1,8 @@
 // Fill out your copyright notice in the Description page of Project Settings.
 
 #include "UI/Element/Employee/OfficeEmployeeListCardWidget.h"
-#include "Global/CGDevSettings.h"
+#include "UI/Element/Employee/EmployeeRosterCardWidget.h"
+#include "Global/GlobalUtilFunctions.h"
 #include "Data/EntityCardData.h"
 #include "Manager/EmployeeManager.h"
 #include "Manager/TableManagerSubsystem.h"
@@ -10,10 +11,6 @@
 #include "Components/Border.h"
 #include "CommonTextBlock.h"
 #include "Engine/Texture2D.h"
-#include "IImageWrapper.h"
-#include "IImageWrapperModule.h"
-#include "Misc/FileHelper.h"
-#include "ImageUtils.h"
 #include "Animation/WidgetAnimation.h"
 
 void UOfficeEmployeeListCardWidget::NativeConstruct()
@@ -125,6 +122,15 @@ void UOfficeEmployeeListCardWidget::LoadDepartmentIcon(EEmployeeDepartment Depar
 		return;
 	}
 
+	const int32 PrimarySlot = GetPrimaryDisciplineSlot(EmployeeData);
+	if (!EmployeeData.DisciplinePoints.IsEmpty())
+	{
+		UTexture2D* JobIcon = UGlobalUtilFunctions::GetDisciplineIcon(PrimarySlot, EmployeeData.DisciplinePoints.Num());
+		DepartmentImage->SetBrushFromTexture(JobIcon, false);
+		DepartmentImage->SetVisibility(JobIcon ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+		return;
+	}
+
 	// 부서별 RowName
 	FName RowName;
 	switch (Department)
@@ -206,122 +212,15 @@ void UOfficeEmployeeListCardWidget::LoadPortraitImage(int32 EmployeeID)
 		return;
 	}
 
-	// 파일 경로 생성 (플랫폼별)
-	FString BasePath;
-
-#if PLATFORM_ANDROID
-	extern FString GExternalFilePath;
-	BasePath = GExternalFilePath;
-#elif PLATFORM_IOS
-	BasePath = FPaths::ProjectSavedDir();
-#else
-	BasePath = FPaths::ProjectSavedDir();
-#endif
-
-	FString FilePath = BasePath / UCGDevSettings::GetPortraitFolderName() / (FString::FromInt(EmployeeID) + TEXT(".png"));
-
-	// 파일 존재 확인
-	if (!FPaths::FileExists(FilePath))
+	// 리스트 엔트리는 스크롤 재활용마다 여기로 온다 ― 공용 캐시가 같은 사진의 반복 디코드를 막는다
+	UTexture2D* Portrait = UEmployeeRosterCardWidget::GetCachedPortrait(EmployeeID, PortraitDisplaySize);
+	if (!Portrait)
 	{
 		EmployeeImage->SetVisibility(ESlateVisibility::Collapsed);
 		return;
 	}
 
-	// 파일 읽기
-	TArray<uint8> FileData;
-	if (!FFileHelper::LoadFileToArray(FileData, *FilePath))
-	{
-		EmployeeImage->SetVisibility(ESlateVisibility::Collapsed);
-		return;
-	}
-
-	// ImageWrapper 모듈 가져오기
-	IImageWrapperModule& ImageWrapperModule = FModuleManager::LoadModuleChecked<IImageWrapperModule>(FName("ImageWrapper"));
-	TSharedPtr<IImageWrapper> ImageWrapper = ImageWrapperModule.CreateImageWrapper(EImageFormat::PNG);
-
-	if (!ImageWrapper.IsValid() || !ImageWrapper->SetCompressed(FileData.GetData(), FileData.Num()))
-	{
-		EmployeeImage->SetVisibility(ESlateVisibility::Collapsed);
-		return;
-	}
-
-	// Raw 데이터 추출
-	TArray<uint8> RawData;
-	if (!ImageWrapper->GetRaw(ERGBFormat::BGRA, 8, RawData))
-	{
-		EmployeeImage->SetVisibility(ESlateVisibility::Collapsed);
-		return;
-	}
-
-	int32 SrcWidth = ImageWrapper->GetWidth();
-	int32 SrcHeight = ImageWrapper->GetHeight();
-	int32 DstWidth = FMath::RoundToInt32(PortraitDisplaySize.X);
-	int32 DstHeight = FMath::RoundToInt32(PortraitDisplaySize.Y);
-
-	int32 FinalWidth = SrcWidth;
-	int32 FinalHeight = SrcHeight;
-	TArray<uint8> FinalData;
-
-	// 원본이 표시 크기보다 크면 소프트웨어 리사이즈 (Officeworker.cpp와 동일 방식)
-	if (DstWidth > 0 && DstHeight > 0 && (SrcWidth > DstWidth || SrcHeight > DstHeight))
-	{
-		TArray<FColor> SrcColors;
-		SrcColors.SetNum(SrcWidth * SrcHeight);
-		FMemory::Memcpy(SrcColors.GetData(), RawData.GetData(), RawData.Num());
-
-		// RGB와 알파를 분리하여 리사이즈 (알파에 감마 보정이 적용되지 않도록)
-		TArray<FColor> RGBOnly;
-		TArray<FColor> AlphaAsColor;
-		RGBOnly.SetNum(SrcWidth * SrcHeight);
-		AlphaAsColor.SetNum(SrcWidth * SrcHeight);
-
-		for (int32 i = 0; i < SrcColors.Num(); i++)
-		{
-			const FColor& Src = SrcColors[i];
-			RGBOnly[i] = FColor(Src.R, Src.G, Src.B, 255);
-			AlphaAsColor[i] = FColor(Src.A, Src.A, Src.A, 255);
-		}
-
-		TArray<FColor> ResizedRGB;
-		FImageUtils::ImageResize(SrcWidth, SrcHeight, RGBOnly, DstWidth, DstHeight, ResizedRGB, false);
-
-		TArray<FColor> ResizedAlpha;
-		FImageUtils::ImageResize(SrcWidth, SrcHeight, AlphaAsColor, DstWidth, DstHeight, ResizedAlpha, false);
-
-		// RGB + Alpha 재결합
-		TArray<FColor> ResizedPixels;
-		ResizedPixels.SetNum(DstWidth * DstHeight);
-		for (int32 i = 0; i < ResizedPixels.Num(); i++)
-		{
-			ResizedPixels[i] = FColor(ResizedRGB[i].R, ResizedRGB[i].G, ResizedRGB[i].B, ResizedAlpha[i].R);
-		}
-
-		FinalWidth = DstWidth;
-		FinalHeight = DstHeight;
-		FinalData.SetNum(FinalWidth * FinalHeight * 4);
-		FMemory::Memcpy(FinalData.GetData(), ResizedPixels.GetData(), FinalData.Num());
-	}
-	else
-	{
-		FinalData = MoveTemp(RawData);
-	}
-
-	// Texture2D 생성
-	UTexture2D* Texture = UTexture2D::CreateTransient(FinalWidth, FinalHeight, PF_B8G8R8A8);
-	if (!Texture)
-	{
-		EmployeeImage->SetVisibility(ESlateVisibility::Collapsed);
-		return;
-	}
-
-	// 텍스처에 데이터 복사
-	void* TextureData = Texture->GetPlatformData()->Mips[0].BulkData.Lock(LOCK_READ_WRITE);
-	FMemory::Memcpy(TextureData, FinalData.GetData(), FinalData.Num());
-	Texture->GetPlatformData()->Mips[0].BulkData.Unlock();
-	Texture->UpdateResource();
-
-	// Image 위젯에 설정
-	EmployeeImage->SetBrushFromTexture(Texture);
+	EmployeeImage->SetBrushFromTexture(Portrait);
 	EmployeeImage->SetVisibility(ESlateVisibility::Visible);
 }
 

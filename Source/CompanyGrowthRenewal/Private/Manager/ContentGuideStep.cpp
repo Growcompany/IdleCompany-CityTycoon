@@ -31,11 +31,10 @@ bool IsPromptInFlow(EMissionConditionType Condition, EGuidePromptKind Kind)
 	case EMissionConditionType::BuildIndustry:
 		return Kind == EGuidePromptKind::BuildModal;
 	case EMissionConditionType::AcquireFirstCompany:
-		return Kind == EGuidePromptKind::CompanyInfo;
+		return Kind == EGuidePromptKind::CompanyInfo || Kind == EGuidePromptKind::CityMap;
 	case EMissionConditionType::SkipCompanyRecovery:
 		return Kind == EGuidePromptKind::CompanyInfo || Kind == EGuidePromptKind::ConfirmCancel;
 	case EMissionConditionType::DemolishFirstCompany:
-	case EMissionConditionType::ExplainPlot:
 		return Kind == EGuidePromptKind::ConfirmCancel;
 	case EMissionConditionType::ReachHQLevel:
 		return Kind == EGuidePromptKind::HQPanel || Kind == EGuidePromptKind::HQLevelUpCelebration;
@@ -75,7 +74,7 @@ int32 ResolveFactoryStatStep(bool bInOffice, bool bFactoryPanelOpen, bool bSpeed
 }
 
 int32 ResolveForcedRaiseFloorStep(bool bInOffice, bool bOtherCompanyPanelOpen, bool bCompanyPanelOpen,
-	bool bEnhancementTabActive, bool bFloorReached)
+	bool bEnhancementTabActive, bool bFloorReached, bool bBricksShort)
 {
 	if (bInOffice)
 	{
@@ -88,6 +87,10 @@ int32 ResolveForcedRaiseFloorStep(bool bInOffice, bool bOtherCompanyPanelOpen, b
 	if (bFloorReached)
 	{
 		return RaiseFloorGuide::WatchFloorRise;
+	}
+	if (bBricksShort)
+	{
+		return bCompanyPanelOpen ? RaiseFloorGuide::CloseForBricks : RaiseFloorGuide::HoldFactory;
 	}
 	if (!bCompanyPanelOpen)
 	{
@@ -200,13 +203,24 @@ int32 ResolveSecondBuildingStep(bool bInOffice, bool bBuildModalOpen, bool bIndu
 	return bIndustryPending ? SecondBuildingGuide::PickIndustry : SecondBuildingGuide::PickBuilding;
 }
 
-int32 ResolveAcquireStep(bool bInOffice, bool bTargetInfoOpen)
+int32 ResolveAcquireStep(const FAcquireGuideFlags& Flags)
 {
-	if (bInOffice)
+	if (Flags.bInOffice)
 	{
 		return AcquireGuide::ExitOffice;
 	}
-	return bTargetInfoOpen ? AcquireGuide::PressAcquire : AcquireGuide::TapCompany;
+	if (!Flags.bIncomeShown && !Flags.bMapOpen && !Flags.bTargetInfoOpen)
+	{
+		return AcquireGuide::ShowIncome;
+	}
+	if (Flags.bMapOpen)
+	{
+		if (!Flags.bCompanyTabActive) return AcquireGuide::OpenCompanyTab;
+		if (!Flags.bAllFilterActive) return AcquireGuide::ShowAllCompanies;
+		return Flags.bTargetSelected ? AcquireGuide::GoToCompany : AcquireGuide::PickMapCompany;
+	}
+	if (!Flags.bCompanyLocated) return AcquireGuide::OpenCityMap;
+	return Flags.bTargetInfoOpen ? AcquireGuide::PressAcquire : AcquireGuide::TapCompany;
 }
 
 int32 ResolveSkipRecoveryStep(bool bInOffice, bool bResultConfirmPending, bool bManagePanelOpen, bool bSkipConfirmOpen)
@@ -243,20 +257,20 @@ int32 ResolveDemolishStep(bool bInOffice, bool bDemolished, bool bManagePanelOpe
 	return bManagePanelOpen ? DemolishGuide::PressDemolish : DemolishGuide::TapCompany;
 }
 
-int32 ResolvePlotExplainStep(bool bInOffice, bool bDialogOpen, bool bExplainRead)
+int32 ResolvePlotPurchaseStep(bool bInOffice, bool bDialogOpen, bool bPurchased)
 {
+	if (bPurchased)
+	{
+		return PlotPurchaseGuide::WatchOwned;
+	}
 	if (bInOffice)
 	{
-		return PlotExplainGuide::ExitOffice;
+		return PlotPurchaseGuide::ExitOffice;
 	}
-	if (!bDialogOpen)
-	{
-		return PlotExplainGuide::TapPlot;
-	}
-	return bExplainRead ? PlotExplainGuide::CloseDialog : PlotExplainGuide::Explain;
+	return bDialogOpen ? PlotPurchaseGuide::PressPurchase : PlotPurchaseGuide::TapPlot;
 }
 
-int32 ResolveHQLevelUpStep(bool bInOffice, bool bPanelOpen, bool bGrowthTabActive, bool bIntroDone, bool bLevelReached)
+int32 ResolveHQLevelUpStep(bool bInOffice, bool bPanelOpen, bool bGrowthTabActive, bool bLevelReached)
 {
 	if (bLevelReached)
 	{
@@ -274,10 +288,10 @@ int32 ResolveHQLevelUpStep(bool bInOffice, bool bPanelOpen, bool bGrowthTabActiv
 	{
 		return HQLevelUpGuide::OpenGrowthTab;
 	}
-	return bIntroDone ? HQLevelUpGuide::PressLevelUp : HQLevelUpGuide::Explain;
+	return HQLevelUpGuide::PressLevelUp;
 }
 
-int32 ResolveMenuTourStep(bool bInOffice, bool bMenuOpen, bool bMenuIntroDone)
+int32 ResolveMenuTourStep(bool bInOffice, bool bMenuOpen, bool bMenuSeen)
 {
 	if (bInOffice)
 	{
@@ -285,17 +299,69 @@ int32 ResolveMenuTourStep(bool bInOffice, bool bMenuOpen, bool bMenuIntroDone)
 	}
 	if (bMenuOpen)
 	{
-		return bMenuIntroDone ? MenuTourGuide::CloseMenu : MenuTourGuide::ExplainMenu;
+		return MenuTourGuide::CloseMenu;
 	}
-	if (!bMenuIntroDone)
+	if (!bMenuSeen)
 	{
 		return MenuTourGuide::OpenMenu;
 	}
 	return INDEX_NONE;
 }
 
-int32 ResolveForcedBusyProjectStep(bool bTargetProjectInProgress)
+int32 ResolveSkylineVisitStep(bool bInOffice, bool bMenuOpen, bool bLobbyOpen)
 {
-	return bTargetProjectInProgress ? LaunchGoalGuide::WatchDevelop : LaunchGoalGuide::WaitRunning;
+	if (bLobbyOpen) { return INDEX_NONE; }
+	if (bInOffice) { return 0; }
+	return bMenuOpen ? 2 : 1;
+}
+
+int32 ResolveDevelopingProjectStep(bool bForcedTutorial, bool bDoubleSpeed)
+{
+	if (bForcedTutorial) return bDoubleSpeed ? LaunchGoalGuide::WatchDevelopFast : LaunchGoalGuide::WatchDevelop;
+	return bDoubleSpeed ? LaunchGoalGuide::Goal::WatchDevelop : LaunchGoalGuide::Goal::SpeedUpDevelop;
+}
+
+int32 ResolveBusyOperationStep(bool bForcedTutorial, bool bAccelerationOpen, bool bCanAccelerate)
+{
+	if (bAccelerationOpen)
+	{
+		if (bForcedTutorial) return bCanAccelerate ? LaunchGoalGuide::UseAcceleration : LaunchGoalGuide::CloseAcceleration;
+		return bCanAccelerate ? LaunchGoalGuide::Goal::UseAcceleration : LaunchGoalGuide::Goal::CloseAcceleration;
+	}
+	if (!bCanAccelerate) return LaunchGoalGuide::WaitRunning;
+	return bForcedTutorial ? LaunchGoalGuide::OpenAcceleration : LaunchGoalGuide::Goal::OpenAcceleration;
+}
+
+int64 ResolveMoneyRecoveryTarget(int64 PreviousTarget, int64 ObservedCost, int64 CurrentMoney)
+{
+	const int64 Target = ObservedCost > 0 ? ObservedCost : PreviousTarget;
+	return Target > CurrentMoney ? Target : 0;
+}
+
+int32 ResolveAccelerateOperationStep(bool bInTargetOffice, bool bOwnReportOpen, bool bAccelerationOpen)
+{
+	if (!bInTargetOffice)
+	{
+		return AccelerateOperationGuide::EnterOffice;
+	}
+	// 자연 종료든 가속이든 결산 창이 흐름의 마지막 화면이다
+	if (bOwnReportOpen)
+	{
+		return AccelerateOperationGuide::ConfirmReport;
+	}
+	return bAccelerationOpen ? AccelerateOperationGuide::UseTickets : AccelerateOperationGuide::OpenAcceleration;
+}
+
+int32 ResolveReinvestFactoryStep(bool bInOffice, bool bFactoryPanelOpen, bool bBricksReached, bool bPanelVisited)
+{
+	if (bInOffice)
+	{
+		return ReinvestFactoryGuide::ExitOffice;
+	}
+	if (bFactoryPanelOpen)
+	{
+		return bBricksReached ? ReinvestFactoryGuide::ClosePanel : ReinvestFactoryGuide::ChooseUpgrade;
+	}
+	return bPanelVisited ? ReinvestFactoryGuide::HoldFactory : ReinvestFactoryGuide::OpenFactory;
 }
 }

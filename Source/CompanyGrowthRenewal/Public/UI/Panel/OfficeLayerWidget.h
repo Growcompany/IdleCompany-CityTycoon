@@ -25,6 +25,7 @@ class AWorkstationActorBase;
 class UMissionTrackerWidget;
 class UCanvasPanelSlot;
 class UCatchRingWidget;
+class UTapRingWidget;
 class UGestureHintWidget;
 enum class EFatigueSlackPhase : uint8;
 class AOfficeworker;
@@ -59,7 +60,7 @@ protected:
 	UPROPERTY(meta = (BindWidget))
 	TObjectPtr<UWidget> BackPlateBox = nullptr;
 
-	// 회사 블록(액자·이름 판·재화 칩) ― 개발·제조 연구 중에는 진행 줄이 이 자리로 올라오므로 흐려 사라진다
+	// 회사 블록(액자·이름 판·재화 칩) ― 개발·제조 연구 중에는 자리를 유지한 채 숨긴다
 	UPROPERTY(meta = (BindWidget))
 	TObjectPtr<UWidget> TopBlock = nullptr;
 
@@ -118,7 +119,7 @@ public:
 	void SetOfficePlacementBubblesSuppressed(bool bSuppressed);
 	// 직원 패널이 화면을 쓰는 동안 상단 바·버블 레이어 전체를 접는다 (직전 가시성으로 복원)
 	void SetSuppressedForEmployeePanel(bool bSuppressed);
-	// 진행 줄이 맨 위로 올라오는 동안 회사 블록을 숨긴다 ― 사무실 화면이 진행 줄 자리와 같은 판정으로 부른다
+	// 프로젝트·제조업 개발 집중 구간에는 회사 블록을 숨긴다.
 	void SetTopBlockHidden(bool bHidden);
 
 	// 수익 수집 코인 연출 재생 (오피스 진입/일괄 수집용 — 중앙 팝 원샷)
@@ -127,9 +128,16 @@ public:
 	// 튜토리얼 M10b — 사무실 [뒤로] 버튼 (ExitOffice 페이즈 하이라이트 링 타겟)
 	UWidget* GetBackButtonWidget() const;
 
+	// 월드를 누른 지점에 탭 링 1회. AbsolutePosition = Slate 절대좌표
+	void SpawnTapRing(const FVector2D& AbsolutePosition);
+
 private:
 	void BindButtonEvents();
 	void UnbindButtonEvents();
+
+	// 첫 탭 때 InGameCanvas 에 붙인다
+	UPROPERTY(Transient)
+	TObjectPtr<UTapRingWidget> TapRing = nullptr;
 
 	// 리소스 관련
 	UPROPERTY()
@@ -186,8 +194,6 @@ private:
 
 	bool bFocusLocked = false;
 	float FocusFadeAlpha = 0.0f;
-	bool bTopBlockHidden = false;
-	float TopBlockFadeAlpha = 0.0f;
 	static constexpr float FocusFadeSpeed = 12.0f;   // FInterpTo 속도(≈0.2s) — 하단 도크와 동일 체감
 
 	// 코인 연출 중 Money 위젯 자동 업데이트 억제

@@ -45,7 +45,12 @@ namespace GachaRevealModel
 	// 직원을 아는 결과만, 부위마다 낀 등급을 넘는 것 중 최고 1개(동률 = 먼저 뽑힌 것). 등급만 비교, 오름차순 인덱스.
 	TArray<int32> PickRecommended(const TArray<FGachaRevealEntry>& Entries);
 
-	// 시안 slots() 그대로(가상 세로 1440). 배치 등급: 1 = 단독, 2..10 = 10회, 11..30 = 30회. 폭은 반올림해서 넘길 것(floor 경계).
+	constexpr float SingleCardSize = 360.f;
+	constexpr float SingleCardCenterY = 560.f;
+	constexpr float SingleCardRightOffset = 140.f;
+	// 결과 대표판과 카드 격자가 같은 열 폭을 공유한다(가상 세로1440).
+	float BestPanelWidth(int32 Count, float CanvasWidth);
+	// 배치 등급: 1 = 단독, 2..10 = 10회, 11..30 = 30회. 폭은 반올림해서 넘길 것(floor 경계).
 	TArray<FGachaRevealRect> ComputeSlots(int32 Count, float CanvasWidth, bool bSettled);
 
 	// 개수 띠에 낼 등급 = 가중치>0 ∪ 실제로 나온 등급, 높은 순.

@@ -15,7 +15,9 @@ enum class EMusicType : uint8
 	OfficeFinance UMETA(DisplayName = "Office - Finance"),
 	OfficeIT UMETA(DisplayName = "Office - IT"),
 	OfficeSemiconductor UMETA(DisplayName = "Office - Semiconductor"),
-	OfficeAutomobile UMETA(DisplayName = "Office - Automobile")
+	OfficeAutomobile UMETA(DisplayName = "Office - Automobile"),
+	OfficeDevelopment UMETA(DisplayName = "Office - Development"),
+	Skyline UMETA(DisplayName = "Skyline")
 };
 
 inline FString EnumToString(EMusicType Value)

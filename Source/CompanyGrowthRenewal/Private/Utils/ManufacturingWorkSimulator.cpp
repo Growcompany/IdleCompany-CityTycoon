@@ -17,6 +17,12 @@ float Affinity(const FManufacturingWorkerInput& Worker, int32 Field)
         ? FMath::Max(0.f, Worker.Affinities[Field]) : 0.f;
 }
 
+// 기본 업무는 주 분야 하나 — 다른 분야는 장비 경로 효과로만 간다.
+float OwnAffinity(const FManufacturingWorkerInput& Worker)
+{
+    return Worker.PrimarySlot >= 0 && Worker.PrimarySlot < FieldCount ? Affinity(Worker, Worker.PrimarySlot) : 0.f;
+}
+
 TArray<FEquipmentDisciplineState> Disciplines(const FManufacturingWorkState& State)
 {
     TArray<FEquipmentDisciplineState> Result;
@@ -100,14 +106,9 @@ void BeginPeriod(FManufacturingWorkState& State, int32 BuildingId,
             Runtime.DownCount = 1;
         }
         if (Work.Rest == EManufacturingRest::Breathing) Runtime.RestUntil = Work.RestRemaining;
-        float TotalAffinity = 0;
-        for (int32 Field = 0; Field < FieldCount; ++Field) TotalAffinity += Affinity(Worker, Field);
-        for (int32 Field = 0; Field < FieldCount && TotalAffinity > 0; ++Field)
-        {
-            const float A = Affinity(Worker, Field);
-            State.PeriodTargets[Field] += Worker.BaseOutput * UEmployeeBehaviorComponent::ScoreNormInterval
-                * Worker.WorkRate * Worker.ScoreMultiplier * ProjectYield * A * A / TotalAffinity * Attempt.SegmentDuration;
-        }
+        if (OwnAffinity(Worker) > 0)
+            State.PeriodTargets[Worker.PrimarySlot] += Worker.BaseOutput * UEmployeeBehaviorComponent::ScoreNormInterval
+                * Worker.WorkRate * Worker.ScoreMultiplier * ProjectYield * OwnAffinity(Worker) * Attempt.SegmentDuration;
     }
 }
 
@@ -137,7 +138,8 @@ void FinalizePeriod(FManufacturingWorkState& State, FManufacturingWorkResult& Re
 
 void Contribute(FManufacturingWorkState& State, const FManufacturingWorkerInput& Worker,
     FEquipmentContributionContext& Context, const UFatigueConfig& Config,
-    float ProjectYield, FRandomStream& Random, FManufacturingWorkResult& Result, bool bEarnSpendablePoints)
+    float ProjectYield, FRandomStream& Random, FManufacturingWorkResult& Result, bool bEarnSpendablePoints,
+    FManufacturingResearchState* ResearchScores, double TimeOffset)
 {
     auto& Attempt = State.Equipment;
     auto& Runtime = Attempt.Employees.FindChecked(Worker.EmployeeId);
@@ -160,21 +162,23 @@ void Contribute(FManufacturingWorkState& State, const FManufacturingWorkerInput&
     }
     Context.ChosenSlot = FEmployeeEquipmentEffectEvaluator::SelectRoute(Attempt, Worker.EmployeeId,
         Worker.Loadout, Context.Disciplines, Random.FRand(), Context.RouteEffect);
-    if (Context.ChosenSlot == INDEX_NONE)
+    // 순환 업무 장비만 주 분야 밖을 고른다 — 직전 분야를 빼고 가중 랜덤
+    if (Context.ChosenSlot == INDEX_NONE && Worker.Loadout.Has(TEXT("EQF_ROUND_ROBIN")))
     {
         float TotalWeight = 0;
-        const bool bRoundRobin = Worker.Loadout.Has(TEXT("EQF_ROUND_ROBIN"));
         for (int32 Field = 0; Field < FieldCount; ++Field)
-            if (!bRoundRobin || Field != Runtime.LastNativeTarget) TotalWeight += Affinity(Worker, Field);
+            if (Field != Runtime.LastNativeTarget) TotalWeight += Affinity(Worker, Field);
         if (TotalWeight <= 0) return;
         float Roll = Random.FRand() * TotalWeight;
         for (int32 Field = 0; Field < FieldCount; ++Field)
         {
-            if (bRoundRobin && Field == Runtime.LastNativeTarget) continue;
+            if (Field == Runtime.LastNativeTarget) continue;
             Roll -= Affinity(Worker, Field);
             if (Roll <= 0) { Context.ChosenSlot = Field; break; }
         }
     }
+    else if (Context.ChosenSlot == INDEX_NONE && OwnAffinity(Worker) > 0)
+        Context.ChosenSlot = Worker.PrimarySlot;
     if (Context.ChosenSlot == INDEX_NONE) return;
     const auto& Loadout = Worker.Loadout;
     const float RandomCeiling = Loadout.Has(TEXT("EQF_STEADY_OUTPUT"))
@@ -202,6 +206,11 @@ void Contribute(FManufacturingWorkState& State, const FManufacturingWorkerInput&
         const double Gain = Candidate[Field].Acquired - Context.Disciplines[Field].Acquired;
         State.PeriodPoints[Field] += Gain;
         if (bEarnSpendablePoints) Result.Points[Field] += Gain;
+        if (ResearchScores && Gain > 0.)
+        {
+            ResearchScores->Scores[Field] += Gain;
+            Result.ResearchContributions.Add({Worker.EmployeeId, Field, static_cast<float>(Gain), Context.bCritical, static_cast<float>(TimeOffset)});
+        }
     }
     TArray<FEquipmentReliefAction> Relief;
     FEmployeeEquipmentEffectEvaluator::CommitNative(Attempt, Context, Loadout, Relief);
@@ -211,10 +220,11 @@ void Contribute(FManufacturingWorkState& State, const FManufacturingWorkerInput&
 }
 
 TArray<FEquipmentParticipant> FManufacturingWorkSimulator::Participants(const FManufacturingWorkState& State,
-    const TArray<FManufacturingWorkerInput>& Workers)
+    const TSharedRef<const TArray<FManufacturingWorkerInput>>& Workers)
 {
     TArray<FEquipmentParticipant> Result;
-    for (const auto& Worker : Workers)
+    Result.Reserve(Workers->Num());
+    for (const auto& Worker : *Workers)
     {
         FEquipmentParticipant Participant;
         Participant.EmployeeId = Worker.EmployeeId;
@@ -225,7 +235,8 @@ TArray<FEquipmentParticipant> FManufacturingWorkSimulator::Participants(const FM
         Participant.bTyping = !Work || Work->Rest == EManufacturingRest::None;
         Participant.bDown = Work && Work->Rest != EManufacturingRest::None && Work->Rest != EManufacturingRest::Breathing;
         Participant.Fatigue = Work ? Work->Fatigue : 0;
-        Participant.Loadout = Worker.Loadout;
+        // 별칭 공유 — 배열의 참조 카운트를 나눠 쓰며 원소의 효과 묶음만 가리킨다
+        Participant.Loadout = TSharedRef<const FEquipmentEffectLoadout>(Workers, &Worker.Loadout);
         Result.Add(MoveTemp(Participant));
     }
     return Result;
@@ -243,8 +254,10 @@ FManufacturingWorkResult FManufacturingWorkSimulator::Advance(FManufacturingWork
 {
     FManufacturingWorkResult Result;
     if (!FMath::IsFinite(Seconds) || Seconds <= 0 || !FMath::IsFinite(ProjectYield) || ProjectYield <= 0 || InWorkers.IsEmpty()) return Result;
-    TArray<FManufacturingWorkerInput> Workers = InWorkers;
-    Workers.Sort([](const auto& A, const auto& B) { return A.EmployeeId < B.EmployeeId; });
+    // 정렬 사본을 공유 소유로 두어 참가자들이 장비 효과를 다시 복사하지 않고 가리킨다
+    const TSharedRef<TArray<FManufacturingWorkerInput>> SortedWorkers = MakeShared<TArray<FManufacturingWorkerInput>>(InWorkers);
+    SortedWorkers->Sort([](const auto& A, const auto& B) { return A.EmployeeId < B.EmployeeId; });
+    const TArray<FManufacturingWorkerInput>& Workers = *SortedWorkers;
     if (State.RandomSeed == 0) State.RandomSeed = static_cast<int32>(GetTypeHash(BuildingId) ^ 0x4D464731);
     FRandomStream Random(State.RandomSeed);
     if (!State.Equipment.AttemptId.IsValid() || State.Equipment.Outcome != EEquipmentAttemptOutcome::Active)
@@ -261,12 +274,15 @@ FManufacturingWorkResult FManufacturingWorkSimulator::Advance(FManufacturingWork
         }
     }
     FEquipmentContributionContext Context;
-    Context.Participants = Participants(State, Workers);
+    Context.Participants = Participants(State, SortedWorkers);
     State.PendingSeconds += Seconds;
+    double BatchElapsed = 0.0;
     while (State.PendingSeconds + 1.e-9 >= SimulationStep)
     {
         const bool bResearching = Research && Research->State && Research->State->ProjectIndex > 0;
-        double StepWorkedSeconds = 0.0;
+        FManufacturingResearchState* ResearchScores = bResearching
+            && ManufacturingResearchRules::HasCapability(Research->TeamCapability, Research->RequiredCapability) ? Research->State : nullptr;
+        if (ResearchScores && ResearchScores->Scores.Num() != FieldCount) ResearchScores->Scores.Init(0., FieldCount);
         State.PendingSeconds = FMath::Max(0., State.PendingSeconds - SimulationStep);
         auto& Attempt = State.Equipment;
         for (auto& Participant : Context.Participants)
@@ -304,23 +320,28 @@ FManufacturingWorkResult FManufacturingWorkSimulator::Advance(FManufacturingWork
                 Result.Experience.FindOrAdd(Worker.EmployeeId) += Experience;
             }
             Result.WorkedSeconds += SimulationStep;
-            StepWorkedSeconds += SimulationStep;
             Work.ContributionProgress += SimulationStep * Rate;
             while (Work.ContributionProgress >= 1.)
             {
                 Work.ContributionProgress -= 1.;
-                Contribute(State, Worker, Context, Config, ProjectYield, Random, Result, !bResearching);
+                Contribute(State, Worker, Context, Config, ProjectYield, Random, Result, !bResearching, ResearchScores, BatchElapsed);
             }
         }
-        if (bResearching && ManufacturingResearchRules::Advance(*Research->State, Research->TeamCapability,
-            Research->RequiredCapability, Research->RequiredWorkSeconds, StepWorkedSeconds, Workers.Num()))
+        if (bResearching)
         {
-            Result.CompletedResearchProjectIndex = Research->State->ProjectIndex;
-            *Research->State = FManufacturingResearchState();
-            // 연구 중 쌓인 기여 소수분은 포인트 생산 단계로 넘기지 않는다.
-            for (const auto& Worker : Workers)
-                State.Employees.FindChecked(Worker.EmployeeId).ContributionProgress = 0.0;
+            const EManufacturingResearchStep ResearchStep = ManufacturingResearchRules::Advance(*Research->State,
+                Research->TeamCapability, Research->RequiredCapability, Research->TargetScores, Research->DurationSeconds, SimulationStep);
+            if (ResearchStep == EManufacturingResearchStep::Succeeded || ResearchStep == EManufacturingResearchStep::Failed)
+            {
+                if (ResearchStep == EManufacturingResearchStep::Succeeded) Result.CompletedResearchProjectIndex = Research->State->ProjectIndex;
+                else Result.FailedResearch = *Research->State;
+                *Research->State = FManufacturingResearchState();
+                // 연구 중 쌓인 기여 소수분은 포인트 생산 단계로 넘기지 않는다.
+                for (const auto& Worker : Workers)
+                    State.Employees.FindChecked(Worker.EmployeeId).ContributionProgress = 0.0;
+            }
         }
+        BatchElapsed += SimulationStep;
         if (Attempt.ActiveTime + 1.e-6 >= Attempt.SegmentDuration)
         {
             const FEquipmentAttemptRuntime Previous = Attempt;
@@ -336,13 +357,15 @@ TArray<double> FManufacturingWorkSimulator::EstimateRates(const FManufacturingWo
     const TArray<FManufacturingWorkerInput>& Workers, const UFatigueConfig& Config, float ProjectYield)
 {
     TArray<double> Result = {0., 0., 0.};
+    // 참가자 목록은 직원과 무관하게 같으므로 한 번만 만들고, 직원별로 바뀌는 칸만 갱신한다
+    FEquipmentContributionContext Context;
+    Context.Participants = Participants(State, MakeShared<TArray<FManufacturingWorkerInput>>(Workers));
     for (const auto& Worker : Workers)
     {
         const auto* Work = State.Employees.Find(Worker.EmployeeId);
         if (Work && Work->Rest != EManufacturingRest::None) continue;
-        float TotalAffinity = 0;
-        for (int32 Field = 0; Field < FieldCount; ++Field) TotalAffinity += Affinity(Worker, Field);
-        if (TotalAffinity <= 0) continue;
+        const double A = OwnAffinity(Worker);
+        if (A <= 0) continue;
         const auto& Loadout = Worker.Loadout;
         const float RandomMean = Loadout.Has(TEXT("EQF_STEADY_OUTPUT")) ?
             (Loadout.Param(TEXT("EQF_STEADY_OUTPUT"), TEXT("RandomFloor")) + Loadout.Param(TEXT("EQF_STEADY_OUTPUT"), TEXT("RandomCeiling"))) * .5f : 1.f;
@@ -350,18 +373,12 @@ TArray<double> FManufacturingWorkSimulator::EstimateRates(const FManufacturingWo
             EmployeeStatTuning::MaxCritChance, State.Equipment, Worker.EmployeeId, Loadout);
         const float Crit = 1.f + Chance * (Worker.CritPower + FEmployeeEquipmentEffectEvaluator::CritPower(State.Equipment, Worker.EmployeeId, Loadout) - 1.f);
         const float Rate = Worker.WorkRate * (1.f + FEmployeeEquipmentEffectEvaluator::SpeedPercent(State.Equipment, Worker.EmployeeId, Loadout) / 100.f);
-        for (int32 Field = 0; Field < FieldCount; ++Field)
-        {
-            FEquipmentContributionContext Context;
-            Context.EmployeeId = Worker.EmployeeId; Context.PrimarySlot = Worker.PrimarySlot; Context.ChosenSlot = Field;
-            Context.Participants = Participants(State, Workers);
-            const double A = Affinity(Worker, Field);
-            Result[Field] += Worker.BaseOutput * UEmployeeBehaviorComponent::ScoreNormInterval * Rate * Worker.ScoreMultiplier
-                * ProjectYield * A * A / TotalAffinity * RandomMean * Crit
-                * FatigueOutput(Work ? Work->Fatigue : 0, Loadout, Config)
-                * (1.f + FEmployeeEquipmentEffectEvaluator::PersonalScorePercent(State.Equipment, Context, Loadout) / 100.f)
-                * (1.f + FEmployeeEquipmentEffectEvaluator::TeamScorePercent(Context) / 100.f);
-        }
+        Context.EmployeeId = Worker.EmployeeId; Context.PrimarySlot = Worker.PrimarySlot; Context.ChosenSlot = Worker.PrimarySlot;
+        Result[Worker.PrimarySlot] += Worker.BaseOutput * UEmployeeBehaviorComponent::ScoreNormInterval * Rate * Worker.ScoreMultiplier
+            * ProjectYield * A * RandomMean * Crit
+            * FatigueOutput(Work ? Work->Fatigue : 0, Loadout, Config)
+            * (1.f + FEmployeeEquipmentEffectEvaluator::PersonalScorePercent(State.Equipment, Context, Loadout) / 100.f)
+            * (1.f + FEmployeeEquipmentEffectEvaluator::TeamScorePercent(Context) / 100.f);
     }
     return Result;
 }

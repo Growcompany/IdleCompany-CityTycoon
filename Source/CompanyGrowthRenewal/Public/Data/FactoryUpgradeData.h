@@ -79,6 +79,10 @@ struct FFactoryUpgradeDefinition : public FTableRowBase
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Upgrade|Cost", meta = (ClampMin = "1"))
 	int32 FullCostFromLevel = 1;
 
+	// 단계마다 배수가 다른 가격표(공장 업그레이드: 300 → 100만 → 500만 …). [L-1] = 레벨 L 의 다음 단계 비용, 빈 칸 뒤는 곡선
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Upgrade|Cost")
+	TArray<int64> LevelCosts;
+
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Upgrade|Unlock", meta = (ClampMin = "0"))
 	int32 RequiredHQLevel = 0;
 
@@ -93,6 +97,7 @@ struct FFactoryUpgradeDefinition : public FTableRowBase
 		Curve.Exponent = CostExponent;
 		Curve.EarlyCostMultiplier = EarlyCostMultiplier;
 		Curve.FullCostFromLevel = FullCostFromLevel;
+		Curve.LevelCosts = LevelCosts;
 		return Curve;
 	}
 

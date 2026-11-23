@@ -6,6 +6,7 @@
 #include "Manager/EmployeeManager.h"
 #include "Manager/GoalBoardSubsystem.h"
 #include "Manager/OfficeStageProgressManager.h"
+#include "Manager/SideContentSubsystem.h"
 #include "Office/OfficeRecruitmentFlowSubsystem.h"
 #include "Core/CGGameInstance.h"
 #include "Data/ShippedRecord.h"
@@ -67,20 +68,25 @@ bool UPanelIntroSubsystem::ShouldPlay(FName PanelKey) const
 	{
 		return false;
 	}
-	// 자동 안내는 후속 기획 채용과 제조업 최초 사용 맥락에만 허용한다.
+	// 자동 안내는 후속 기획 채용과 제조업·스카이라인 최초 사용 맥락에만 허용한다.
 	static const TSet<FName> ManufacturingKeys = {
 		FName(TEXT("ManufacturingUnlock")), FName(TEXT("ManufacturingOffice")),
 		FName(TEXT("ManufacturingResearch")), FName(TEXT("ManufacturingProduction"))
+	};
+	static const TSet<FName> SkylineKeys = {
+		FName(TEXT("SkylineUnlock")), FName(TEXT("SkylineMenu")), FName(TEXT("SkylineLobby"))
 	};
 	static const TSet<FName> AutoPlayKeys = {
 		FName(TEXT("RecruitPlanningNextProject")),
 		FName(TEXT("RecruitPlanningPrepareSeat"))
 	};
-	if (!AutoPlayKeys.Contains(PanelKey) && !ManufacturingKeys.Contains(PanelKey))
+	const bool bManufacturingKey = ManufacturingKeys.Contains(PanelKey);
+	const bool bSkylineKey = SkylineKeys.Contains(PanelKey);
+	if (!AutoPlayKeys.Contains(PanelKey) && !bManufacturingKey && !bSkylineKey)
 	{
 		return false;
 	}
-	if (ManufacturingKeys.Contains(PanelKey))
+	if (bManufacturingKey || bSkylineKey)
 	{
 		const UCGGameInstance* GI = Cast<UCGGameInstance>(GetGameInstance());
 		const UMissionManagerSubsystem* Missions = GI ? GI->GetSubsystem<UMissionManagerSubsystem>() : nullptr;
@@ -90,14 +96,23 @@ bool UPanelIntroSubsystem::ShouldPlay(FName PanelKey) const
 		{
 			return false;
 		}
-		bool bManufacturingUnlocked = false;
-		for (uint8 Value = 0; Value < static_cast<uint8>(ECompanyType::Max); ++Value)
+		if (bManufacturingKey)
 		{
-			const ECompanyType Company = static_cast<ECompanyType>(Value);
-			bManufacturingUnlocked |= IsManufacturingType(Company)
-				&& SaveMgr->IsIndustryAvailable(Company) && SaveMgr->IsIndustryUnlocked(Company);
+			bool bManufacturingUnlocked = false;
+			for (uint8 Value = 0; Value < static_cast<uint8>(ECompanyType::Max); ++Value)
+			{
+				const ECompanyType Company = static_cast<ECompanyType>(Value);
+				bManufacturingUnlocked |= IsManufacturingType(Company)
+					&& SaveMgr->IsIndustryAvailable(Company) && SaveMgr->IsIndustryUnlocked(Company);
+			}
+			if (!bManufacturingUnlocked) { return false; }
 		}
-		if (!bManufacturingUnlocked) { return false; }
+		// 메뉴 타일 잠금과 같은 DT 행 — 레벨을 바꾸면 잠금·안내 시점이 함께 움직인다
+		if (bSkylineKey && SaveMgr->GetHQLevel()
+			< USideContentSubsystem::ReadSkylineRequiredHQLevel(GI->GetSubsystem<UTableManagerSubsystem>()))
+		{
+			return false;
+		}
 	}
 	const UTableManagerSubsystem* TableMgr = GetGameInstance()
 		? GetGameInstance()->GetSubsystem<UTableManagerSubsystem>() : nullptr;

@@ -16,6 +16,7 @@ class UButtonWidget;
 class UCommonButtonGroupBase;
 class UCommonButtonBase;
 class UShopItemCardWidget;
+struct FShopPurchaseOutcome;
 
 /**
  * 상점 풀스크린 패널 (4탭: 일일/주간/다이아/마일리지)
@@ -92,6 +93,10 @@ private:
 	void HandlePurchaseRequested(FName RowName);
 	void ConfirmPurchase(FName RowName);
 
+	// 서버 경제 구매 ― 요청은 매니저가 보내고 결과는 OnPurchaseCompleted 로 받는다
+	void StartServerPurchase(FName RowName);
+	void HandlePurchaseCompleted(const FShopPurchaseOutcome& Outcome);
+
 	void RebuildGrid();
 	void RefreshAllCardStates();
 	void RefreshCurrencyChips();
@@ -115,7 +120,12 @@ private:
 	TArray<UShopItemCardWidget*> Cards;
 
 	EShopTab CurrentTab = EShopTab::Daily;
+	// 코드가 탭을 고르는 동안(기본 탭·시작 탭 지정) 참 — 클릭이 아니므로 전환음을 내지 않는다
+	bool bSelectingTabQuietly = false;
 	FTimerHandle InfoTextTimerHandle;
+
+	// 배경 패턴 드리프트 대상 — 매 프레임 이름 검색(위젯 트리 전체 순회)을 피하려고 생성 때 한 번 찾아 둔다
+	TWeakObjectPtr<UWidget> BGPatternWidget;
 
 	// 패널 인트로 (페이드+라이즈) 상태. 음수 = 비활성
 	float PanelIntroElapsed = -1.f;

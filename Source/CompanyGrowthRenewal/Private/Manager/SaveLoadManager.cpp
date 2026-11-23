@@ -29,7 +29,8 @@
 #include "Manager/WorldFactoryManager.h"
 #include "Manager/CountryMarketManager.h"
 #include "Manager/TradeOrderManager.h"
-#include "Manager/PlayFabManagerSubsystem.h"
+#include "Manager/GameClockSubsystem.h"
+#include "Manager/PlayerSessionSubsystem.h"
 #include "Manager/UIManagerSubsystem.h"
 #include "Manager/MissionManagerSubsystem.h"
 #include "Manager/GoalBoardSubsystem.h"
@@ -49,9 +50,15 @@
 #include "Core/CGGameInstance.h"
 #include "Data/BuildingEnhancementData.h"
 #include "Data/HQLevelUpReward.h"
+#include "Data/CloudEconomyData.h"
+#include "Data/RewardGrant.h"
 #include "EngineUtils.h"
 #include "Misc/CommandLine.h"
 #include "Utils/CF1CaptureSavePolicy.h"
+#include "Utils/CGTimerUtils.h"
+#include "Manager/FirebaseAuthSubsystem.h"
+#include "PlatformFeatures.h"
+#include "SaveGameSystem.h"
 
 void USaveLoadManager::Initialize(FSubsystemCollectionBase& Collection)
 {
@@ -71,20 +78,25 @@ void USaveLoadManager::Initialize(FSubsystemCollectionBase& Collection)
         WipeAllSaveData();
     }
 
-    // PlayFab 로그인 직후 브로드캐스트되는 오프라인 보상 요청 수신
-    if (UPlayFabManagerSubsystem* PFMgr = GetGameInstance()->GetSubsystem<UPlayFabManagerSubsystem>())
+    // 세이브 귀속은 이 아래 어떤 매니저보다 먼저 정한다 ― 설정 매니저가 로그인보다 앞서 GetCurrentSaveData() 로 슬롯을 읽는다(설계 §6.1)
+    Collection.InitializeDependency<UFirebaseAuthSubsystem>();
+    ResolveOwnershipAtBoot();
+
+    // 세션 열기 응답(서버 경과 초)마다 방송되는 오프라인 정산 요청 수신
+    // 생성 순서상 세션이 아직 없으면 구독이 조용히 빠진다 ― 먼저 초기화를 보장한다
+    Collection.InitializeDependency<UPlayerSessionSubsystem>();
+    if (UPlayerSessionSubsystem* Session = GetGameInstance()->GetSubsystem<UPlayerSessionSubsystem>())
     {
-        PFMgr->OnOfflineGainsRequested.AddUObject(this, &USaveLoadManager::CalculateOfflineGains);
-        UE_LOG(LogTemp, Log, TEXT("[SaveLoadManager] PlayFab OnOfflineGainsRequested 바인딩 완료"));
+        Session->OnOfflineGainsRequested.AddUObject(this, &USaveLoadManager::CalculateOfflineGains);
+        UE_LOG(LogTemp, Log, TEXT("[SaveLoadManager] PlayerSession OnOfflineGainsRequested 바인딩 완료"));
     }
 
-    // 시총 변경 → 호칭 승격 자동 체크 + PlayFab 리더보드 업로드
-    // Money 변경 → 주간매출 Delta 업로드
+    // 시총 변경 → 호칭 승격 자동 체크 (시총 보고는 랭킹 매니저의 주기 보고가 현재값을 읽어 간다).
+    // 주간매출은 Money 변화량이 아니라 사업 매출 지급(UResourceItemManager::StoreRevenue·RecordRevenue)이 직접 누산한다
     if (UResourceItemManager* RMgr = GetGameInstance()->GetSubsystem<UResourceItemManager>())
     {
         RMgr->OnResourceChanged.AddUObject(this, &USaveLoadManager::OnResourceChangedHandler);
-        LastMoneyValue = RMgr->GetResourceAmount(EResourceType::Money);  // Diff 기준선
-        UE_LOG(LogTemp, Log, TEXT("[SaveLoadManager] ResourceItemManager OnResourceChanged 바인딩 완료 (Money 기준선 %lld)"), LastMoneyValue);
+        UE_LOG(LogTemp, Log, TEXT("[SaveLoadManager] ResourceItemManager OnResourceChanged 바인딩 완료"));
     }
 }
 
@@ -98,9 +110,9 @@ void USaveLoadManager::Deinitialize()
     // 종료 경로 마지막 상태 보장 — 기존엔 3초 debounce 에만 의존해 마지막 변경이 유실될 수 있었음
     SaveGameData();
 
-    if (UPlayFabManagerSubsystem* PFMgr = GetGameInstance()->GetSubsystem<UPlayFabManagerSubsystem>())
+    if (UPlayerSessionSubsystem* Session = GetGameInstance()->GetSubsystem<UPlayerSessionSubsystem>())
     {
-        PFMgr->OnOfflineGainsRequested.RemoveAll(this);
+        Session->OnOfflineGainsRequested.RemoveAll(this);
     }
 
     if (UResourceItemManager* RMgr = GetGameInstance()->GetSubsystem<UResourceItemManager>())
@@ -113,34 +125,20 @@ void USaveLoadManager::Deinitialize()
 
 void USaveLoadManager::OnResourceChangedHandler(EResourceType Type, int64 NewValue)
 {
-    URankingManagerSubsystem* RankMgr = GetGameInstance()->GetSubsystem<URankingManagerSubsystem>();
-
-    // dev 프리셋 시드 구간 — 업로드만 막는다. 승격 루프는 그대로 둬야 프리셋이 등급을 자연 승격시킨다.
-    if (bLeaderboardUploadSuppressed)
-    {
-        RankMgr = nullptr;
-    }
-
     if (Type == EResourceType::MarketCap)
     {
-        // 1. 자동 승격 체크 — 조건 충족 시 연쇄 승격 가능 (시총 급증 시 한 번에 여러 단계)
+        // 세이브 복원의 시총 세팅은 시총 변화가 아니다 ― 복원 중의 캐시는 곧 교체될 이전 인스턴스라
+        // 여기서 올린 호칭은 승격 연출만 남기고 사라진다. 승격 판정은 LoadGameData 가 복원을 마친 뒤 한 번 한다.
+        if (bRestoringLoad)
+        {
+            return;
+        }
+        // 자동 승격 체크 — 조건 충족 시 연쇄 승격 가능 (시총 급증 시 한 번에 여러 단계).
+        // 시총 보고는 랭킹 매니저의 주기 보고가 현재값을 읽어 간다 — 변경마다 보내지 않는다.
         while (TryPromoteTitle())
         {
             // TryPromoteTitle 내부에서 호칭 승격 + 델리게이트 + 저장 수행
         }
-
-        // 2. 시총 리더보드 업로드 (Last 모드 — 현재 값 그대로)
-        if (RankMgr) RankMgr->UploadMarketCap(NewValue);
-    }
-    else if (Type == EResourceType::Money)
-    {
-        // Money 증가분만 주간매출 리더보드에 업로드 (Sum 모드). 지출(감소) 시엔 무시
-        const int64 Delta = NewValue - LastMoneyValue;
-        if (Delta > 0 && RankMgr)
-        {
-            RankMgr->UploadWeeklyRevenueDelta(Delta);
-        }
-        LastMoneyValue = NewValue;
     }
 }
 
@@ -161,18 +159,58 @@ bool USaveLoadManager::ComputeOfflineGains(float OfflineSeconds, bool bApplyToSa
         BuildingLookup.Add(Entry.BuildingIndex, &Entry.BuildingData);
     }
 
+    // 자동 재출시 ― 비운 동안 남은 재출시 시간이 끝나면 재출시권을 이어 쓴다. 모자라면 벌이가 좋은 건물부터.
+    TMap<int32, int32> AutoRerunTickets;
+    UProjectOperationManager* PlanOpMgr = GetGameInstance()->GetSubsystem<UProjectOperationManager>();
+    const UItemInventoryManager* PlanItems = GetGameInstance()->GetSubsystem<UItemInventoryManager>();
+    if (PlanOpMgr && PlanItems && SaveData->GameData.bRerunAutoEnabled && PlanOpMgr->IsRerunUnlocked())
+    {
+        int32 Pool = PlanItems->GetItemCount(EItemType::RerunTicket) - SaveData->GameData.PendingOfflineRerunTickets;
+        TArray<int32> Ranked;
+        PlanOpMgr->GetRerunBuildings(Ranked);
+        for (const int32 RankedID : Ranked)
+        {
+            if (Pool <= 0)
+            {
+                break;
+            }
+            const FOfficeSaveData* Planned = SaveData->GameData.OfficeDataMap.Find(RankedID);
+            if (!Planned || !Planned->bRerunAuto || Planned->bHasActiveOperation || Planned->BestLaunch.OperationSeconds <= 0.0f
+                || PlanOpMgr->GetRerunRatePerSecond(RankedID) <= 0.0f)
+            {
+                continue;
+            }
+            const float Gap = OfflineSeconds - FMath::Max(0.0f, Planned->RerunRemainingSeconds);
+            if (Gap <= 0.0f)
+            {
+                continue;
+            }
+            const int32 Used = FMath::Min(FMath::CeilToInt(Gap / Planned->BestLaunch.OperationSeconds), Pool);
+            AutoRerunTickets.Add(RankedID, Used);
+            Pool -= Used;
+        }
+    }
+
     for (TPair<int32, FOfficeSaveData>& OfficePair : SaveData->GameData.OfficeDataMap)
     {
         const int32 BuildingIndex = OfficePair.Key;
         FOfficeSaveData& OfficeData = OfficePair.Value;
 
-        // 운영 중인 프로젝트가 있어야 오프라인 수익 발생
-        if (!OfficeData.bHasActiveOperation || OfficeData.CurrentOperation.State != EOperationState::Operating)
+        // 운영 중이면 그 운영의 수익, 운영이 없으면 재출시권으로 충전해 둔 남은 시간(+자동 재출시분)만큼 재출시 수익으로 정산한다.
+        const bool bOperating = OfficeData.bHasActiveOperation && OfficeData.CurrentOperation.State == EOperationState::Operating;
+        if (OfficeData.bHasActiveOperation && !bOperating)
         {
             continue;
         }
 
-        const float OnlineRatePerSec = OfficeData.CurrentOperation.ActualRevenuePerSecond;
+        const int32 AutoTickets = bOperating ? 0 : AutoRerunTickets.FindRef(BuildingIndex);
+        const float RerunSeconds = FMath::Max(0.0f, OfficeData.RerunRemainingSeconds)
+            + static_cast<float>(AutoTickets) * OfficeData.BestLaunch.OperationSeconds;
+        float OnlineRatePerSec = OfficeData.CurrentOperation.ActualRevenuePerSecond;
+        if (!bOperating)
+        {
+            OnlineRatePerSec = (PlanOpMgr && RerunSeconds > 0.0f) ? PlanOpMgr->GetRerunRatePerSecond(BuildingIndex) : 0.0f;
+        }
         if (OnlineRatePerSec <= 0.0f)
         {
             continue;
@@ -181,7 +219,9 @@ bool USaveLoadManager::ComputeOfflineGains(float OfflineSeconds, bool bApplyToSa
         FBuildingSaveData** BuildingPtr = BuildingLookup.Find(BuildingIndex);
 
         // 운영 남은 시간을 초과한 오프라인 수익은 발생 불가 — 운영 종료 후엔 더 이상 못 벎
-        const float EffectiveSeconds = FMath::Min(OfflineSeconds, OfficeData.CurrentOperation.RemainingTime);
+        // 재출시은 충전해 둔 남은 시간까지만 번다.
+        const float EffectiveSeconds = FMath::Min(OfflineSeconds,
+            bOperating ? OfficeData.CurrentOperation.RemainingTime : RerunSeconds);
         // 건물 특성 (Idle → 오프라인 수익 배율)
         float IdleTraitFactor = 1.0f;
         if (UCGGameInstance* CGI = UCGGameInstance::GetInstance())
@@ -215,7 +255,10 @@ bool USaveLoadManager::ComputeOfflineGains(float OfflineSeconds, bool bApplyToSa
         Entry.ActualGain = ActualGain;
         Entry.LossByVault = FMath::Max(0.0f, RawIncome - ActualGain);
         Entry.VaultLevel = BuildingPtr ? (*BuildingPtr)->EnhancementLevels.FindRef(EBuildingEnhancementType::VaultCapacity) : 0;
-        Entry.bLifespanBound = (OfficeData.CurrentOperation.RemainingTime < OfflineSeconds);
+        Entry.bLifespanBound = (bOperating ? OfficeData.CurrentOperation.RemainingTime : RerunSeconds) < OfflineSeconds;
+        Entry.bRerun = !bOperating;
+        Entry.RerunTickets = AutoTickets;
+        OutResult.RerunTicketsUsed += AutoTickets;
         OutResult.TotalLostToVaultCap += Entry.LossByVault;
         OutResult.Entries.Add(Entry);
 
@@ -232,12 +275,34 @@ bool USaveLoadManager::ComputeOfflineGains(float OfflineSeconds, bool bApplyToSa
         }
 
         OfficeData.AccrueStoredRevenue(ActualGain);
+        if (!bOperating)
+        {
+            OfficeData.RerunRemainingSeconds = FMath::Max(0.0f, RerunSeconds - EffectiveSeconds);
+            SaveData->GameData.PendingOfflineRerunTickets += AutoTickets;
+            continue;
+        }
         OfficeData.CurrentOperation.ElapsedTime = FMath::Min(
             OfficeData.CurrentOperation.ElapsedTime + TimeProgressed,
             OfficeData.CurrentOperation.TotalOperationTime);
         OfficeData.CurrentOperation.RemainingTime = FMath::Max(
             0.0f,
             OfficeData.CurrentOperation.TotalOperationTime - OfficeData.CurrentOperation.ElapsedTime);
+
+        // 런타임 운영도 같은 만큼 진행한다 ― 저장 수집이 모든 건물의 세이브 운영을 런타임 운영으로 덮으므로,
+        // 세이브 쪽만 진행하면 바로 다음 저장에서 경과가 사라져 운영이 오프라인 동안 끝나지 않는다.
+        if (UProjectOperationManager* LiveOpMgr = GetGameInstance()->GetSubsystem<UProjectOperationManager>())
+        {
+            FOperationData* LiveOperation = LiveOpMgr->GetOperationByBuildingID(BuildingIndex);
+            if (LiveOperation && LiveOperation->State == EOperationState::Operating)
+            {
+                LiveOperation->ElapsedTime = FMath::Min(
+                    LiveOperation->ElapsedTime + TimeProgressed,
+                    LiveOperation->TotalOperationTime);
+                LiveOperation->RemainingTime = FMath::Max(
+                    0.0f,
+                    LiveOperation->TotalOperationTime - LiveOperation->ElapsedTime);
+            }
+        }
 
         UE_LOG(LogTemp, Log, TEXT("[SaveLoadManager] 오프라인 보상 빌딩 %d: Rate=%.2f/s x EffSec=%.0fs (Off=%.0fs, Remain=%.0fs) = Raw=%.1f, Cap=%.1f, Gain=%.1f, TimeAdvanced=%.1fs"),
             BuildingIndex, OnlineRatePerSec, EffectiveSeconds, OfflineSeconds, OfficeData.CurrentOperation.RemainingTime, RawIncome, VaultCap, ActualGain, TimeProgressed);
@@ -248,11 +313,35 @@ bool USaveLoadManager::ComputeOfflineGains(float OfflineSeconds, bool bApplyToSa
 
 void USaveLoadManager::CalculateOfflineGains(float OfflineSeconds)
 {
+	// 랭킹 방문 중에 온 오프라인 초(방문 중 백그라운드) ― 지금 금고·운영에 쌓으면 귀환 로드가 디스크 값으로 덮는다. 귀환 정산에 더한다
+	if (UCGGameInstance* AwayInstance = Cast<UCGGameInstance>(GetGameInstance()); AwayInstance && AwayInstance->IsAwayOnVisit())
+	{
+		AwayInstance->DeferOfflineSecondsUntilVisitReturn(OfflineSeconds);
+		UE_LOG(LogTemp, Log, TEXT("[SaveLoadManager] 방문 중 오프라인 %.0f초 ― 귀환 정산으로 미룬다"), OfflineSeconds);
+		return;
+	}
+	const UPlayerSessionSubsystem* Session = GetGameInstance()->GetSubsystem<UPlayerSessionSubsystem>();
+	const FDateTime IntervalEndUtc = UCGDevSettings::IsOfflineMode()
+		? FDateTime::UtcNow() : Session ? Session->GetOfflineGainsIntervalEndUtc() : FDateTime();
+	ApplyOfflineGains(OfflineSeconds, IntervalEndUtc);
+}
+
+void USaveLoadManager::SettleVisitAwayGains(float AwaySeconds)
+{
+	// 방문은 앱을 켠 채 비운 구간이다 ― 제조 개발도 백그라운드 진입 없이 이 구간의 오프라인 진행을 받는다
 	if (UManufacturingDevelopmentManager* Development = GetGameInstance()->GetSubsystem<UManufacturingDevelopmentManager>())
 	{
-		const UPlayFabManagerSubsystem* ServerTime = GetGameInstance()->GetSubsystem<UPlayFabManagerSubsystem>();
-		const FDateTime IntervalEndUtc = UCGDevSettings::IsOfflineMode()
-			? FDateTime::UtcNow() : ServerTime ? ServerTime->GetOfflineGainsIntervalEndUtc() : FDateTime();
+		Development->MarkOfflineIntervalPending();
+	}
+	ApplyOfflineGains(AwaySeconds, FDateTime::UtcNow());
+	// 정산을 일으킨 쪽이 리스너(공장·인수)까지 끝난 뒤 한 스냅샷으로 저장한다
+	SaveGameData();
+}
+
+void USaveLoadManager::ApplyOfflineGains(float OfflineSeconds, const FDateTime& IntervalEndUtc)
+{
+	if (UManufacturingDevelopmentManager* Development = GetGameInstance()->GetSubsystem<UManufacturingDevelopmentManager>())
+	{
 		Development->ApplyOfflineProgress(OfflineSeconds, IntervalEndUtc);
 	}
     // 구독자(공장)가 이번 정산분을 올리기 전에 비운다 — 2회차 정산에 지난 값이 섞이지 않게
@@ -278,10 +367,8 @@ void USaveLoadManager::CalculateOfflineGains(float OfflineSeconds)
     const float TotalLostToVaultCap = GainsResult.TotalLostToVaultCap;
     TArray<FOfflineGainEntry> Entries = MoveTemp(GainsResult.Entries);
 
-    if (TotalGained > 0.0f)
-    {
-        SaveGameData();
-    }
+    // 여기서는 디스크에 쓰지 않는다 ― 정산을 일으킨 쪽(세션 열기 적용 ApplyOpenResult·로컬 정산 SettleLocalOfflineGains·
+    // 방문 귀환 SettleVisitAwayGains·프리셋 시드)이 아래 방송의 리스너(공장·인수)와 채광소·공장 정산까지 끝난 뒤 한 스냅샷으로 저장한다.
 
     UE_LOG(LogTemp, Log, TEXT("[SaveLoadManager] 오프라인 보상 완료: %d개 빌딩, 총 %.1f원, %.0f초"),
         EligibleBuildings, TotalGained, OfflineSeconds);
@@ -294,7 +381,7 @@ void USaveLoadManager::CalculateOfflineGains(float OfflineSeconds)
     bHasPendingOfflineReport = (TotalGained > 0.0f || Entries.Num() > 0 || PendingOfflineBricks > 0);
     PendingOfflineTotal = TotalGained;
     PendingOfflineSeconds = OfflineSeconds;
-    bPendingOfflineCapReached = (OfflineSeconds >= static_cast<float>(UPlayFabManagerSubsystem::OfflineCapSeconds));
+    bPendingOfflineCapReached = (OfflineSeconds >= static_cast<float>(UPlayerSessionSubsystem::OfflineCapSeconds));
     PendingOfflineEntries = MoveTemp(Entries);
 
     UE_LOG(LogTemp, Log, TEXT("[SaveLoadManager] 오프라인 정산 상세 보관: 금고초과 손실합=%.1f원, 캡도달=%s, 내역 %d건, 벽돌 %lld개 (Consume 대기)"),
@@ -354,11 +441,11 @@ void USaveLoadManager::SettleLocalOfflineGains()
     }
 
     const float CappedSeconds = static_cast<float>(FMath::Min(ElapsedSeconds,
-        static_cast<double>(UPlayFabManagerSubsystem::OfflineCapSeconds)));
-    if (UPlayFabManagerSubsystem* PlayFabMgr = GetGameInstance()->GetSubsystem<UPlayFabManagerSubsystem>())
+        static_cast<double>(UPlayerSessionSubsystem::OfflineCapSeconds)));
+    if (UPlayerSessionSubsystem* Session = GetGameInstance()->GetSubsystem<UPlayerSessionSubsystem>())
     {
         // 기존 정산 리스너(사무실·채광소·공장)에 동일한 경과 시간을 전달한다.
-        PlayFabMgr->OnOfflineGainsRequested.Broadcast(CappedSeconds);
+        Session->BroadcastLocalOfflineSeconds(CappedSeconds);
         // 채광소·공장 리스너가 사무실 리스너 뒤에 실행될 수 있으므로 마지막에 함께 저장한다.
         SaveGameData();
     }
@@ -407,13 +494,13 @@ void USaveLoadManager::AddPendingOfflineBrickGain(int64 Bricks)
 
 float USaveLoadManager::GetOfflineCapSeconds()
 {
-    return static_cast<float>(UPlayFabManagerSubsystem::OfflineCapSeconds);
+    return static_cast<float>(UPlayerSessionSubsystem::OfflineCapSeconds);
 }
 
 // 모든 저장의 단일 관문. 아래 게이트 2개 통과 후 디스크 기록
 bool USaveLoadManager::SaveGameData()
 {
-    if (bSnapshotCommitInProgress)
+    if (bSnapshotCommitInProgress || bRestoringLoad)
     {
         RequestDeferredSave();
         return false;
@@ -455,7 +542,7 @@ bool USaveLoadManager::CommitPreparedSnapshot(const FGameSaveData& Snapshot)
 
 bool USaveLoadManager::BuildCurrentSnapshot(FGameSaveData& OutSnapshot)
 {
-    if (bSnapshotCommitInProgress || bSaveSuppressed || !bInitialLoadComplete) return false;
+    if (bSnapshotCommitInProgress || bRestoringLoad || bSaveSuppressed || !bInitialLoadComplete) return false;
     UCGGameInstance* CurrentGameInst = Cast<UCGGameInstance>(GetGameInstance());
     if (CurrentGameInst && CurrentGameInst->IsVisitMode()) return false;
     if (CurrentGameInst && !CurrentGameInst->AccrueAwayFactoryProduction()) return false;
@@ -468,6 +555,12 @@ bool USaveLoadManager::BuildCurrentSnapshot(FGameSaveData& OutSnapshot)
     if (EmployeeManager)
     {
         SaveGameInstance->GameData.NextEmployeeID = EmployeeManager->GetNextInstanceID();
+    }
+
+    // 광산 시계와 원자재 보유량이 같은 순간을 담도록 자원을 읽기 전에 입고를 정산한다.
+    if (UMineManager* IntakeMine = GetGameInstance()->GetSubsystem<UMineManager>())
+    {
+        IntakeMine->SettleAllIntake();
     }
 
     // ResourceItemManager에서 데이터 가져오기
@@ -543,10 +636,9 @@ bool USaveLoadManager::BuildCurrentSnapshot(FGameSaveData& OutSnapshot)
     if (TraitMgr)
     {
         SaveGameInstance->GameData.BuildingTraitInventory = TraitMgr->GetInventory();
-        UE_LOG(LogTemp, Log, TEXT("[SaveLoadManager] Saved BuildingTraitInventory: %d traits owned, %d encyclopedia, dust=%d, mileage=%d"),
+        UE_LOG(LogTemp, Log, TEXT("[SaveLoadManager] Saved BuildingTraitInventory: %d traits owned, %d encyclopedia, mileage=%d"),
             SaveGameInstance->GameData.BuildingTraitInventory.OwnedTraits.Num(),
             SaveGameInstance->GameData.BuildingTraitInventory.EncyclopediaUnlocked.Num(),
-            SaveGameInstance->GameData.BuildingTraitInventory.DismantleDust,
             SaveGameInstance->GameData.BuildingTraitInventory.GachaData.MileagePoints);
     }
 
@@ -587,7 +679,6 @@ bool USaveLoadManager::BuildCurrentSnapshot(FGameSaveData& OutSnapshot)
         SaveGameInstance->GameData.DerivedMissionLatchID = SaveGameInstance->GameData.DerivedMissionLatches.Num() > 0
             ? MissionMgr->GetActiveMissionID() : NAME_None;
         SaveGameInstance->GameData.bCurrentMissionReadyToClaim = MissionMgr->IsReadyToClaim();
-        SaveGameInstance->GameData.bCurrentMissionRevenueReceived = MissionMgr->HasReceivedTutorialRevenue();
         SaveGameInstance->GameData.bTutorialCompleted = MissionMgr->IsTutorialCompleted();
     }
 
@@ -722,12 +813,7 @@ bool USaveLoadManager::BuildCurrentSnapshot(FGameSaveData& OutSnapshot)
                     // StageProgress 데이터 수집 (WorldSubsystem이므로 World에서 가져옴)
                     UOfficeStageProgressManager* StageMgr = World->GetSubsystem<UOfficeStageProgressManager>();
                     UE_LOG(LogTemp, Warning, TEXT("[SaveLoadManager] StageProgress Save - StageMgr: %s"), StageMgr ? TEXT("Valid") : TEXT("NULL"));
-                    // 스카이라인은 일반 프로젝트를 로드/진행하지 않는다. 기존 프로젝트 저장값을 보존한다.
-                    if (GameInst->GetOfficeMode() == EOfficeMode::Skyline)
-                    {
-                        UE_LOG(LogTemp, Verbose, TEXT("[SaveLoadManager] Skyline visit preserves normal StageProgress"));
-                    }
-                    else if (StageMgr)
+                    if (StageMgr)
                     {
                         OfficeData.StageProgress = StageMgr->GetProgressData();
                         UE_LOG(LogTemp, Warning, TEXT("[SaveLoadManager] Saved StageProgress: Step=%d"),
@@ -778,18 +864,6 @@ bool USaveLoadManager::BuildCurrentSnapshot(FGameSaveData& OutSnapshot)
                     OfficeData.EmployeeList.Num());
             }
         }
-        else if (CurrentLevelName.Contains("RecruitmentMap"))
-        {
-            // RecruitmentMap에서 채용된 직원 데이터 저장
-            int32 ManagedBuildingIndex = GameInst ? GameInst->GetCurrentManagedBuildingIndex() : -1;
-            if (ManagedBuildingIndex >= 0 && EmployeeManager)
-            {
-                FOfficeSaveData& OfficeData = SaveGameInstance->GameData.OfficeDataMap.FindOrAdd(ManagedBuildingIndex);
-                OfficeData.EmployeeList = EmployeeManager->GetEmployeesByBuilding(ManagedBuildingIndex);
-                UE_LOG(LogTemp, Log, TEXT("[SaveLoadManager] RecruitmentMap - Employee data saved for Building %d: Count=%d"),
-                    ManagedBuildingIndex, OfficeData.EmployeeList.Num());
-            }
-        }
         else
         {
             // MainMap 외 레벨에서는 EntityManager를 건드리지 않음 (기존 데이터 자동 유지)
@@ -814,6 +888,21 @@ bool USaveLoadManager::BuildCurrentSnapshot(FGameSaveData& OutSnapshot)
         }
     }
 
+    // 운영은 GameInstance 틱이라 어느 맵에서든 진행하며 Money 를 지급한다.
+    // 지급된 Money 와 같은 저장에 모든 건물의 진행도를 실어야 재시작 뒤 같은 구간을 다시 지급하지 않고,
+    // 오프라인 정산도 마지막 남은 시간·수익률을 쓴다.
+    if (const UProjectOperationManager* OpMgr = GetGameInstance()->GetSubsystem<UProjectOperationManager>())
+    {
+        for (const FOperationData& LiveOperation : OpMgr->GetActiveOperations())
+        {
+            if (FOfficeSaveData* OfficeData = SaveGameInstance->GameData.OfficeDataMap.Find(LiveOperation.BuildingID))
+            {
+                OfficeData->CurrentOperation = LiveOperation;
+                OfficeData->bHasActiveOperation = true;
+            }
+        }
+    }
+
     // ProductionOrderManager 데이터 저장
     if (UProductionOrderManager* OrderMgr = GetGameInstance()->GetSubsystem<UProductionOrderManager>())
     {
@@ -823,25 +912,18 @@ bool USaveLoadManager::BuildCurrentSnapshot(FGameSaveData& OutSnapshot)
             SaveGameInstance->GameData.ProductionOrders.Num());
     }
 
-    // WorldMapManager 데이터 저장 (원자재/에너지/채광소/공장라인/완성품/큐)
+    // WorldMapManager 데이터 저장 (완성품 창고)
     if (UWorldMapManager* WorldMapMgr = GetGameInstance()->GetSubsystem<UWorldMapManager>())
     {
         WorldMapMgr->SerializeForSave(
-            SaveGameInstance->GameData.WorldMap_RawMaterialInventory,
-            SaveGameInstance->GameData.WorldMap_EnergyCount,
-            SaveGameInstance->GameData.WorldMap_RefinedOilCount,
-            SaveGameInstance->GameData.WorldMap_Mines,
-            SaveGameInstance->GameData.WorldMap_Lines,
-            SaveGameInstance->GameData.WorldMap_AutoAssign,
-            SaveGameInstance->GameData.WorldMap_PendingQueue,
             SaveGameInstance->GameData.WorldMap_ProductInventory,
-            SaveGameInstance->GameData.WorldMap_ProductGrades,
-            SaveGameInstance->GameData.WorldMap_LastSaveUtc);
-        UE_LOG(LogTemp, Log, TEXT("[SaveLoadManager] Saved WorldMap: Mines=%d, Lines=%d, Products=%d"),
-            SaveGameInstance->GameData.WorldMap_Mines.Num(),
-            SaveGameInstance->GameData.WorldMap_Lines.Num(),
+            SaveGameInstance->GameData.WorldMap_ProductGrades);
+        UE_LOG(LogTemp, Log, TEXT("[SaveLoadManager] Saved WorldMap: Products=%d"),
             SaveGameInstance->GameData.WorldMap_ProductInventory.Num());
     }
+
+    // 채광·공장 라인 시각과 주문 만료 시각이 놓인 경제 시각 ― 다음 실행의 첫 로드가 여기서 이어 간다
+    SaveGameInstance->GameData.EconomyClockUtc = UGameClockSubsystem::GetEconomyNowUtcFor(GetGameInstance());
 
     // CountryMarketManager 데이터 저장 (시장 수요 게이지)
     if (UCountryMarketManager* MarketMgr = GetGameInstance()->GetSubsystem<UCountryMarketManager>())
@@ -851,7 +933,7 @@ bool USaveLoadManager::BuildCurrentSnapshot(FGameSaveData& OutSnapshot)
             SaveGameInstance->GameData.WorldMap_CountryMarketStates.Num());
     }
 
-    // MineManager (신규 채광 시스템) 데이터 저장 — catchup 은 PlayFab 권위
+    // MineManager (신규 채광 시스템) 데이터 저장 — catchup 은 세션 서브시스템(서버 경과 초) 권위
     if (UMineManager* MineMgr = GetGameInstance()->GetSubsystem<UMineManager>())
     {
         MineMgr->SerializeForSave(SaveGameInstance->GameData.WorldMap_MineData);
@@ -859,7 +941,7 @@ bool USaveLoadManager::BuildCurrentSnapshot(FGameSaveData& OutSnapshot)
             SaveGameInstance->GameData.WorldMap_MineData.Num());
     }
 
-    // WorldFactoryManager 데이터 저장 (LineElapsedSec 누적 모델 — 자체 LastTick 없음, catchup 은 PlayFab 권위)
+    // WorldFactoryManager 데이터 저장 (LineElapsedSec 누적 모델 — 자체 LastTick 없음, catchup 은 세션 서브시스템 권위)
     if (UWorldFactoryManager* FactoryMgr = GetGameInstance()->GetSubsystem<UWorldFactoryManager>())
     {
         FactoryMgr->SerializeForSave(SaveGameInstance->GameData.WorldMap_FactoryData);
@@ -885,11 +967,18 @@ bool USaveLoadManager::BuildCurrentSnapshot(FGameSaveData& OutSnapshot)
 
     if (const UEmployeeEquipmentManagerSubsystem* EquipmentMgr = GetGameInstance()->GetSubsystem<UEmployeeEquipmentManagerSubsystem>())
         SaveGameInstance->GameData.EmployeeEquipmentState = EquipmentMgr->GetState();
-	if (CurrentGameInst)
-	{
-		CurrentGameInst->CopyAwayFactoryProductionFractions(SaveGameInstance->GameData.FactoryData);
-	}
-    OutSnapshot = SaveGameInstance->GameData;
+    // 세션 열기 저널·미동기 초는 서브시스템이 런타임 정본이다 ― 열기 전·적용 직후 저장이 그 순간 값을 그대로 담아야 한다
+    if (const UPlayerSessionSubsystem* Session = GetGameInstance()->GetSubsystem<UPlayerSessionSubsystem>())
+    {
+        SaveGameInstance->GameData.PendingSessionOpen = Session->GetPendingOpenJournal();
+        SaveGameInstance->GameData.UnsyncedOnlineSeconds = Session->GetUnsyncedOnlineSeconds();
+    }
+    if (CurrentGameInst)
+    {
+        CurrentGameInst->CopyAwayFactoryProductionFractions(SaveGameInstance->GameData.FactoryData);
+    }
+    // 수집용 임시 객체는 여기서 버려지므로 복사 대신 옮긴다
+    OutSnapshot = MoveTemp(SaveGameInstance->GameData);
     return true;
 }
 
@@ -898,33 +987,60 @@ void USaveLoadManager::LockSavesForDevMode()
     if (bDevModeSaveLocked) return;
     bDevModeSaveLocked = true;
 
-    // 이미 예약된 지연 저장이 잠금 직후 한 번 더 디스크를 때리지 않게 같이 끊는다
-    if (UWorld* World = GetWorld())
-    {
-        World->GetTimerManager().ClearTimer(DeferredSaveTimerHandle);
-    }
-
+    // 이미 예약된 지연 저장은 그대로 둔다 — 발화 시점의 PersistSnapshot 이 잠금을 보고 캐시만 갱신한다.
     UE_LOG(LogTemp, Warning, TEXT("[SaveLoadManager] DevMode — 이 세션의 세이브를 봉인했다 (앱 재시작 시 해제)"));
 }
 
 bool USaveLoadManager::PersistSnapshot(const FGameSaveData& Candidate)
 {
     if (bSaveSuppressed || !bInitialLoadComplete) return false;
-    // DevMode 치트 — 디스크만 건너뛰고 성공으로 돌려준다. false 를 주면 호출부가 "저장 실패" 롤백 경로를
-    // 타서 장비 장착/미션 완료 같은 인메모리 커밋까지 되돌아간다(세션 플레이가 망가짐).
-    if (bDevModeSaveLocked) return true;
     const UCGGameInstance* CurrentGameInst = Cast<UCGGameInstance>(GetGameInstance());
     if (CurrentGameInst && CurrentGameInst->IsVisitMode()) return false;
     // 캐시 객체를 교체하면 저장 경계 너머로 GetCurrentSaveData() 포인터를 들고 있던 호출부가 고아에 쓴다.
     USaveGame_GameData* SaveGameInstance = CachedSaveData ? CachedSaveData : NewObject<USaveGame_GameData>(this);
-    const FGameSaveData PreviousData = SaveGameInstance->GameData;
-    const FString PreviousSlot = SaveGameInstance->SaveSlotName;
-    SaveGameInstance->GameData = Candidate;
     const FString ActiveSlot = GetActiveSaveSlotName();
+
+    // 방금 스냅샷을 확정했으므로 대기 중인 지연 저장은 불필요 — 해제해 중복 수집/디스크 쓰기를 막는다
+    // Deinitialize 의 마지막 저장에서도 불린다 ― GameInstance 가 먼저 파괴된 경로는 CGTimer::GetLive 가 거른다
+    const auto ClearPendingDeferredSave = [this]()
+    {
+        if (FTimerManager* Timers = CGTimer::GetLive(GetGameInstance()))
+        {
+            Timers->ClearTimer(DeferredSaveTimerHandle);
+        }
+    };
+
+    // DevMode 치트 — 디스크는 건너뛰고 세션 캐시만 갱신한 뒤 성공으로 돌려준다. 이 캐시가 세션의 진실이라
+    // 맵 전환 로드(LoadGameData)도 디스크 대신 이걸 읽는다. false 를 주면 호출부가 "저장 실패" 롤백 경로를
+    // 타서 장비 장착/미션 완료 같은 인메모리 커밋까지 되돌아간다(세션 플레이가 망가짐).
+    // 계정 전환 정지·귀속 보류도 같은 방식이다 ― 디스크에는 남의 계정 진행도, 바뀌는 도중의 진행도 쓰지 않는다
+    if (bDevModeSaveLocked || bAccountSwitchFrozen || bOwnershipHeld)
+    {
+        SaveGameInstance->GameData = Candidate;
+        SaveGameInstance->SaveSlotName = ActiveSlot;
+        CachedSaveData = SaveGameInstance;
+        ClearPendingDeferredSave();
+        return true;
+    }
+
+    // 후보를 한 번만 복사해 캐시와 맞바꾼다 ― 맞바꾼 뒤 PreviousData 에는 실패 때 되돌릴 이전 값이 남는다.
+    // 후보가 캐시 자신을 가리켜도 사본을 먼저 뜨므로 안전하다.
+    FGameSaveData PreviousData = Candidate;
+    Swap(SaveGameInstance->GameData, PreviousData);
+    const FString PreviousSlot = SaveGameInstance->SaveSlotName;
     SaveGameInstance->SaveSlotName = ActiveSlot;
     if (UCGDevSettings::IsOfflineMode())
     {
         SaveGameInstance->GameData.OfflineLastSaveUtc = FDateTime::UtcNow();
+    }
+    else
+    {
+        // 주인이 확정됐으면 매 저장에 표시한다(설계 §6.1). 미확정(표시 없음)이면 세이브의 값을 그대로 둔다
+        if (!ConfirmedOwnerPid.IsEmpty())
+        {
+            SaveGameInstance->GameData.OwnerPid = ConfirmedOwnerPid;
+        }
+        ApplyPendingCloudGeneration(SaveGameInstance->GameData);
     }
     bool bSuccess = UGameplayStatics::SaveGameToSlot(SaveGameInstance, ActiveSlot, 0);
 
@@ -933,17 +1049,28 @@ bool USaveLoadManager::PersistSnapshot(const FGameSaveData& Candidate)
     {
         CachedSaveData = SaveGameInstance;
         UE_LOG(LogTemp, Warning, TEXT("[SaveLoadManager] Game saved successfully!"));
+        ClearPendingDeferredSave();
 
-        // 방금 전체 저장했으므로 대기 중인 지연 저장은 불필요 — 해제해 중복 디스크 쓰기 방지
-        if (UWorld* World = GetGameInstance() ? GetGameInstance()->GetWorld() : nullptr)
+        // 대기 세대가 디스크에 실렸다 ― 이제부터는 디스크·캐시 값이 정본이다
+        bHasPendingCloudGeneration = false;
+        // 전환으로 갈아 끼운 슬롯이 새 주인 표시·세대와 함께 디스크에 실렸다 ― 이제 전환 기록을 지워도 다음 부팅이 같은 상태를 읽는다
+        if (bClearSwitchRecordAfterSave)
         {
-            World->GetTimerManager().ClearTimer(DeferredSaveTimerHandle);
+            bClearSwitchRecordAfterSave = false;
+            if (UFirebaseAuthSubsystem* Auth = GetGameInstance()->GetSubsystem<UFirebaseAuthSubsystem>())
+            {
+                Auth->ClearAppliedSwitchRecord();
+            }
         }
 
+        if (!UCGDevSettings::IsOfflineMode())
+        {
+            OnSaveCommittedToDisk.Broadcast();
+        }
     }
     else
     {
-        SaveGameInstance->GameData = PreviousData;
+        SaveGameInstance->GameData = MoveTemp(PreviousData);
         SaveGameInstance->SaveSlotName = PreviousSlot;
         UE_LOG(LogTemp, Error, TEXT("[SaveLoadManager] Failed to save game!"));
     }
@@ -998,14 +1125,16 @@ bool USaveLoadManager::CommitEquipmentSnapshot(const FGameSaveData& Candidate, T
 
 void USaveLoadManager::RequestDeferredSave()
 {
+    // 다른 서브시스템의 Deinitialize 에서도 불린다 ― 월드가 없거나 GameInstance 가 먼저 파괴됐으면 예약하지 않는다
     UWorld* World = GetGameInstance() ? GetGameInstance()->GetWorld() : nullptr;
-    if (!World)
+    FTimerManager* LiveTimers = CGTimer::GetLive(World);
+    if (!LiveTimers)
     {
         return;
     }
 
     // 스로틀: 이미 대기 중이면 유지 — 디바운스(매번 리셋)면 홀드 연타 중 저장이 무한 연기됨
-    FTimerManager& TimerMgr = World->GetTimerManager();
+    FTimerManager& TimerMgr = *LiveTimers;
     if (TimerMgr.IsTimerActive(DeferredSaveTimerHandle))
     {
         return;
@@ -1035,33 +1164,49 @@ void USaveLoadManager::WipeAllSaveData()
 
 bool USaveLoadManager::LoadGameData()
 {
-    const FString LoadSlot = GetActiveSaveSlotName();
-    if (!UGameplayStatics::DoesSaveGameExist(LoadSlot, 0))
+    USaveGame_GameData* LoadGameInstance = nullptr;
+    if (bDevModeSaveLocked && CachedSaveData)
     {
-        // 저장 없는 첫 실행도 OnGameDataLoaded broadcast — Dev 빌드 자동 시나리오 적용
-        // (ResourceItemManager.HandleGameDataLoaded 가 Rich/Default 등 즉시 세팅하도록).
-        UE_LOG(LogTemp, Log, TEXT("[SaveLoadManager] No save file - broadcasting OnGameDataLoaded with empty state"));
-        OnGameDataLoaded.Broadcast();
-        // 신규 게임 — 복원 브로드캐스트(미션 M1 시작 등) 이후부터 저장 허용
-        bInitialLoadComplete = true;
-        bLocalOfflineGainsSettledAfterLoad = true;
-        if (UManufacturingDevelopmentManager* Development = GetGameInstance()->GetSubsystem<UManufacturingDevelopmentManager>()) Development->ResetAfterLoad();
-        return false;
+        // DevMode 세션은 디스크에 쓰지 않아 디스크는 DevMode 이전 상태다. 다시 읽으면 맵을 옮길 때마다
+        // 자원·HQ·건설·미션이 되돌아가므로, 저장이 갱신해 온 세션 캐시를 디스크 대신 복원 원본으로 쓴다.
+        // 디스크 로드처럼 새 인스턴스로 복사한다 — 복원 도중의 저장이 캐시를 다시 써도 아래에서 쥔 포인터가 살아 있게.
+        LoadGameInstance = NewObject<USaveGame_GameData>(this);
+        LoadGameInstance->GameData = CachedSaveData->GameData;
+        LoadGameInstance->SaveSlotName = CachedSaveData->SaveSlotName;
+        UE_LOG(LogTemp, Warning, TEXT("[SaveLoadManager] DevMode — 디스크 대신 세션 캐시에서 복원"));
+    }
+    else
+    {
+        const FString LoadSlot = GetActiveSaveSlotName();
+        // 백업을 받는 중인 전환은 슬롯을 읽지 않는다 ― 지금 슬롯은 떠나는 계정의 진행이다(설계 §6.4). 저장은 이미 막혀 있다
+        if (bSlotReadBlocked || !UGameplayStatics::DoesSaveGameExist(LoadSlot, 0))
+        {
+            // 저장 없는 첫 실행도 OnGameDataLoaded broadcast — Dev 빌드 자동 시나리오 적용
+            // (ResourceItemManager.HandleGameDataLoaded 가 Rich/Default 등 즉시 세팅하도록).
+            UE_LOG(LogTemp, Log, TEXT("[SaveLoadManager] No save file - broadcasting OnGameDataLoaded with empty state"));
+            OnGameDataLoaded.Broadcast();
+            // 신규 게임 — 복원 브로드캐스트(미션 M1 시작 등) 이후부터 저장 허용
+            bInitialLoadComplete = true;
+            bLocalOfflineGainsSettledAfterLoad = true;
+            if (UManufacturingDevelopmentManager* Development = GetGameInstance()->GetSubsystem<UManufacturingDevelopmentManager>()) Development->ResetAfterLoad();
+            return false;
+        }
+
+        LoadGameInstance = Cast<USaveGame_GameData>(UGameplayStatics::LoadGameFromSlot(LoadSlot, 0));
+        if (!LoadGameInstance)
+        {
+            // 로드 실패도 broadcast (자동 시나리오 보장)
+            OnGameDataLoaded.Broadcast();
+            // 로드 실패 = 빈 상태로 진행 — 이후 저장 허용
+            bInitialLoadComplete = true;
+            bLocalOfflineGainsSettledAfterLoad = true;
+            if (UManufacturingDevelopmentManager* Development = GetGameInstance()->GetSubsystem<UManufacturingDevelopmentManager>()) Development->ResetAfterLoad();
+            return false;
+        }
     }
 
-    USaveGame_GameData* LoadGameInstance = Cast<USaveGame_GameData>(
-        UGameplayStatics::LoadGameFromSlot(LoadSlot, 0));
-
-    if (!LoadGameInstance)
-    {
-        // 로드 실패도 broadcast (자동 시나리오 보장)
-        OnGameDataLoaded.Broadcast();
-        // 로드 실패 = 빈 상태로 진행 — 이후 저장 허용
-        bInitialLoadComplete = true;
-        bLocalOfflineGainsSettledAfterLoad = true;
-        if (UManufacturingDevelopmentManager* Development = GetGameInstance()->GetSubsystem<UManufacturingDevelopmentManager>()) Development->ResetAfterLoad();
-        return false;
-    }
+    // 아래 복원·방송·후속 로드가 끝날 때까지 저장 요청은 지연 저장으로 돌린다(맵 전환 로드도 포함)
+    bRestoringLoad = true;
 
     // EmployeeManager에 NextEmployeeID만 복원 (전역 관리)
     // 직원 목록은 건물별로 FOfficeSaveData에서 로드됨
@@ -1069,42 +1214,6 @@ bool USaveLoadManager::LoadGameData()
     if (EmployeeManager)
     {
         EmployeeManager->SetNextInstanceID(LoadGameInstance->GameData.NextEmployeeID);
-
-        // 마이그레이션: 기존 전역 EmployeeList가 있고 OfficeDataMap의 직원이 비어있으면 마이그레이션
-        if (LoadGameInstance->GameData.EmployeeList.Num() > 0)
-        {
-            bool bNeedsMigration = true;
-            for (const auto& Pair : LoadGameInstance->GameData.OfficeDataMap)
-            {
-                if (Pair.Value.EmployeeList.Num() > 0)
-                {
-                    bNeedsMigration = false;
-                    break;
-                }
-            }
-
-            if (bNeedsMigration)
-            {
-                UE_LOG(LogTemp, Warning, TEXT("[SaveLoadManager] Migrating %d employees from global list to building-based storage"),
-                    LoadGameInstance->GameData.EmployeeList.Num());
-
-                // 직원들을 해당 건물에 배정
-                for (const FEmployeeInstance& Employee : LoadGameInstance->GameData.EmployeeList)
-                {
-                    int32 BuildingIdx = Employee.AssignedBuildingIndex;
-                    if (BuildingIdx >= 0)
-                    {
-                        FOfficeSaveData& OfficeData = LoadGameInstance->GameData.OfficeDataMap.FindOrAdd(BuildingIdx);
-                        OfficeData.EmployeeList.Add(Employee);
-                    }
-                }
-
-                // 마이그레이션 후 전역 리스트 비우기 (다음 저장 시 정리됨)
-                LoadGameInstance->GameData.EmployeeList.Empty();
-
-                UE_LOG(LogTemp, Warning, TEXT("[SaveLoadManager] Migration completed"));
-            }
-        }
 
         // NextEmployeeID 무결성 검증: OfficeDataMap 전체의 최대 ID와 대조
         int32 MaxEmployeeID = 0;
@@ -1142,7 +1251,7 @@ bool USaveLoadManager::LoadGameData()
         {
             for (const auto& Pair : LoadGameInstance->GameData.ResourceBank)
             {
-                UE_LOG(LogTemp, Warning, TEXT("[SaveLoadManager] Loading Resource: Type=%d, Amount=%d"),
+                UE_LOG(LogTemp, Warning, TEXT("[SaveLoadManager] Loading Resource: Type=%d, Amount=%lld"),
                     (int32)Pair.Key, Pair.Value);
             }
             ResourceManager->SetAllResources(LoadGameInstance->GameData.ResourceBank);
@@ -1234,10 +1343,9 @@ bool USaveLoadManager::LoadGameData()
     if (TraitMgr)
     {
         TraitMgr->SetInventory(LoadGameInstance->GameData.BuildingTraitInventory);
-        UE_LOG(LogTemp, Log, TEXT("[SaveLoadManager] Loaded BuildingTraitInventory: %d traits owned, %d encyclopedia, dust=%d, mileage=%d"),
+        UE_LOG(LogTemp, Log, TEXT("[SaveLoadManager] Loaded BuildingTraitInventory: %d traits owned, %d encyclopedia, mileage=%d"),
             LoadGameInstance->GameData.BuildingTraitInventory.OwnedTraits.Num(),
             LoadGameInstance->GameData.BuildingTraitInventory.EncyclopediaUnlocked.Num(),
-            LoadGameInstance->GameData.BuildingTraitInventory.DismantleDust,
             LoadGameInstance->GameData.BuildingTraitInventory.GachaData.MileagePoints);
     }
 
@@ -1435,26 +1543,35 @@ bool USaveLoadManager::LoadGameData()
         }
     }
 
+    // 방송 전에 캐시부터 세운다 — 구독자는 GetCurrentSaveData() 로 이 인스턴스를 읽고 써야 한다. 방송 뒤에 세우면
+    // 이전 캐시(첫 로드면 디스크 재로드 사본)를 읽고, 방송 중 쓴 값은 교체와 함께 버려진다.
+    // 다음 저장도 이 인스턴스를 재사용해야 런타임 매니저가 안 들고 있는 필드가 살아남는다.
+    // 위 복원 구간보다 앞당기지 않는다: 거기서 쥔 OfficeData 포인터·OfficeDataMap 순회가 복원 중 저장(캐시 GameData 대입)에 무효화된다.
+    CachedSaveData = LoadGameInstance;
+    // 전환으로 복원한 세이브는 받은 백업의 세대를 이어받는다 ― 세이브 안의 값은 그 백업을 올린 기기가 업로드 전에 가졌던 세대다
+    ApplyPendingCloudGeneration(LoadGameInstance->GameData);
+
+    // 세션 저널·미동기 초는 프로세스 수명 동안 서브시스템이 쥔다 ― 맵 전환 로드가 진행 중 값을 저장본으로 되돌리지 않게 최초 로드에서만 넘긴다
+    if (!bInitialLoadComplete)
+    {
+        if (UPlayerSessionSubsystem* Session = GetGameInstance()->GetSubsystem<UPlayerSessionSubsystem>())
+        {
+            Session->RestorePersistedState(LoadGameInstance->GameData.PendingSessionOpen, LoadGameInstance->GameData.UnsyncedOnlineSeconds);
+        }
+    }
+
     // 로드 완료 이벤트 발생
     UE_LOG(LogTemp, Warning, TEXT("[SaveLoadManager] Broadcasting OnGameDataLoaded event"));
     OnGameDataLoaded.Broadcast();
 
+#if !UE_BUILD_SHIPPING
+    // 디스크에서 세이브를 한 번 더 통째로 읽는 디버그 덤프 — 맵 전환마다 도므로 출시 빌드에서는 뺀다
     DebugPrintSaveData();
-
-    // 캐시 설정 — 다음 저장이 이 인스턴스를 재사용해야 런타임 매니저가 안 들고 있는 필드가 살아남는다
-    CachedSaveData = LoadGameInstance;
-    UE_LOG(LogTemp, Log, TEXT("[SaveLoadManager] Save data cached after load"));
+#endif
 
     // 로드 + 복원 브로드캐스트 완료 — 이 시점부터 저장 허용. (브로드캐스트 도중 핸들러가 저장을 시도해도
     // 위 게이트가 막아, 미션 복원 전 None 값이 디스크에 써지는 것을 차단한다.)
     bInitialLoadComplete = true;
-
-    // 본사 레벨 마이그레이션 (기존 세이브 호환)
-    if (CachedSaveData && CachedSaveData->GameData.HQLevel < 1)
-    {
-        CachedSaveData->GameData.HQLevel = 1;
-        UE_LOG(LogTemp, Warning, TEXT("[SaveLoadManager] HQLevel migrated to 1"));
-    }
 
     // Operation 복원 (이미 메모리에 있으면 스킵됨 - 레벨 전환 시 중복 로드 방지)
     if (UProjectOperationManager* OpMgr = GameInst->GetSubsystem<UProjectOperationManager>())
@@ -1469,37 +1586,25 @@ bool USaveLoadManager::LoadGameData()
         OrderMgr->LoadOrdersFromSave();
     }
 
-    // WorldMapManager 복원 (원자재/채광소/공장라인/완성품 + 오프라인 catchup)
+    // WorldMapManager 복원 (완성품 창고)
     if (UWorldMapManager* WorldMapMgr = GameInst->GetSubsystem<UWorldMapManager>())
     {
         WorldMapMgr->LoadFromSave(
-            LoadGameInstance->GameData.WorldMap_RawMaterialInventory,
-            LoadGameInstance->GameData.WorldMap_EnergyCount,
-            LoadGameInstance->GameData.WorldMap_RefinedOilCount,
-            LoadGameInstance->GameData.WorldMap_Mines,
-            LoadGameInstance->GameData.WorldMap_Lines,
-            LoadGameInstance->GameData.WorldMap_AutoAssign,
-            LoadGameInstance->GameData.WorldMap_PendingQueue,
             LoadGameInstance->GameData.WorldMap_ProductInventory,
-            LoadGameInstance->GameData.WorldMap_ProductGrades,
-            LoadGameInstance->GameData.WorldMap_LastSaveUtc);
-        UE_LOG(LogTemp, Log, TEXT("[SaveLoadManager] Loaded WorldMap: Mines=%d, Lines=%d, Products=%d"),
-            LoadGameInstance->GameData.WorldMap_Mines.Num(),
-            LoadGameInstance->GameData.WorldMap_Lines.Num(),
+            LoadGameInstance->GameData.WorldMap_ProductGrades);
+        UE_LOG(LogTemp, Log, TEXT("[SaveLoadManager] Loaded WorldMap: Products=%d"),
             LoadGameInstance->GameData.WorldMap_ProductInventory.Num());
     }
 
-    // CountryMarketManager 복원 (수요 게이지 + 오프라인 회복 시뮬)
+    // CountryMarketManager 복원 (수요 게이지) — 오프라인 회복은 세션 OnOfflineGainsRequested 가 별도로 트리거
     if (UCountryMarketManager* MarketMgr = GameInst->GetSubsystem<UCountryMarketManager>())
     {
-        MarketMgr->LoadStates(
-            LoadGameInstance->GameData.WorldMap_CountryMarketStates,
-            LoadGameInstance->GameData.WorldMap_LastSaveUtc);
+        MarketMgr->LoadStates(LoadGameInstance->GameData.WorldMap_CountryMarketStates);
         UE_LOG(LogTemp, Log, TEXT("[SaveLoadManager] Loaded CountryMarketStates: %d cells"),
             LoadGameInstance->GameData.WorldMap_CountryMarketStates.Num());
     }
 
-    // MineManager (신규 채광 시스템) 복원 — 오프라인 catchup 은 PlayFab OnOfflineGainsRequested 가 별도로 트리거
+    // MineManager (신규 채광 시스템) 복원 — 오프라인 catchup 은 세션 OnOfflineGainsRequested 가 별도로 트리거
     if (UMineManager* MineMgr = GameInst->GetSubsystem<UMineManager>())
     {
         MineMgr->LoadFromSave(LoadGameInstance->GameData.WorldMap_MineData);
@@ -1507,7 +1612,7 @@ bool USaveLoadManager::LoadGameData()
             LoadGameInstance->GameData.WorldMap_MineData.Num());
     }
 
-    // WorldFactoryManager 복원 — 오프라인 catchup 은 PlayFab OnOfflineGainsRequested 가 별도로 트리거 (12h 캡 + 0.2x 효율)
+    // WorldFactoryManager 복원 — 오프라인 catchup 은 세션 OnOfflineGainsRequested 가 별도로 트리거 (12h 캡 + 0.2x 효율)
     if (UWorldFactoryManager* FactoryMgr = GameInst->GetSubsystem<UWorldFactoryManager>())
     {
         FactoryMgr->LoadFromSave(LoadGameInstance->GameData.WorldMap_FactoryData);
@@ -1531,6 +1636,20 @@ bool USaveLoadManager::LoadGameData()
             LoadGameInstance->GameData.TradeOrders_Active.Num());
     }
 
+    // 경제 시계는 라인·주문 기록이 복원된 뒤 이어 붙인다 ― 서버 시각을 이미 받았으면 드러난 공백만큼 방금 복원한 기록을 옮긴다
+    if (UGameClockSubsystem* EconomyClock = GameInst->GetSubsystem<UGameClockSubsystem>())
+    {
+        EconomyClock->RestoreEconomyClock(LoadGameInstance->GameData.EconomyClockUtc);
+    }
+
+    bRestoringLoad = false;
+
+    // 복원 중 시총 세팅에서 건너뛴 호칭 승격 판정 — 사무실에서 늘어난 프로젝트 수처럼 시총 밖 조건이 채워졌으면
+    // 복원이 끝난 지금(새 캐시·새 월드 기준) 승격하고 저장한다
+    while (TryPromoteTitle())
+    {
+    }
+
     if (UCGDevSettings::IsOfflineMode() && !bLocalOfflineGainsSettledAfterLoad)
     {
         bLocalOfflineGainsSettledAfterLoad = true;
@@ -1545,8 +1664,8 @@ bool USaveLoadManager::LoadGameData()
 
 USaveGame_GameData* USaveLoadManager::GetCurrentSaveData()
 {
-    // 캐시가 없으면 로드
-    if (!CachedSaveData)
+    // 캐시가 없으면 로드 ― 백업을 받는 중인 전환이면 떠나는 계정의 슬롯을 읽지 않는다
+    if (!CachedSaveData && !bSlotReadBlocked)
     {
         const FString ExistingSlot = GetActiveSaveSlotName();
         if (UGameplayStatics::DoesSaveGameExist(ExistingSlot, 0))
@@ -1572,6 +1691,328 @@ void USaveLoadManager::InvalidateCache()
 {
     CachedSaveData = nullptr;
     UE_LOG(LogTemp, Log, TEXT("[SaveLoadManager] Cache invalidated"));
+}
+
+// ========== 계정 귀속 · 계정 전환 (Firebase 3단계 §6.1 · §6.4) ==========
+
+FString USaveLoadManager::SlotFilePath(const FString& SlotName)
+{
+    // 기본 세이브 시스템(Windows·Android)의 슬롯 경로와 같다 ― 이름 바꾸기는 저장 API 가 없어 파일로 한다
+    return FString::Printf(TEXT("%sSaveGames/%s.sav"), *FPaths::ProjectSavedDir(), *SlotName);
+}
+
+bool USaveLoadManager::MoveSlotFile(const FString& FromSlot, const FString& ToSlot) const
+{
+    const FString FromPath = SlotFilePath(FromSlot);
+    if (!IFileManager::Get().FileExists(*FromPath))
+    {
+        return true;
+    }
+    return IFileManager::Get().Move(*SlotFilePath(ToSlot), *FromPath, /*Replace=*/true, /*EvenIfReadOnly=*/true);
+}
+
+FString USaveLoadManager::ReadSlotOwnerPid(const FString& SlotName)
+{
+    if (!UGameplayStatics::DoesSaveGameExist(SlotName, 0))
+    {
+        return FString();
+    }
+    const USaveGame_GameData* SlotData = Cast<USaveGame_GameData>(UGameplayStatics::LoadGameFromSlot(SlotName, 0));
+    return SlotData ? SlotData->GameData.OwnerPid : FString();
+}
+
+void USaveLoadManager::ApplyPendingCloudGeneration(FGameSaveData& Data) const
+{
+    if (bHasPendingCloudGeneration)
+    {
+        Data.CloudBaseGeneration = PendingCloudGeneration;
+    }
+}
+
+void USaveLoadManager::ResolveOwnershipAtBoot()
+{
+    // 로컬 개발 모드 슬롯·저장이 봉인된 격리 캡처·게임 인스턴스가 아닌 자동화 하네스는 계정 귀속 대상이 아니다(슬롯 파일을 옮길 수 있다)
+    if (UCGDevSettings::IsOfflineMode() || bSaveSuppressed || !Cast<UCGGameInstance>(GetGameInstance()))
+    {
+        return;
+    }
+    UFirebaseAuthSubsystem* Auth = GetGameInstance()->GetSubsystem<UFirebaseAuthSubsystem>();
+    if (!Auth)
+    {
+        UE_LOG(LogTemp, Error, TEXT("[SaveLoadManager] 인증 서브시스템이 없어 세이브 귀속을 판정하지 못했다"));
+        return;
+    }
+    const FAuthTokenRecord& Record = Auth->GetStoredRecord();
+    const FString Slot = GetActiveSaveSlotName();
+    const FString PrevSlot = PrevSlotName(Slot);
+    const FString RestoreSlot = RestoreSlotName(Slot);
+
+    // 1) 미완료 전환 ― 슬롯을 읽기 전에 처리한다
+    const bool bSlotExists = UGameplayStatics::DoesSaveGameExist(Slot, 0);
+    const FString SlotOwnerForSwitch = Record.Switch.IsActive() && Record.Switch.Stage == EAuthSwitchStage::Fresh && bSlotExists
+        ? ReadSlotOwnerPid(Slot) : FString();
+    const EAuthSwitchBootAction SwitchAction = FAuthRules::ResolveSwitchAtBoot(Record.Switch, Record.LastPid,
+        UGameplayStatics::DoesSaveGameExist(RestoreSlot, 0), bSlotExists, SlotOwnerForSwitch);
+    const FString ToPid = Record.Switch.ToPid;
+
+    switch (SwitchAction)
+    {
+    case EAuthSwitchBootAction::Discard:
+        UE_LOG(LogTemp, Error, TEXT("[FirebaseAuth] 전환 기록의 대상(%s)이 저장소 계정(%s)과 다르다 ― 기록을 버린다"),
+            *FAuthRules::ShortPid(ToPid), *FAuthRules::ShortPid(Record.LastPid));
+        Auth->ClearAppliedSwitchRecord();
+        break;
+
+    case EAuthSwitchBootAction::ResumeDownload:
+        bSlotReadBlocked = true;
+        bAccountSwitchFrozen = true;
+        UE_LOG(LogTemp, Warning, TEXT("[FirebaseAuth] save owner hold owner=- pid=%s ― 계정 전환 마무리 중(백업 받기). 슬롯을 읽지 않고 저장을 막는다"),
+            *FAuthRules::ShortPid(ToPid));
+        return;
+
+    case EAuthSwitchBootAction::ApplyStaged:
+        if (!MoveSlotFile(Slot, PrevSlot) || !MoveSlotFile(RestoreSlot, Slot))
+        {
+            // 떠나는 계정의 진행을 새 계정 이름으로 쓰지 않는다 ― 이 실행은 슬롯을 읽지도 저장하지도 않는다
+            bSlotReadBlocked = true;
+            bAccountSwitchFrozen = true;
+            UE_LOG(LogTemp, Error, TEXT("[FirebaseAuth] save owner restore fail pid=%s ― 슬롯 파일을 옮기지 못했다(다음 실행에서 다시)"),
+                *FAuthRules::ShortPid(ToPid));
+            return;
+        }
+        ConfirmedOwnerPid = ToPid;
+        bHasPendingCloudGeneration = true;
+        PendingCloudGeneration = Record.Switch.Generation;
+        bClearSwitchRecordAfterSave = true;
+        UE_LOG(LogTemp, Log, TEXT("[FirebaseAuth] save owner restore owner=%s pid=%s generation=%lld"),
+            *FAuthRules::ShortPid(Record.Switch.FromPid), *FAuthRules::ShortPid(ToPid), Record.Switch.Generation);
+        UE_LOG(LogTemp, Log, TEXT("[CloudSave] restore applied pid=%s"), *FAuthRules::ShortPid(ToPid));
+        return;
+
+    case EAuthSwitchBootAction::ApplyFresh:
+        if (!MoveSlotFile(Slot, PrevSlot))
+        {
+            bSlotReadBlocked = true;
+            bAccountSwitchFrozen = true;
+            UE_LOG(LogTemp, Error, TEXT("[FirebaseAuth] save owner reset fail pid=%s ― 슬롯 파일을 옮기지 못했다(다음 실행에서 다시)"),
+                *FAuthRules::ShortPid(ToPid));
+            return;
+        }
+        ConfirmedOwnerPid = ToPid;
+        bClearSwitchRecordAfterSave = true;
+        UE_LOG(LogTemp, Log, TEXT("[FirebaseAuth] save owner reset owner=%s pid=%s ― 앞 진행은 %s 에 두고 새 게임"),
+            *FAuthRules::ShortPid(Record.Switch.FromPid), *FAuthRules::ShortPid(ToPid), *PrevSlot);
+        UE_LOG(LogTemp, Log, TEXT("[CloudSave] restore fresh pid=%s"), *FAuthRules::ShortPid(ToPid));
+        return;
+
+    case EAuthSwitchBootAction::AlreadyApplied:
+        // 앞 부팅이 갈아 끼우고 첫 저장 전에 끝났다 ― 슬롯은 이미 새 계정 것이다
+        ConfirmedOwnerPid = ToPid;
+        if (Record.Switch.Stage == EAuthSwitchStage::Staged)
+        {
+            bHasPendingCloudGeneration = true;
+            PendingCloudGeneration = Record.Switch.Generation;
+        }
+        bClearSwitchRecordAfterSave = true;
+        UE_LOG(LogTemp, Log, TEXT("[FirebaseAuth] save owner keep owner=%s pid=%s ― 전환은 앞 실행에서 이미 적용됨"),
+            *FAuthRules::ShortPid(ToPid), *FAuthRules::ShortPid(ToPid));
+        return;
+
+    default:
+        break;
+    }
+
+    // 2) 첫 로드 판정 ― 여기서 슬롯을 캐시에 올린다(설정 매니저가 곧 같은 캐시를 읽는다)
+    const USaveGame_GameData* Existing = GetCurrentSaveData();
+    const FString OwnerPid = Existing ? Existing->GameData.OwnerPid : FString();
+    switch (FAuthRules::ResolveFirstLoad(/*bSwitchDownloading=*/false, OwnerPid, Record.LastPid))
+    {
+    case ESaveOwnerFirstLoad::ReadOwned:
+        ConfirmedOwnerPid = OwnerPid;
+        UE_LOG(LogTemp, Log, TEXT("[FirebaseAuth] save owner keep owner=%s pid=%s"),
+            *FAuthRules::ShortPid(OwnerPid), *FAuthRules::ShortPid(Record.LastPid));
+        break;
+    case ESaveOwnerFirstLoad::ReadAndHold:
+        bOwnershipHeld = true;
+        UE_LOG(LogTemp, Warning, TEXT("[FirebaseAuth] save owner hold owner=%s pid=%s ― 다른 계정 표시. 세션 응답까지 디스크 저장을 보류한다"),
+            *FAuthRules::ShortPid(OwnerPid), Record.LastPid.IsEmpty() ? TEXT("-") : *FAuthRules::ShortPid(Record.LastPid));
+        break;
+    default:
+        UE_LOG(LogTemp, Log, TEXT("[FirebaseAuth] save owner keep owner=- pid=%s ― 표시 없음(세션 응답 때 표시)"),
+            Record.LastPid.IsEmpty() ? TEXT("-") : *FAuthRules::ShortPid(Record.LastPid));
+        break;
+    }
+}
+
+ESaveOwnerAtSession USaveLoadManager::ConfirmOwnerForSession(const FString& SessionPid, EAuthGuestOrigin Origin, bool bDeletionPending,
+    FString& OutFromOwnerPid)
+{
+    OutFromOwnerPid.Reset();
+    // 로컬 개발 모드·격리 캡처·백업 받는 중(인증 매니저가 전환을 마저 진행한다)은 판정하지 않는다
+    if (UCGDevSettings::IsOfflineMode() || bSaveSuppressed || bSlotReadBlocked)
+    {
+        return ESaveOwnerAtSession::Keep;
+    }
+
+    USaveGame_GameData* SaveData = GetCurrentSaveData();
+    const FString StoredOwner = SaveData ? SaveData->GameData.OwnerPid : FString();
+    // 전환 적용·첫 로드에서 이미 확정한 주인이 있으면 그것이 기준이다
+    const FString OwnerPid = ConfirmedOwnerPid.IsEmpty() ? StoredOwner : ConfirmedOwnerPid;
+    const ESaveOwnerAtSession Verdict = FAuthRules::ResolveAtSession(OwnerPid, SessionPid, Origin, bDeletionPending);
+
+    if (Verdict == ESaveOwnerAtSession::Reset)
+    {
+        // 남의 진행을 이 계정으로 저장·보고하지 않는다 ― 재시작이 전환 기록(Fresh)으로 슬롯을 비킨다
+        OutFromOwnerPid = OwnerPid;
+        bAccountSwitchFrozen = true;
+        bOwnershipHeld = false;
+        UE_LOG(LogTemp, Warning, TEXT("[FirebaseAuth] save owner reset owner=%s pid=%s ― 다른 계정의 진행. 저장을 멈추고 다시 시작한다"),
+            *FAuthRules::ShortPid(OwnerPid), *FAuthRules::ShortPid(SessionPid));
+        return Verdict;
+    }
+
+    ConfirmedOwnerPid = SessionPid;
+    bOwnershipHeld = false;
+    const TCHAR* VerdictName = Verdict == ESaveOwnerAtSession::Keep ? TEXT("keep")
+        : (Verdict == ESaveOwnerAtSession::Bind ? TEXT("bind") : TEXT("rebind"));
+    if (Verdict == ESaveOwnerAtSession::Rebind)
+    {
+        UE_LOG(LogTemp, Warning, TEXT("[FirebaseAuth] save owner rebind owner=%s pid=%s ― 토큰을 잃은 같은 기기의 진행을 새 계정에 잇는다(서버 상태는 새로 시작)"),
+            *FAuthRules::ShortPid(OwnerPid), *FAuthRules::ShortPid(SessionPid));
+    }
+    else
+    {
+        UE_LOG(LogTemp, Log, TEXT("[FirebaseAuth] save owner %s owner=%s pid=%s"), VerdictName,
+            OwnerPid.IsEmpty() ? TEXT("-") : *FAuthRules::ShortPid(OwnerPid), *FAuthRules::ShortPid(SessionPid));
+    }
+    // 클라우드 백업 세대는 pid 마다의 계보다 ― 새 pid 로 재표식한 진행은 그 계정의 백업(없음)부터 다시 잇는다
+    if (Verdict == ESaveOwnerAtSession::Rebind && SaveData && SaveData->GameData.CloudBaseGeneration != 0)
+    {
+        SaveData->GameData.CloudBaseGeneration = 0;
+        bHasPendingCloudGeneration = false;
+    }
+    // 표시는 다음 저장에 실린다 ― 로드 직후 저장 금지 함정 때문에 지금 바로 쓰지 않는다(지연 저장은 최초 로드 전이면 스스로 거른다)
+    if (SaveData && !SaveData->GameData.OwnerPid.Equals(SessionPid, ESearchCase::CaseSensitive))
+    {
+        SaveData->GameData.OwnerPid = SessionPid;
+        RequestDeferredSave();
+    }
+    return Verdict;
+}
+
+void USaveLoadManager::SetAccountSwitchFrozen(bool bFrozen)
+{
+    if (bAccountSwitchFrozen == bFrozen)
+    {
+        return;
+    }
+    bAccountSwitchFrozen = bFrozen;
+    UE_LOG(LogTemp, Log, TEXT("[SaveLoadManager] 계정 전환 정지 %s"), bFrozen ? TEXT("시작 ― 디스크 저장을 멈춘다") : TEXT("해제"));
+    if (!bFrozen)
+    {
+        // 정지 동안 캐시에만 쌓인 진행을 디스크에 싣는다
+        RequestDeferredSave();
+    }
+}
+
+bool USaveLoadManager::StageRestoreBytes(const TArray<uint8>& SaveBytes)
+{
+    ISaveGameSystem* SaveSystem = IPlatformFeaturesModule::Get().GetSaveGameSystem();
+    const FString RestoreSlot = RestoreSlotName(GetActiveSaveSlotName());
+    const bool bStaged = SaveSystem && SaveBytes.Num() > 0 && SaveSystem->SaveGame(false, *RestoreSlot, 0, SaveBytes);
+    if (bStaged)
+    {
+        UE_LOG(LogTemp, Log, TEXT("[SaveLoadManager] 복원 슬롯 기록 bytes=%d slot=%s"), SaveBytes.Num(), *RestoreSlot);
+    }
+    else
+    {
+        UE_LOG(LogTemp, Error, TEXT("[SaveLoadManager] 복원 슬롯 기록 실패 bytes=%d slot=%s"), SaveBytes.Num(), *RestoreSlot);
+    }
+    return bStaged;
+}
+
+// ========== 클라우드 백업 (Firebase 3단계 §6.2 · §6.3) ==========
+
+int64 USaveLoadManager::GetCloudBaseGeneration()
+{
+    if (bHasPendingCloudGeneration)
+    {
+        return PendingCloudGeneration;
+    }
+    const USaveGame_GameData* SaveData = GetCurrentSaveData();
+    return SaveData ? SaveData->GameData.CloudBaseGeneration : 0;
+}
+
+void USaveLoadManager::SetCloudBaseGeneration(int64 Generation)
+{
+    if (UCGDevSettings::IsOfflineMode())
+    {
+        return;
+    }
+    if (GetCloudBaseGeneration() == Generation)
+    {
+        return;
+    }
+    // 대기 세대로도 둔다 ― 저장 전에 맵 전환 로드가 캐시를 디스크 값으로 바꿔도 로드·저장마다 이 값을 다시 싣는다
+    bHasPendingCloudGeneration = true;
+    PendingCloudGeneration = Generation;
+    if (USaveGame_GameData* SaveData = GetCurrentSaveData())
+    {
+        SaveData->GameData.CloudBaseGeneration = Generation;
+    }
+    UE_LOG(LogTemp, Log, TEXT("[SaveLoadManager] 클라우드 세대 = %lld (다음 저장에 싣는다)"), Generation);
+    RequestDeferredSave();
+}
+
+bool USaveLoadManager::ReadCommittedSlot(TArray<uint8>& OutBytes, int64& OutSavedAtUnix) const
+{
+    OutBytes.Reset();
+    OutSavedAtUnix = 0;
+    if (UCGDevSettings::IsOfflineMode())
+    {
+        return false;
+    }
+    ISaveGameSystem* SaveSystem = IPlatformFeaturesModule::Get().GetSaveGameSystem();
+    const FString ActiveSlot = GetActiveSaveSlotName();
+    if (!SaveSystem || !SaveSystem->DoesSaveGameExist(*ActiveSlot, 0))
+    {
+        return false;
+    }
+    // 시각을 먼저 읽는다 ― 그 사이 저장이 끼면 시각이 옛 값이라 「이 기기 업로드」 판정이 빗나갈 뿐(충돌 창으로 안전하게 떨어진다)
+    OutSavedAtUnix = GetCommittedSlotSavedAtUnix();
+    if (!SaveSystem->LoadGame(false, *ActiveSlot, 0, OutBytes) || OutBytes.Num() == 0)
+    {
+        OutBytes.Reset();
+        OutSavedAtUnix = 0;
+        UE_LOG(LogTemp, Error, TEXT("[SaveLoadManager] 커밋된 슬롯을 읽지 못했다 slot=%s"), *ActiveSlot);
+        return false;
+    }
+    return true;
+}
+
+int64 USaveLoadManager::GetCommittedSlotSavedAtUnix() const
+{
+    if (UCGDevSettings::IsOfflineMode())
+    {
+        return 0;
+    }
+    const FDateTime Stamp = IFileManager::Get().GetTimeStamp(*SlotFilePath(GetActiveSaveSlotName()));
+    return Stamp == FDateTime::MinValue() ? 0 : Stamp.ToUnixTimestamp();
+}
+
+void USaveLoadManager::DeleteLocalAccountData()
+{
+    // 순서: 저장 억제 → 지우기. 억제가 먼저여야 캐시 재저장이 지운 슬롯을 되살리지 않는다
+    SuppressSaving();
+    SetAccountSwitchFrozen(true);
+    WipeAllSaveData();
+    const FString RestoreSlot = RestoreSlotName(GetActiveSaveSlotName());
+    if (UGameplayStatics::DoesSaveGameExist(RestoreSlot, 0))
+    {
+        UGameplayStatics::DeleteGameInSlot(RestoreSlot, 0);
+    }
+    UE_LOG(LogTemp, Warning, TEXT("[SaveLoadManager] 계정 삭제 ― 온라인 슬롯·복원 대기 슬롯·초상화를 지웠다(%s 는 남김)"),
+        *PrevSlotName(GetActiveSaveSlotName()));
 }
 
 // ========== 건물 EXP/레벨 시스템 ==========
@@ -1764,39 +2205,46 @@ bool USaveLoadManager::TryLevelUpHQ()
 
     // 새로 열린 산업당 보상 — 본사 패널 보상 카드가 같은 규칙(HQLevelUpReward)으로 미리 보여준다.
     // OnHQLevelUp 델리게이트 구독 방식 금지 — 치트/프리셋 3곳이 직접 Broadcast 해 중복 지급된다.
+    // 고정 티켓과 업종 전리품을 한 번에 지급한다 ― 서버 경제는 레벨당 1회 출처로 받고 고정 몫은 서버 카탈로그가 정한다
+    TArray<FMissionReward> LevelRewards;
+    TArray<FMissionReward> IndustryLoot;
+    auto AddTicket = [&LevelRewards](EItemType Ticket, int32 Amount)
+    {
+        FMissionReward& Reward = LevelRewards.AddDefaulted_GetRef();
+        Reward.ItemType = Ticket;
+        Reward.ItemAmount = Amount;
+    };
+    ULaunchLootManagerSubsystem* LootMgr = GetGameInstance()->GetSubsystem<ULaunchLootManagerSubsystem>();
     for (const ECompanyType UnlockedType : HQLevelUpReward::GetIndustriesUnlockedAt(*this, NextLevel))
     {
-        if (UItemInventoryManager* ItemMgr = GetGameInstance()->GetSubsystem<UItemInventoryManager>())
+        AddTicket(HQLevelUpReward::IndustryTicketType, HQLevelUpReward::IndustryTicketAmount);
+        for (int32 Roll = 0; LootMgr && Roll < HQLevelUpReward::IndustryLootRolls; ++Roll)
         {
-            ItemMgr->AddItem(HQLevelUpReward::IndustryTicketType, HQLevelUpReward::IndustryTicketAmount, /*bShouldSave=*/false);
-        }
-        if (ULaunchLootManagerSubsystem* Loot = GetGameInstance()->GetSubsystem<ULaunchLootManagerSubsystem>())
-        {
-            // 저장은 루프 뒤 SaveGameData() 한 번으로 — 켜두면 동시 해금 산업 수만큼 전체 세이브가 돈다
-            for (int32 Roll = 0; Roll < HQLevelUpReward::IndustryLootRolls; ++Roll)
-            {
-                Loot->RollAndGrant(FName(HQLevelUpReward::IndustryLootTable), Loot->GetProgressionTierContext(), /*ScaleBasis=*/0,
-                    /*ExtraRolls=*/0, /*bGrant=*/true, /*bSaveAfterGrant=*/false);
-            }
+            IndustryLoot.Append(LootMgr->RollLoot(FName(HQLevelUpReward::IndustryLootTable), LootMgr->GetProgressionTierContext(), 0));
         }
         UE_LOG(LogTemp, Log, TEXT("[LaunchLoot] 산업 해금 보상: CompanyType=%d (HQ Lv.%d)"), static_cast<int32>(UnlockedType), NextLevel);
     }
-
-    // TODO: 서버 모드(출시 빌드)는 서버 인벤토리 적립 경로가 없어 로컬 AddItem 지급분이 다음 상태 동기화(BuildInventoryTarget)에서 0 으로 덮인다 ― 서버 적립 규칙 추가 후 CloudEconomy 경유로 바꿀 것.
-    if (UItemInventoryManager* ItemMgr = GetGameInstance()->GetSubsystem<UItemInventoryManager>())
+    AddTicket(HQLevelUpReward::LevelTraitTicketType, HQLevelUpReward::LevelTraitTicketAmount);
+    if (HQLevelUpReward::IsMilestoneLevel(NextLevel))
     {
-        ItemMgr->AddItem(HQLevelUpReward::LevelTraitTicketType, HQLevelUpReward::LevelTraitTicketAmount, /*bShouldSave=*/false);
-        if (HQLevelUpReward::IsMilestoneLevel(NextLevel))
-        {
-            ItemMgr->AddItem(HQLevelUpReward::MilestoneTraitTicketType, HQLevelUpReward::MilestoneTraitTicketAmount, /*bShouldSave=*/false);
-        }
+        AddTicket(HQLevelUpReward::MilestoneTraitTicketType, HQLevelUpReward::MilestoneTraitTicketAmount);
     }
+    LevelRewards.Append(IndustryLoot);
+    // 저장은 아래 SaveGameData() 한 번으로 — 서버 저널이 레벨 기록과 같은 스냅샷에 실린다
+    FRewardGrant::CommitRolled(GetGameInstance(), LevelRewards,
+        { FRolledRewardSource{ CloudRewardSource::HQLevel(NextLevel), IndustryLoot } });
 
     UE_LOG(LogTemp, Log, TEXT("[SaveLoadManager] HQ LEVEL UP! Lv.%d -> Lv.%d"),
         NextLevel - 1, NextLevel);
 
     // 저장
     SaveGameData();
+
+    // 서버는 랭킹 보고에 실린 본사 레벨로 아이템 해금을 판정한다 ― 주기 보고를 기다리면 방금 열린 아이템의 지급이 그동안 빠진다.
+    if (URankingManagerSubsystem* RankingMgr = GetGameInstance()->GetSubsystem<URankingManagerSubsystem>())
+    {
+        RankingMgr->ReportToServer(/*bForce=*/true);
+    }
 
     // 이벤트 브로드캐스트
     OnHQLevelUp.Broadcast(NextLevel);
@@ -1960,8 +2408,17 @@ bool USaveLoadManager::CanPromoteTitle()
     }
     case ECompanyTitle::Large:
     {
-        // 글로벌 기업 조건: 6종 업종 모두 운영
-        if (DistinctCompanyTypes.Num() < 6) return false;
+        // 글로벌 기업 조건: 이번 빌드에 열린 업종(DT_CompanyInfo.bAvailableAtLaunch)을 모두 운영
+        int32 RequiredIndustries = 0;
+        int32 OperatedIndustries = 0;
+        for (uint8 TypeValue = static_cast<uint8>(ECompanyType::None) + 1; TypeValue < static_cast<uint8>(ECompanyType::Max); ++TypeValue)
+        {
+            const ECompanyType Industry = static_cast<ECompanyType>(TypeValue);
+            if (!IsIndustryAvailable(Industry)) continue;
+            ++RequiredIndustries;
+            if (DistinctCompanyTypes.Contains(Industry)) ++OperatedIndustries;
+        }
+        if (RequiredIndustries == 0 || OperatedIndustries < RequiredIndustries) return false;
         if (CountBuildingsAtTier(7) < 1) return false;
         if (ManagerCount < 10) return false;
         if (SGradeProjects < 5) return false;

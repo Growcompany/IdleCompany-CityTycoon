@@ -160,11 +160,11 @@ void APlayerCamera::BeginPlay()
 {
     Super::BeginPlay();
 
-    // 안전하게 다음 프레임에 실행
-    GetWorld()->GetTimerManager().SetTimerForNextTick([this]()
+    // 다음 프레임에 실행. 월드 타이머는 GameInstance 소유라 레벨 전환 뒤에도 남으므로 폰 수명에 묶인 약한 바인딩을 쓴다.
+    GetWorld()->GetTimerManager().SetTimerForNextTick(FTimerDelegate::CreateWeakLambda(this, [this]()
         {
             OnChangedInputType();
-        });
+        }));
 
     // 기본 상태: 카메라 드래그 모드
     MovementInputHandler->InitDragMoveIMC();
@@ -297,13 +297,19 @@ void APlayerCamera::StartBuildingRelocation(AInteractableBaseActor* ExistingBuil
         UE_LOG(LogTemp, Error, TEXT("StartBuildingRelocation requires a building or factory"));
         return;
     }
+    // 다른 실제 건물을 옮기던 중이면 그 건물부터 원위치로 되돌린다 — 아래 SetOriginalPosition 이 그 원위치를 덮어쓰기 전에
+    if (PlacementHandler->IsRelocatingExistingBuilding() && PlacementHandler->GetPlacementTargetEntity() != ExistingBuilding)
+    {
+        PlacementHandler->CancelBuildingMove();
+    }
     if (Factory && !Factory->BeginRelocation()) return;
 
     AMainMapPlayerController* PC = GetPlayerController();
     if (PC) PC->GoToBuildPlaceMode();
 
-    // 원래 위치 저장 (Cancel용)
+    // 원래 위치 저장 (Cancel용) — 착지 연출 도중에 다시 집어도 공중 높이가 아니라 내려앉을 지면 높이를 기억한다
     FVector originalPosition = ExistingBuilding->GetActorLocation();
+    if (buildingActor) originalPosition.Z = buildingActor->GetGroundedZ();
     PlacementHandler->SetOriginalPosition(originalPosition);
 
     // **기존 건물을 그대로 PlacementTarget으로 사용**
@@ -616,7 +622,7 @@ void APlayerCamera::FocusOnActor(AActor* Actor, float ScreenCenterRatioX, bool b
     }
 
     // Actor 바운딩 박스로 높이 계산
-    FBox BoundingBox = Actor->GetComponentsBoundingBox();
+    FBox BoundingBox = Actor->GetComponentsBoundingBox(/*bNonColliding=*/true);
     FVector ActorLocation = Actor->GetActorLocation();
     float ActorHeight = BoundingBox.GetSize().Z;
     FVector BasePosition = FVector(ActorLocation.X, ActorLocation.Y, BoundingBox.Min.Z);
@@ -722,6 +728,21 @@ void APlayerCamera::FocusOnActor(AActor* Actor, float ScreenCenterRatioX, bool b
         *Actor->GetName(), ActorHeight, TargetZoomValue, ActualDistance);
 }
 
+bool APlayerCamera::SnapFocusOnLocation(const FVector& TargetLocation, float DesiredDistance)
+{
+    if (!MovementInputHandler || !SpringArm || !CameraComponent)
+    {
+        return false;
+    }
+
+    FocusOnLocation(TargetLocation, DesiredDistance);
+    SettleFocusImmediately();
+
+    UE_LOG(LogTemp, Log, TEXT("[PlayerCamera] SnapFocusOnLocation: Loc=(%.1f, %.1f, %.1f), Zoom=%.4f"),
+        TargetCameraLocation.X, TargetCameraLocation.Y, TargetCameraLocation.Z, TargetZoomValue);
+    return true;
+}
+
 void APlayerCamera::FocusOnLocation(const FVector& TargetLocation, float DesiredDistance)
 {
     StopCameraTransition();
@@ -749,3 +770,4 @@ void APlayerCamera::FocusOnLocation(const FVector& TargetLocation, float Desired
     UE_LOG(LogTemp, Log, TEXT("[PlayerCamera] FocusOnLocation: Target=(%.1f, %.1f, %.1f), Distance=%.1f"),
         TargetLocation.X, TargetLocation.Y, TargetLocation.Z, DesiredDistance);
 }
+

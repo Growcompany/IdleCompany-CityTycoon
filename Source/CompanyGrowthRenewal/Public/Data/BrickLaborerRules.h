@@ -11,7 +11,7 @@ struct FBrickLaborerRules
 	// 인부 수 강화값을 현재 공장 단계의 고용 정원으로 제한한다.
 	static int32 LaborerCountFromValue(float UpgradeValue, int32 LaborerCapacity)
 	{
-		return LaborerCapacity > 0 ? FMath::Clamp(FMath::RoundToInt(UpgradeValue), 1, LaborerCapacity) : 0;
+		return LaborerCapacity > 0 ? FMath::Clamp(FMath::RoundToInt(UpgradeValue), 0, LaborerCapacity) : 0;
 	}
 
 	// 한 구간(문→문)에 걸리는 시간. 강화 곡선이 아니라 **거리 ÷ 걷는 속도**로 정한다.
@@ -36,6 +36,13 @@ struct FBrickLaborerRules
 	{
 		const float Seconds = FMath::Max(InLegSeconds, KINDA_SMALL_NUMBER) / FMath::Max(SpeedMultiplier, KINDA_SMALL_NUMBER);
 		return static_cast<float>(HarvestAmount) * static_cast<float>(FMath::Max(0, LaborerCount)) / Seconds;
+	}
+
+	static float ProductionRate(int32 PerLaborerOutput, float CurveCycleSeconds, int32 LaborerCount,
+		float InLegSeconds, float ProductionScale)
+	{
+		const int32 PerTrip = HarvestPerTrip(PerLaborerOutput, InLegSeconds, CurveCycleSeconds, 1.f, ProductionScale);
+		return BricksPerSecond(PerTrip, LaborerCount, InLegSeconds, 1.f);
 	}
 
 	// 보행 클립 재생 속도. 지면 속도와 클립 기준 속도의 비 — 속도만 올리면 발이 끌린다.

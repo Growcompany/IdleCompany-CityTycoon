@@ -48,18 +48,17 @@ struct FBuildingTraitSlotData
 	}
 };
 
-// 가챠 천장 카운터 (티켓 종류별 1개씩 보유)
-// 채용 시스템 FGachaPityData 를 본 시스템 맞춤으로 재정의 (대천장 150회 추가)
+// 가챠 천장 카운터 (티켓 종류별 1개씩 보유). 천장 회차·보정값은 DT_GachaPityRule 의 Trait 행
 USTRUCT(BlueprintType)
 struct FBuildingTraitPityData
 {
 	GENERATED_BODY()
 
-	// 마지막 Epic 이상 획득 이후 뽑기 횟수 (하드 천장 60 용)
+	// 마지막 Epic 이상 획득 이후 뽑기 횟수 (하드 천장용)
 	UPROPERTY(SaveGame, BlueprintReadWrite, Category = "Gacha|Pity")
 	int32 PullsSinceLastEpic = 0;
 
-	// 마지막 Legendary 획득 이후 뽑기 횟수 (대천장 150 용)
+	// 마지막 Legendary 획득 이후 뽑기 횟수 (대천장용)
 	UPROPERTY(SaveGame, BlueprintReadWrite, Category = "Gacha|Pity")
 	int32 PullsSinceLastLegendary = 0;
 
@@ -76,12 +75,6 @@ struct FBuildingTraitPityData
 
 	void OnEpicObtained() { PullsSinceLastEpic = 0; }
 	void OnLegendaryObtained() { PullsSinceLastEpic = 0; PullsSinceLastLegendary = 0; }
-
-	// 천장 상수 (BUILDING_TRAIT_SYSTEM §9.5)
-	static constexpr int32 SoftPityStart = 40;
-	static constexpr int32 HardPity = 60;
-	static constexpr int32 GrandPity = 150;
-	static constexpr float SoftPityBonusPerPull = 0.02f;
 };
 
 // 가챠 글로벌 데이터 (게임 전체 1개)
@@ -97,16 +90,13 @@ struct FGachaTraitData
 	UPROPERTY(SaveGame, BlueprintReadWrite, Category = "Gacha")
 	FBuildingTraitPityData AdvancedPity;
 
-	// 합산 마일리지 (50pt = Epic 선택 상자, 150pt = Legendary 선택 상자)
+	// 합산 마일리지. 상자 교환 비용은 DT_GachaPityRule 의 Trait 행
 	UPROPERTY(SaveGame, BlueprintReadWrite, Category = "Gacha|Mileage")
 	int32 MileagePoints = 0;
 
 	// 도감/통계용 전체 뽑기 횟수
 	UPROPERTY(SaveGame, BlueprintReadWrite, Category = "Gacha")
 	int32 TotalPullsAllTime = 0;
-
-	static constexpr int32 MileageEpicBox = 50;
-	static constexpr int32 MileageLegendaryBox = 150;
 };
 
 // 글로벌 특성 인벤토리 (게임 전체 1개, FGameSaveData 에 포함)
@@ -115,7 +105,7 @@ struct FBuildingTraitInventory
 {
 	GENERATED_BODY()
 
-	// 보유 특성 (FName TraitID → 보유 수량). 장착 시 -1, 분해/합성 재료 사용 시 -1.
+	// 보유 특성 (FName TraitID → 보유 수량). 장착 시 -1.
 	UPROPERTY(SaveGame, BlueprintReadWrite, Category = "Inventory")
 	TMap<FName, int32> OwnedTraits;
 
@@ -126,10 +116,6 @@ struct FBuildingTraitInventory
 	// 도감 마일스톤 보상 수령 여부 (10/25/50/75/100 = 5개 비트 플래그)
 	UPROPERTY(SaveGame, BlueprintReadWrite, Category = "Encyclopedia")
 	int32 EncyclopediaClaimedMask = 0;
-
-	// 분해 포인트 (§4.2 dust)
-	UPROPERTY(SaveGame, BlueprintReadWrite, Category = "Dismantle")
-	int32 DismantleDust = 0;
 
 	// 가챠 데이터 (천장/마일리지)
 	UPROPERTY(SaveGame, BlueprintReadWrite, Category = "Gacha")
@@ -151,21 +137,4 @@ struct FBuildingTraitGachaResult
 	// 천장 보장으로 떴는지 (Epic 하드 천장 or Legendary 대천장)
 	UPROPERTY(BlueprintReadWrite, Category = "Result")
 	bool bWasPityGuaranteed = false;
-
-	// 마일리지 상자 교환 결과인지
-	UPROPERTY(BlueprintReadWrite, Category = "Result")
-	bool bFromMileageBox = false;
-};
-
-// 분해 상점 교환 항목 enum (UI 빌드 + 매니저 분기 키)
-UENUM(BlueprintType)
-enum class EBuildingTraitDustExchange : uint8
-{
-	NormalTicket            UMETA(DisplayName = "일반 뽑기권 (30 dust)"),
-	AdvancedTicket          UMETA(DisplayName = "고급 뽑기권 (150 dust, 7장/주)"),
-	CommonChoice            UMETA(DisplayName = "Common 지정 (10 dust)"),
-	UnusualChoice           UMETA(DisplayName = "Unusual 지정 (40 dust, 5/주)"),
-	RareChoice              UMETA(DisplayName = "Rare 지정 (200 dust, 1/주)"),
-	EpicBox                 UMETA(DisplayName = "Epic 선택 상자 (1500 dust, 시즌 1회)"),
-	LegendaryBox            UMETA(DisplayName = "Legendary 선택 상자 (8000 dust, 시즌 1회)")
 };

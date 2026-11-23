@@ -24,6 +24,7 @@
 #include "Components/Border.h"
 #include "Components/HorizontalBox.h"
 #include "Components/HorizontalBoxSlot.h"
+#include "Components/PanelWidget.h"
 #include "UI/UIBase.h"
 #include "UI/Panel/OfficeRecruitmentModalWidget.h"
 #include "UI/Element/Buttons/CloseButtonWidget.h"
@@ -73,10 +74,36 @@ namespace
 		{
 			return FText::Format(NSLOCTEXT("WorkstationInfo", "PromotionReplace", "{0}|hpp(으로,로) 교체"), Delta.ItemName);
 		}
-		const FText Added = FText::Format(NSLOCTEXT("WorkstationInfo", "PromotionAdded", "{0} 추가"), Delta.ItemName);
+		const FText Added = FText::Format(NSLOCTEXT("WorkstationInfo", "PromotionResultAdded", "{0} 추가"), Delta.ItemName);
 		return Delta.RemovedItemNames.IsEmpty()
 			? Added
 			: FText::Format(NSLOCTEXT("WorkstationInfo", "PromotionAddedRemoved", "{0} · {1} 제거"), Added, Delta.RemovedItemNames);
+	}
+
+	void ApplyGradeChevronTints(UPanelWidget* ChevronRow, const TArray<FLinearColor>& AuthoredTints, bool bFlat)
+	{
+		if (!ChevronRow) return;
+		// 성능이 같은 외형 변경은 「오른다」는 초록을 빼고 회색 계단으로만 잇는다
+		static const FColor FlatTints[] = { FColor(0x5D, 0x66, 0x74), FColor(0x7C, 0x85, 0x93), FColor(0xB9, 0xC1, 0xCC) };
+		for (int32 Index = 0; Index < ChevronRow->GetChildrenCount(); ++Index)
+		{
+			UImage* Chevron = Cast<UImage>(ChevronRow->GetChildAt(Index));
+			if (!Chevron) continue;
+			if (bFlat && Index < UE_ARRAY_COUNT(FlatTints)) Chevron->SetColorAndOpacity(FLinearColor(FlatTints[Index]));
+			else if (AuthoredTints.IsValidIndex(Index)) Chevron->SetColorAndOpacity(AuthoredTints[Index]);
+		}
+	}
+
+	void ShowGradeCardPart(UWidget* Target, bool bShow)
+	{
+		if (Target) Target->SetVisibility(bShow ? ESlateVisibility::SelfHitTestInvisible : ESlateVisibility::Collapsed);
+	}
+
+	void SetGradeCardLine(UCommonTextBlock* Line, const FText& Value)
+	{
+		if (!Line) return;
+		Line->SetText(Value);
+		ShowGradeCardPart(Line, !Value.IsEmpty());
 	}
 }
 
@@ -85,24 +112,24 @@ void UWorkstationInfoWidget::NativeConstruct()
 	Super::NativeConstruct();
 	if (RelocateButton) RelocateButton->OnClicked().AddUObject(this, &ThisClass::OnRelocateClicked);
 
-	// 미션 패널 등록 유지 — 구 도크 대상 가이드 타겟(채용/좌석/성장, 체인에서 이관됨)은 nullptr 스텁이라 링만 생략됨
-	if (UMissionManagerSubsystem* MissionMgr = GetGameInstance()->GetSubsystem<UMissionManagerSubsystem>())
-	{
-		MissionMgr->NotifyWorkstationPanelOpened(this);
-	}
-
 	if (UGameInstance* GI = GetGameInstance())
 	{
 		EmployeeManager = GI->GetSubsystem<UEmployeeManager>();
 	}
 
-	if (PromoteButton) PromoteButton->OnClicked().AddUObject(this, &ThisClass::OnDeskUpgradeClicked);
-	if (ProcessingUpgradeSlot && ProcessingUpgradeSlot->GetUpgradeButton())
-		ProcessingUpgradeSlot->GetUpgradeButton()->OnClicked().AddUObject(this, &ThisClass::OnProcessingUpgradeClicked);
-	if (ToolsUpgradeSlot && ToolsUpgradeSlot->GetUpgradeButton())
-		ToolsUpgradeSlot->GetUpgradeButton()->OnClicked().AddUObject(this, &ThisClass::OnToolsUpgradeClicked);
-	if (EnvironmentUpgradeSlot && EnvironmentUpgradeSlot->GetUpgradeButton())
-		EnvironmentUpgradeSlot->GetUpgradeButton()->OnClicked().AddUObject(this, &ThisClass::OnEnvironmentUpgradeClicked);
+	CapturePromotionInks();
+	// 등급 강화는 세 항목을 Lv.1 로 되돌리므로 반복할 수 없다 ― 다른 강화와 같은 손맛으로 누르는 순간 실행만 맞춘다
+	if (PromoteButton) PromoteButton->OnPressed().AddUObject(this, &ThisClass::OnDeskUpgradeClicked);
+	for (const EWorkstationUpgradeType Type : {EWorkstationUpgradeType::Processing, EWorkstationUpgradeType::Tools,
+		EWorkstationUpgradeType::Environment})
+	{
+		UUpgradeSlot* UpgradeSlot = GetComponentSlot(Type);
+		if (UCostActionButtonWidget* Button = UpgradeSlot ? UpgradeSlot->GetUpgradeButton() : nullptr)
+		{
+			Button->OnPressed().AddUObject(this, &ThisClass::HandleComponentPressed, Type);
+			Button->OnReleased().AddUObject(this, &ThisClass::StopComponentHold);
+		}
+	}
 	if (BulkModeSelector)
 	{
 		BulkModeSelector->SetMaxModeEnabled(true);
@@ -150,12 +177,14 @@ void UWorkstationInfoWidget::NativeConstruct()
 void UWorkstationInfoWidget::NativeDestruct()
 {
 	if (RelocateButton) RelocateButton->OnClicked().RemoveAll(this);
-	if (PromoteButton) PromoteButton->OnClicked().RemoveAll(this);
+	StopComponentHold();
+	if (PromoteButton) PromoteButton->OnPressed().RemoveAll(this);
 	for (UUpgradeSlot* UpgradeSlot : {ProcessingUpgradeSlot, ToolsUpgradeSlot, EnvironmentUpgradeSlot})
 	{
 		if (UpgradeSlot && UpgradeSlot->GetUpgradeButton())
 		{
-			UpgradeSlot->GetUpgradeButton()->OnClicked().RemoveAll(this);
+			UpgradeSlot->GetUpgradeButton()->OnPressed().RemoveAll(this);
+			UpgradeSlot->GetUpgradeButton()->OnReleased().RemoveAll(this);
 		}
 	}
 	if (BulkModeSelector)
@@ -211,6 +240,18 @@ void UWorkstationInfoWidget::NativeOnActivated()
 		{
 			ResourceMgr->OnResourceChanged.AddUObject(this, &UWorkstationInfoWidget::HandleResourceChanged);
 		}
+		// 미션 가이드가 짚을 책상 패널 등록 — 위에 쌓인 창이 닫혀 재활성될 때도 다시 등록해야 해서 NativeOnDeactivated 해제와 짝
+		if (UMissionManagerSubsystem* MissionMgr = GI->GetSubsystem<UMissionManagerSubsystem>())
+		{
+			MissionMgr->NotifyWorkstationPanelOpened(this);
+		}
+		// 가운데 창은 다른 스택이라 도크를 비활성화하지 않는다 ― 그 창이 닫히며 돌린 Normal 모드를 도크가 다시 UI 모드로 잡는다
+		const UUIManagerSubsystem* UIManager = GI->GetSubsystem<UUIManagerSubsystem>();
+		if (UUIBase* UIBase = UIManager ? UIManager->GetUIBase() : nullptr)
+		{
+			UIBase->OnPromptCountChanged.AddUObject(this, &UWorkstationInfoWidget::HandlePromptCountChanged);
+			PromptCountSource = UIBase;
+		}
 	}
 
 	// 최초 진입 코치마크 — SetWorkstationData 가 활성화 뒤에 오므로 여유를 두고 시작한다
@@ -252,8 +293,43 @@ void UWorkstationInfoWidget::HandlePanelIntroFinished()
 	PanelIntroOverlay.Reset();
 }
 
+void UWorkstationInfoWidget::HandlePromptCountChanged(int32 PromptCount)
+{
+	if (PromptCount > 0 || !IsActivated() || !GetWorld())
+	{
+		return;
+	}
+	// 닫히는 창의 비활성화(Normal 복원)가 스택 표시 변경 앞뒤 어느 쪽에서 돌지 정해져 있지 않다 ― 다음 틱에 판정한다
+	InputModeRestoreTimer = GetWorld()->GetTimerManager().SetTimerForNextTick(this, &UWorkstationInfoWidget::RestoreDockInputMode);
+}
+
+void UWorkstationInfoWidget::RestoreDockInputMode()
+{
+	if (!IsActivated() || IsCloseRequested())
+	{
+		return;
+	}
+	UCGGameInstance* GameInstance = Cast<UCGGameInstance>(GetGameInstance());
+	AMainMapPlayerController* PC = GameInstance ? Cast<AMainMapPlayerController>(GameInstance->GetCurrentPlayerController()) : nullptr;
+	// Normal 일 때만 ― 재배치 같은 다른 모드는 덮지 않는다
+	if (PC && PC->GetCurrentInputMode() == EInputMode::Normal)
+	{
+		PC->GoToUIMode();
+	}
+}
+
 void UWorkstationInfoWidget::NativeOnDeactivated()
 {
+	StopComponentHold();
+	if (UUIBase* UIBase = PromptCountSource.Get())
+	{
+		UIBase->OnPromptCountChanged.RemoveAll(this);
+	}
+	PromptCountSource.Reset();
+	if (GetWorld())
+	{
+		GetWorld()->GetTimerManager().ClearTimer(InputModeRestoreTimer);
+	}
 	if (UMissionManagerSubsystem* MissionMgr = GetGameInstance()
 		? GetGameInstance()->GetSubsystem<UMissionManagerSubsystem>() : nullptr)
 	{
@@ -452,61 +528,79 @@ void UWorkstationInfoWidget::UpdateDeskSection()
 	if (!bHasCurrent || (!bMax && !bHasTarget))
 	{
 		UE_LOG(LogTemp, Warning, TEXT("[WorkstationInfo] Missing setup row for current or next grade"));
-		if (DeskCompareCard) DeskCompareCard->SetVisibility(ESlateVisibility::Collapsed);
-		if (DeskPromotionCard) DeskPromotionCard->SetVisibility(ESlateVisibility::Collapsed);
+		ShowGradeCardPart(DeskCompareCard, false);
 		SetGradeCompositionImage(CurrentEquipImage, {});
 		SetGradeCompositionImage(NextEquipImage, {});
-		if (CurrentEquipText) CurrentEquipText->SetText(FText::GetEmpty());
-		if (NextEquipText) NextEquipText->SetText(FText::GetEmpty());
 		return;
 	}
 
-	if (DeskCompareCard) DeskCompareCard->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
-	if (DeskPromotionCard) DeskPromotionCard->SetVisibility(bHasTarget
-		? ESlateVisibility::SelfHitTestInvisible : ESlateVisibility::Collapsed);
-	if (NextCompareColumn) NextCompareColumn->SetVisibility(bHasTarget
-		? ESlateVisibility::SelfHitTestInvisible : ESlateVisibility::Collapsed);
+	CapturePromotionInks();
+	ShowGradeCardPart(DeskCompareCard, true);
+	ShowGradeCardPart(NextCompareColumn, bHasTarget);
+	ShowGradeCardPart(CompareChevronRow, bHasTarget);
+	if (PromoteButton) PromoteButton->SetVisibility(bHasTarget ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
+	ApplyGradeChevronTints(CompareChevronRow, ChevronTints, bMax);
 	if (CurrentGradeText) CurrentGradeText->SetText(FText::Format(
-		NSLOCTEXT("WorkstationInfo", "CurrentComposition", "현재 등급 {0}"), SetupLevelAsInt));
-	if (CurrentEquipText) CurrentEquipText->SetText(BuildWorkstationEquipSummary(CurrentLevelData));
+		NSLOCTEXT("WorkstationInfo", "CurrentGrade", "등급 {0}"), SetupLevelAsInt));
 	SetGradeCompositionImage(CurrentEquipImage, CurrentLevelData.PromotionImage);
+	if (PromotionRewardText) PromotionRewardText->SetColorAndOpacity(bMax || !bHasTarget ? RewardPlainInk : RewardGainInk);
 
 	if (!bHasTarget)
 	{
-		if (NextGradeText) NextGradeText->SetText(FText::GetEmpty());
-		if (NextEquipText) NextEquipText->SetText(FText::GetEmpty());
 		SetGradeCompositionImage(NextEquipImage, {});
-		if (RetainedEffectText) RetainedEffectText->SetText(NSLOCTEXT(
-			"WorkstationInfo", "FinalGrade", "최대 등급입니다. 누적 효과는 유지됩니다."));
+		SetGradeCardLine(PromotionRewardText, NSLOCTEXT("WorkstationInfo", "FinalGrade", "최대 등급"));
+		SetGradeCardLine(PromotionRewardSubText, FText::GetEmpty());
+		ShowGradeCardPart(PromotionSpeedRow, false);
+		SetGradeCardLine(RetainedEffectText, NSLOCTEXT("WorkstationInfo", "PromotionRetained", "누적 효과는 유지"));
+		SetGradeCardLine(PromotionConditionText, FText::GetEmpty());
 		return;
 	}
 
 	const int32 TargetGradeNumber = GetComputerSetupLevelNumber(TargetLevelData.Level);
 	if (NextGradeText) NextGradeText->SetText(bMax
-		? NSLOCTEXT("WorkstationInfo", "VariantComposition", "동급 장비 구성")
-		: FText::Format(NSLOCTEXT("WorkstationInfo", "NextComposition", "다음 등급 {0}"), TargetGradeNumber));
-	if (NextEquipText) NextEquipText->SetText(BuildWorkstationEquipSummary(TargetLevelData));
+		? NSLOCTEXT("WorkstationInfo", "VariantComposition", "동급 외형")
+		: FText::Format(NSLOCTEXT("WorkstationInfo", "NextGrade", "등급 {0}"), TargetGradeNumber));
 	SetGradeCompositionImage(NextEquipImage, TargetLevelData.PromotionImage);
-	if (RetainedEffectText) RetainedEffectText->SetText(bMax
-		? NSLOCTEXT("WorkstationInfo", "VariantRetained", "외형만 변경되며 성능과 누적 효과는 그대로입니다.")
-		: NSLOCTEXT("WorkstationInfo", "PromotionRetained", "세 항목의 누적 효과는 다음 등급에도 유지됩니다."));
 
-	const FText EquipmentChange = BuildPromotionResultLine(CurrentLevelData, TargetLevelData);
-	const float SpeedDeltaPercentPoints = FMath::Max(0.f,
-		(TargetLevelData.WorkSpeedBonusRate - CurrentLevelData.WorkSpeedBonusRate) * 100.f);
-	if (PromotionTitleText) PromotionTitleText->SetText(bMax
-		? NSLOCTEXT("WorkstationInfo", "VariantTitle", "동급 외형 변경")
-		: FText::Format(NSLOCTEXT("WorkstationInfo", "PromotionTitle", "등급 {0}로 강화"), TargetGradeNumber));
-	if (PromotionRewardText) PromotionRewardText->SetText(bMax
-		? NSLOCTEXT("WorkstationInfo", "VariantReward", "외형만 변경 · 성능 동일")
-		: FText::Format(NSLOCTEXT("WorkstationInfo", "PromotionReward", "{0} · 작업 속도 +{1}%p"),
-			EquipmentChange, FText::AsNumber(SpeedDeltaPercentPoints)));
+	if (bMax)
+	{
+		SetGradeCardLine(PromotionRewardText, NSLOCTEXT("WorkstationInfo", "VariantReward", "외형만 변경"));
+		SetGradeCardLine(PromotionRewardSubText, BuildWorkstationMonitorSummary(TargetLevelData));
+		ShowGradeCardPart(PromotionSpeedRow, false);
+		SetGradeCardLine(RetainedEffectText, NSLOCTEXT("WorkstationInfo", "VariantRetained", "성능 그대로"));
+	}
+	else
+	{
+		// 장비 구성 전체는 그림이 보여 주므로 글은 새로 생기는 품목만 말하고, 빠지거나 밀려나는 품목은 아랫줄에 둔다
+		const FWorkstationEquipDelta Delta = BuildWorkstationEquipDelta(CurrentLevelData, &TargetLevelData);
+		const bool bHasAdded = !Delta.ItemName.IsEmpty();
+		SetGradeCardLine(PromotionRewardText, bHasAdded
+			? FText::Format(NSLOCTEXT("WorkstationInfo", "PromotionAdded", "+ {0}"), Delta.ItemName)
+			: Delta.Detail);
+		if (PromotionRewardText && !bHasAdded) PromotionRewardText->SetColorAndOpacity(RewardPlainInk);
+		FText RemovedLine;
+		if (bHasAdded && !Delta.RemovedItemNames.IsEmpty())
+		{
+			RemovedLine = Delta.Kind == EWorkstationEquipDeltaKind::Replaced
+				? FText::Format(NSLOCTEXT("WorkstationInfo", "PromotionReplaces", "{0} 대신"), Delta.RemovedItemNames)
+				: FText::Format(NSLOCTEXT("WorkstationInfo", "PromotionRemoved", "{0} 빠짐"), Delta.RemovedItemNames);
+		}
+		SetGradeCardLine(PromotionRewardSubText, RemovedLine);
+		const float SpeedDeltaPercentPoints = FMath::Max(0.f,
+			(TargetLevelData.WorkSpeedBonusRate - CurrentLevelData.WorkSpeedBonusRate) * 100.f);
+		ShowGradeCardPart(PromotionSpeedRow, true);
+		if (PromotionSpeedText) PromotionSpeedText->SetText(FText::Format(
+			NSLOCTEXT("WorkstationInfo", "PromotionSpeed", "+{0}%p"), FText::AsNumber(SpeedDeltaPercentPoints)));
+		SetGradeCardLine(RetainedEffectText, NSLOCTEXT("WorkstationInfo", "PromotionRetained", "누적 효과는 유지"));
+	}
+
 	const bool bReady = bMax || CurrentWorkstation->CanPromoteSetup();
-	if (PromotionConditionText) PromotionConditionText->SetText(bMax
+	SetGradeCardLine(PromotionConditionText, bMax
 		? NSLOCTEXT("WorkstationInfo", "VariantCondition", "최대 등급 외형을 무료로 변경할 수 있습니다.")
 		: bReady
 			? NSLOCTEXT("WorkstationInfo", "PromotionReady", "강화 조건 완료")
-			: NSLOCTEXT("WorkstationInfo", "PromotionCondition", "세 항목을 모두 최대 레벨로 강화하면 열립니다."));
+			: NSLOCTEXT("WorkstationInfo", "PromotionCondition", "세 항목 모두 최대 레벨 필요"));
+	if (PromotionConditionText) PromotionConditionText->SetColorAndOpacity(!bMax && bReady ? RewardGainInk : ConditionInk);
 	if (PromoteButton)
 	{
 		PromoteButton->SetMaxLevelState(false);
@@ -517,6 +611,23 @@ void UWorkstationInfoWidget::UpdateDeskSection()
 			? NSLOCTEXT("WorkstationInfo", "SwapAppearance", "변경")
 			: NSLOCTEXT("WorkstationInfo", "PromoteDesk", "강화"));
 		PromoteButton->SetLockedState(!bReady);
+	}
+}
+
+void UWorkstationInfoWidget::CapturePromotionInks()
+{
+	if (bPromotionInksCaptured) return;
+	bPromotionInksCaptured = true;
+	if (PromotionRewardText) RewardGainInk = PromotionRewardText->GetColorAndOpacity();
+	if (NextGradeText) RewardPlainInk = NextGradeText->GetColorAndOpacity();
+	if (PromotionConditionText) ConditionInk = PromotionConditionText->GetColorAndOpacity();
+	if (CompareChevronRow)
+	{
+		for (int32 Index = 0; Index < CompareChevronRow->GetChildrenCount(); ++Index)
+		{
+			const UImage* Chevron = Cast<UImage>(CompareChevronRow->GetChildAt(Index));
+			ChevronTints.Add(Chevron ? Chevron->GetColorAndOpacity() : FLinearColor::White);
+		}
 	}
 }
 
@@ -574,6 +685,7 @@ void UWorkstationInfoWidget::UpdateComponentSlot(UUpgradeSlot* UpgradeSlot, EWor
 
 void UWorkstationInfoWidget::HandleBulkModeChanged(EEnhanceBulkMode)
 {
+	StopComponentHold();
 	UpdateComponentSection();
 }
 
@@ -643,14 +755,15 @@ void UWorkstationInfoWidget::UpdateWorkerCard()
 			? FString::Printf(TEXT("%s 특화"), *DiscName(Best0).ToString())
 			: TEXT("특화 없음")));
 	}
-	if (OccupantLeadValue0) { OccupantLeadValue0->SetText(MaxVal > 0 ? DiscName(Best0) : FText::GetEmpty()); }
-	if (OccupantLeadValue1) { OccupantLeadValue1->SetText(MaxVal > 0 ? DiscName(Best1) : FText::GetEmpty()); }
-
-	// ── 연혁 ──
-	if (OccupantNoText)
+	// 가장 높은 직능은 위 "○○ 특화" 가 말하므로 보조만 따로 적는다. 포인트 0 인 직능은 보조가 아니다
+	const bool bHasSecondary = Disc.IsValidIndex(Best1) && Disc[Best1] > 0;
+	if (OccupantSecondaryText) { OccupantSecondaryText->SetText(bHasSecondary ? DiscName(Best1) : FText::GetEmpty()); }
+	if (SecondaryRow)
 	{
-		OccupantNoText->SetText(FText::FromString(FString::Printf(TEXT("#%04d"), Employee->EmployeeID)));
+		SecondaryRow->SetVisibility(bHasSecondary ? ESlateVisibility::SelfHitTestInvisible : ESlateVisibility::Collapsed);
 	}
+
+	// ── 근속 ──
 	if (OccupantTenureText)
 	{
 		const FTimespan Span = FDateTime::Now() - Employee->HiredDate;
@@ -724,8 +837,11 @@ void UWorkstationInfoWidget::OnBenchCardClicked(int32 EmployeeID)
 	if (!CurrentWorkstation) { return; }
 	if (UOfficeManager* OfficeMgr = GetWorld() ? GetWorld()->GetSubsystem<UOfficeManager>() : nullptr)
 	{
+		if (OfficeMgr->FindWorkstationByEmployeeID(EmployeeID)) return;
 		if (OfficeMgr->SeatEmployeeAtWorkstation(CurrentWorkstation, EmployeeID))
 		{
+			if (USoundManagerSubsystem* SoundMgr = GetGameInstance() ? GetGameInstance()->GetSubsystem<USoundManagerSubsystem>() : nullptr)
+				SoundMgr->PlayActionSound(TEXT("Employee_Placed"));
 			UpdateUI();
 		}
 	}
@@ -739,6 +855,8 @@ void UWorkstationInfoWidget::OnUnseatClicked()
 		SetOccupantHighlight(false);
 		if (OfficeMgr->UnseatEmployee(CurrentWorkstation, CurrentEmployeeID))
 		{
+			if (USoundManagerSubsystem* SoundMgr = GetGameInstance() ? GetGameInstance()->GetSubsystem<USoundManagerSubsystem>() : nullptr)
+				SoundMgr->PlayActionSound(TEXT("Employee_Removed"));
 			CurrentEmployeeID = -1;
 			UpdateUI();
 		}
@@ -808,7 +926,7 @@ void UWorkstationInfoWidget::OnDeskUpgradeClicked()
 		}
 		if (USoundManagerSubsystem* SoundMgr = GetGameInstance()->GetSubsystem<USoundManagerSubsystem>())
 		{
-			SoundMgr->PlayUISound(CGUISoundTags::RewardCompanyLevelUp);
+			SoundMgr->PlayActionSound(TEXT("Desk_Upgrade"));
 		}
 		UUIManagerSubsystem* UIManager = GetGameInstance()->GetSubsystem<UUIManagerSubsystem>();
 		TSubclassOf<UUserWidget> PromotionClass = TableMgr
@@ -844,19 +962,91 @@ void UWorkstationInfoWidget::OnDeskUpgradeClicked()
 	}
 }
 
-void UWorkstationInfoWidget::TryComponentUpgrade(EWorkstationUpgradeType Type, UUpgradeSlot* UpgradeSlot)
+UUpgradeSlot* UWorkstationInfoWidget::GetComponentSlot(EWorkstationUpgradeType Type) const
 {
-	if (!IsValid(CurrentWorkstation) || !UpgradeSlot) return;
-	const int32 RequestedCount = BulkModeSelector ? BulkModeSelector->GetRequestedCount() : 1;
-	const bool bMaxAffordable = BulkModeSelector && BulkModeSelector->GetMode() == EEnhanceBulkMode::Max;
-	if (CurrentWorkstation->TryUpgradeComponent(Type, RequestedCount, bMaxAffordable))
+	switch (Type)
 	{
-		UpgradeSlot->PlayUpgradeEffect();
-		UpdateUI();
+	case EWorkstationUpgradeType::Processing: return ProcessingUpgradeSlot;
+	case EWorkstationUpgradeType::Tools: return ToolsUpgradeSlot;
+	case EWorkstationUpgradeType::Environment: return EnvironmentUpgradeSlot;
+	default: return nullptr;
 	}
 }
 
-UWidget* UWorkstationInfoWidget::GetFirstAffordableGrowthButton(bool bPromotionOnly) const
+void UWorkstationInfoWidget::HandleComponentPressed(EWorkstationUpgradeType Type)
+{
+	if (BulkModeSelector && BulkModeSelector->GetMode() != EEnhanceBulkMode::x1)
+	{
+		TryComponentUpgrade(Type);
+		return;
+	}
+	const UMissionManagerSubsystem* Missions = GetGameInstance()->GetSubsystem<UMissionManagerSubsystem>();
+	const FName MissionBefore = Missions ? Missions->GetActiveMissionID() : NAME_None;
+	// 첫 누름이 튜토리얼 단계를 넘겼으면 홀드로 다음 단계까지 밀고 가지 않는다
+	if (TryComponentUpgrade(Type) && (!Missions || Missions->GetActiveMissionID() == MissionBefore))
+	{
+		StartComponentHold(Type);
+	}
+}
+
+bool UWorkstationInfoWidget::TryComponentUpgrade(EWorkstationUpgradeType Type)
+{
+	UUpgradeSlot* UpgradeSlot = GetComponentSlot(Type);
+	if (!IsValid(CurrentWorkstation) || !UpgradeSlot) return false;
+	const int32 RequestedCount = BulkModeSelector ? BulkModeSelector->GetRequestedCount() : 1;
+	const bool bMaxAffordable = BulkModeSelector && BulkModeSelector->GetMode() == EEnhanceBulkMode::Max;
+	if (!CurrentWorkstation->TryUpgradeComponent(Type, RequestedCount, bMaxAffordable)) return false;
+	UpgradeSlot->PlayUpgradeEffect();
+	// 홀드는 초당 10회 들어온다 ― 착석·대기 목록은 강화와 무관하니 등급 카드와 세 항목만 다시 그린다
+	UpdateDeskSection();
+	UpdateComponentSection();
+	return true;
+}
+
+void UWorkstationInfoWidget::StartComponentHold(EWorkstationUpgradeType Type)
+{
+	StopComponentHold();
+	UWorld* World = GetWorld();
+	if (!World) return;
+	const UMissionManagerSubsystem* Missions = GetGameInstance()->GetSubsystem<UMissionManagerSubsystem>();
+	HoldMissionID = Missions ? Missions->GetActiveMissionID() : NAME_None;
+	HeldComponentType = Type;
+	bComponentHoldActive = true;
+	if (UUpgradeSlot* HeldSlot = GetComponentSlot(Type))
+	{
+		HeldSlot->SetPunchSuppressed(true);
+	}
+	World->GetTimerManager().SetTimer(ComponentHoldTimer, this, &ThisClass::OnComponentHoldTick,
+		HoldRepeatInterval, true, HoldInitialDelay);
+}
+
+void UWorkstationInfoWidget::StopComponentHold()
+{
+	if (!bComponentHoldActive) return;
+	bComponentHoldActive = false;
+	HoldMissionID = NAME_None;
+	if (UWorld* World = GetWorld())
+	{
+		World->GetTimerManager().ClearTimer(ComponentHoldTimer);
+	}
+	if (UUpgradeSlot* HeldSlot = GetComponentSlot(HeldComponentType))
+	{
+		HeldSlot->SetPunchSuppressed(false);
+	}
+}
+
+void UWorkstationInfoWidget::OnComponentHoldTick()
+{
+	const UMissionManagerSubsystem* Missions = GetGameInstance()->GetSubsystem<UMissionManagerSubsystem>();
+	if (!IsActivated() || (Missions && Missions->GetActiveMissionID() != HoldMissionID)
+		|| !TryComponentUpgrade(HeldComponentType)
+		|| (Missions && Missions->GetActiveMissionID() != HoldMissionID))
+	{
+		StopComponentHold();
+	}
+}
+
+UWidget* UWorkstationInfoWidget::GetFirstAffordableGrowthButton(bool bPromotionOnly, bool bIncludeShort) const
 {
 	if (!IsActivated() || !IsValid(CurrentWorkstation)) return nullptr;
 	if (CurrentWorkstation->CanPromoteSetup())
@@ -866,19 +1056,29 @@ UWidget* UWorkstationInfoWidget::GetFirstAffordableGrowthButton(bool bPromotionO
 	if (bPromotionOnly) return nullptr;
 	const int32 RequestedCount = BulkModeSelector ? BulkModeSelector->GetRequestedCount() : 1;
 	const bool bMaxAffordable = BulkModeSelector && BulkModeSelector->GetMode() == EEnhanceBulkMode::Max;
+	UWidget* FirstShort = nullptr;
 	for (const TPair<EWorkstationUpgradeType, UUpgradeSlot*> Candidate : {
 		TPair<EWorkstationUpgradeType, UUpgradeSlot*>(EWorkstationUpgradeType::Processing, ProcessingUpgradeSlot),
 		TPair<EWorkstationUpgradeType, UUpgradeSlot*>(EWorkstationUpgradeType::Tools, ToolsUpgradeSlot),
 		TPair<EWorkstationUpgradeType, UUpgradeSlot*>(EWorkstationUpgradeType::Environment, EnvironmentUpgradeSlot) })
 	{
 		FWorkstationUpgradeQuote Quote;
-		if (Candidate.Value && CurrentWorkstation->GetUpgradeQuote(Candidate.Key, RequestedCount, bMaxAffordable, Quote)
-			&& Quote.bValid && Quote.Count > 0 && Quote.TotalCost <= Quote.Available)
+		if (!Candidate.Value || !CurrentWorkstation->GetUpgradeQuote(Candidate.Key, RequestedCount, bMaxAffordable, Quote)
+			|| !Quote.bValid)
+		{
+			continue;
+		}
+		if (Quote.Count > 0 && Quote.TotalCost <= Quote.Available)
 		{
 			return Candidate.Value->GetUpgradeButton();
 		}
+		// 최대 모드는 한 단계도 못 사면 Count 가 0 이다 ― 만렙만 아니면 기다릴 버튼으로 본다
+		if (!FirstShort && !Quote.bMaxed)
+		{
+			FirstShort = Candidate.Value->GetUpgradeButton();
+		}
 	}
-	return nullptr;
+	return bIncludeShort ? FirstShort : nullptr;
 }
 
 UWidget* UWorkstationInfoWidget::GetCloseButtonWidget() const
@@ -886,19 +1086,9 @@ UWidget* UWorkstationInfoWidget::GetCloseButtonWidget() const
 	return PanelHeader ? PanelHeader->GetCloseButton() : nullptr;
 }
 
-void UWorkstationInfoWidget::OnProcessingUpgradeClicked()
+UWidget* UWorkstationInfoWidget::GetBulkSingleModeWidget() const
 {
-	TryComponentUpgrade(EWorkstationUpgradeType::Processing, ProcessingUpgradeSlot);
-}
-
-void UWorkstationInfoWidget::OnToolsUpgradeClicked()
-{
-	TryComponentUpgrade(EWorkstationUpgradeType::Tools, ToolsUpgradeSlot);
-}
-
-void UWorkstationInfoWidget::OnEnvironmentUpgradeClicked()
-{
-	TryComponentUpgrade(EWorkstationUpgradeType::Environment, EnvironmentUpgradeSlot);
+	return BulkModeSelector ? BulkModeSelector->GetModeCheckWidget(EEnhanceBulkMode::x1) : nullptr;
 }
 
 void UWorkstationInfoWidget::OnEmployeeWindowClicked()
@@ -930,7 +1120,7 @@ void UWorkstationInfoWidget::OnEmployeeWindowClicked()
 	{
 		Window->OpenWithContext(CurrentEmployeeID, false);
 
-		// 입력모드 쌍 — 닫힐 때 EmployeeWindow::NativeOnDeactivated 가 GoToNormalMode 복원 (도크는 아래 유지)
+		// 입력모드 쌍 — 닫힐 때 EmployeeWindow::NativeOnDeactivated 가 Normal 로 돌리고, 아래 남은 도크가 UI 모드를 되찾는다(HandlePromptCountChanged)
 		if (UCGGameInstance* GI = Cast<UCGGameInstance>(GetGameInstance()))
 		{
 			if (AMainMapPlayerController* PC = Cast<AMainMapPlayerController>(GI->GetCurrentPlayerController()))

@@ -8,7 +8,6 @@
 #include "Data/EmployeeEquipmentData.h"
 #include "Enum/EmployeeEquipmentTypes.h"
 #include "Layout/SlateRect.h"
-#include "Types/SlateEnums.h"
 #include "OfficeEmployeePanelWidget.generated.h"
 
 class UWidget;
@@ -25,15 +24,18 @@ class UCommonButtonGroupBase;
 class UButtonWidget;
 class UCloseButtonWidget;
 class UResourceWidget;
+class UOfficeLayerWidget;
+class UInGameLayerWidget;
 class UScrollBox;
 class UEmployeeLevelUpCardWidget;
 class UOfficeEmployeeStatRowWidget;
+class UOfficeStarforceRowWidget;
 class UPotentialResetWorkspaceWidget;
-class UPotentialOddsWidget;
+class UProbabilityInfoPanelWidget;
 class UEnhanceStarforceModalWidget;
 class UEmployeeBadgeCardWidget;
 class UUniformGridPanel;
-class UComboBoxString;
+class UOfficeRosterFilterRowWidget;
 class UCommonActivatableWidget;
 class UEmployeeEquipmentListWidget;
 class UEquipmentDetailWindowWidget;
@@ -123,6 +125,9 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Office Employee Panel", meta = (WorldContext = "WorldContextObject"))
 	static UOfficeEmployeePanelWidget* OpenPanelForEmployee(const UObject* WorldContextObject, int32 EmployeeId);
 
+	// 패널이 화면을 쓰는 동안 지금 맵의 HUD 레이어를 접는다 — 사무실 = OfficeLayer, 도시 = InGameLayer. 없는 쪽은 nullptr
+	static void SuppressLevelHUD(UOfficeLayerWidget* OfficeLayer, UInGameLayerWidget* CityLayer, bool bSuppressed);
+
 	// DT_WidgetClass 에 이 패널이 등록돼 있는가 — 자기를 닫고 넘어가는 호출부가 닫기 전에 폴백 여부를 정한다
 	static bool IsPanelClassRegistered(const UObject* WorldContextObject);
 
@@ -136,9 +141,12 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Office Employee Panel")
 	int32 LevelUpAllReady();
 
-	// 레일 필터(0 = 전체, 이후 콤보 옵션 순서)·정렬(0 할 일 순 / 1 레벨순 / 2 이름순) — 자동화 진입점
+	// 레일 필터(0 = 전체, 이후 드롭다운 선택 행 순서)·정렬(0 할 일 순 / 1 레벨순 / 2 이름순) — 자동화 진입점
 	UFUNCTION(BlueprintCallable, Category = "Office Employee Panel")
 	void SetRosterFilterIndex(int32 OptionIndex);
+
+	UFUNCTION(BlueprintPure, Category = "Office Employee Panel")
+	bool IsRosterFilterMenuOpen() const { return bFilterMenuOpen; }
 
 	UFUNCTION(BlueprintCallable, Category = "Office Employee Panel")
 	void CycleRosterSort();
@@ -233,7 +241,8 @@ protected:
 	virtual FReply NativeOnTouchEnded(const FGeometry& InGeometry, const FPointerEvent& InGestureEvent) override;
 	virtual void NativeOnMouseCaptureLost(const FCaptureLostEvent& CaptureLostEvent) override;
 
-	// CardHost 에 ★ 강화 카드를 띄운다 — 다른 카드(장비 상세)가 떠 있으면 교체한다
+	// CardHost 에 ★ 강화 카드를 띄운다 — 다른 카드(장비 상세)가 떠 있으면 교체한다. 화면 검수 스크립트도 이 경로로 연다
+	UFUNCTION(BlueprintCallable, Category = "Office Employee Panel")
 	virtual void ShowEnhanceCard();
 
 	// ===== 루트 구성 =====
@@ -282,9 +291,29 @@ protected:
 	UPROPERTY(BlueprintReadOnly, meta = (BindWidget))
 	TObjectPtr<UTextBlock> BenchCountText;
 
-	// 전체 · 직능(있는 것만) · 레벨업 가능 · 대기
+	// 거르기 드롭다운 — 엔진 콤보는 행 높이·묶음 머리·오른쪽 인원 수를 못 그려 자체 메뉴로 그린다
 	UPROPERTY(BlueprintReadOnly, meta = (BindWidget))
-	TObjectPtr<UComboBoxString> FilterCombo;
+	TObjectPtr<UButton> FilterButton;
+
+	// 지금 거르기 이름 (긴 이름은 WBP 의 DownOnly 상자가 줄인다)
+	UPROPERTY(BlueprintReadOnly, meta = (BindWidget))
+	TObjectPtr<UTextBlock> FilterLabelText;
+
+	// 열린 동안의 파란 테 + 바깥 번짐
+	UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
+	TObjectPtr<UWidget> FilterButtonOpenRing;
+
+	// 메뉴 판 (기본 접힘)
+	UPROPERTY(BlueprintReadOnly, meta = (BindWidget))
+	TObjectPtr<UWidget> FilterMenu;
+
+	// 메뉴 줄(UIE_OfficeRosterFilterRow)을 런타임에 채우는 세로 상자 — 전체 · [분야 머리] · 분야들 · [구분선] · 레벨업 가능 · 대기
+	UPROPERTY(BlueprintReadOnly, meta = (BindWidget))
+	TObjectPtr<UPanelWidget> FilterMenuList;
+
+	// 메뉴 뒤 투명 캐처 — 메뉴 밖을 누르면 닫힌다(메뉴와 함께 보이고 접힌다)
+	UPROPERTY(BlueprintReadOnly, meta = (BindWidget))
+	TObjectPtr<UButton> FilterMenuCatcher;
 
 	// 할 일 순 → 레벨순 → 이름순 순환
 	UPROPERTY(BlueprintReadOnly, meta = (BindWidget))
@@ -313,15 +342,12 @@ protected:
 	UPROPERTY(BlueprintReadOnly, meta = (BindWidget))
 	TObjectPtr<UTextBlock> DeptText;
 
-	UPROPERTY(BlueprintReadOnly, meta = (BindWidget))
-	TObjectPtr<UTextBlock> StarText;
-
 	UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
 	TObjectPtr<UImage> DeptIcon;
 
-	// 직능 앞 구분점 — 직능이 접힐 때 같이 접어야 구분점이 겹쳐 남지 않는다
+	// 분야 타일(아이콘 + 분야명 판) — 분야가 없으면 판째로 접는다
 	UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
-	TObjectPtr<UWidget> DeptSeparator;
+	TObjectPtr<UWidget> DeptTile;
 
 	// 기본 헤더에는 ‹ › 가 없다(작아서 누르기 어렵고 직원 전환은 레일이 맡는다) — 두는 WBP 에서만 연결된다
 	UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
@@ -443,17 +469,18 @@ protected:
 	UPROPERTY(BlueprintReadOnly, meta = (BindWidget))
 	TObjectPtr<UTextBlock> RotateCaption;
 
-	// ===== 푸터 =====
+	// ===== 성장 탭 강화 · 해고 =====
+
+	// 능력치 목록 맨 위 「스타포스 강화」 줄 — 금색 버튼이 강화 카드를 연다
+	UPROPERTY(BlueprintReadOnly, meta = (BindWidget))
+	TObjectPtr<UOfficeStarforceRowWidget> StarforceRow;
 
 	UPROPERTY(BlueprintReadOnly, meta = (BindWidget))
 	TObjectPtr<UButtonWidget> FireButton;
 
+	// 해고 버튼 줄 — 자주 안 쓰는 되돌릴 수 없는 버튼이라 능력치 행을 만든 뒤 StatScroll 맨 끝으로 옮긴다
 	UPROPERTY(BlueprintReadOnly, meta = (BindWidget))
-	TObjectPtr<UButtonWidget> EnhanceButton;
-
-	// 해고 · ★ 강화 줄 — 성장 탭에서만 보이고, 다른 탭에서는 접혀 그 높이를 탭 내용이 쓴다
-	UPROPERTY(BlueprintReadOnly, meta = (BindWidget))
-	TObjectPtr<UWidget> FooterRow;
+	TObjectPtr<UWidget> FireRow;
 
 	// ===== 대기(자리 없는) 직원 안내 =====
 
@@ -531,7 +558,7 @@ private:
 	// 직원 겉모양(몸 + 모자 등 메시 부품) 경계 상자의 화면 맨 위(뷰포트 위젯 좌표, 가로 = 머리) — 큰 모자에도 셰브론이 겹치지 않게
 	static bool GetWorkerVisualTop(APlayerController* PC, const AOfficeworker* Worker, FVector2D& OutViewportTop,
 		TArray<FString>* OutParts = nullptr);
-	void SyncFooterForTab();
+	void SyncEnhanceCardForTab();
 
 	void RefreshRoster();
 	void RefreshHeader();
@@ -541,7 +568,15 @@ private:
 	// ===== 사원증 레일 (OfficeEmployeePanelRoster.cpp) =====
 
 	TArray<OfficeEmployeeRoster::FFilterOption> RosterFilterOptions;
+	// RosterFilterOptions 와 같은 순서의 표시명·통과 인원 수
+	TArray<FText> RosterFilterLabels;
+	TArray<int32> RosterFilterCounts;
 	OfficeEmployeeRoster::FFilterOption ActiveRosterFilter;
+	bool bFilterMenuOpen = false;
+
+	// 메뉴 줄 풀 — 풀 순서대로 메뉴 위에서부터 다시 쓴다
+	UPROPERTY()
+	TArray<TObjectPtr<UOfficeRosterFilterRowWidget>> FilterMenuRows;
 	OfficeEmployeeRoster::ESortMode RosterSortMode = OfficeEmployeeRoster::ESortMode::Todo;
 	// 레벨업 가능 집합이 바뀔 때만 레일을 다시 채운다 (개인 경험치 신호는 잦다)
 	TSet<int32> RosterReadyIds;
@@ -561,6 +596,15 @@ private:
 	void GatherRoster(TArray<FEmployeeInstance>& OutSeated, TArray<FEmployeeInstance>& OutBench) const;
 	void RebuildFilterOptions(const TArray<FEmployeeInstance>& Seated, const TArray<FEmployeeInstance>& Bench);
 	bool PassesRosterFilter(const FEmployeeInstance& Employee, bool bOnBench) const;
+	bool PassesRosterFilterOption(const OfficeEmployeeRoster::FFilterOption& Filter, const FEmployeeInstance& Employee, bool bOnBench) const;
+	void RefreshFilterLabel();
+	void OpenFilterMenu();
+	// 열려 있었으면 닫고 true (뒤로가기가 패널보다 먼저 쓴다)
+	bool CloseFilterMenu();
+	void ApplyFilterMenuShown(bool bShown);
+	void RebuildFilterMenu();
+	UOfficeRosterFilterRowWidget* AcquireFilterMenuRow(int32 PoolIndex);
+	void HandleFilterRowPicked(int32 OptionIndex);
 	void SortRosterForDisplay(TArray<FEmployeeInstance>& InOutRoster) const;
 	void FillBadgeGrid(UUniformGridPanel* Grid, TArray<TObjectPtr<UEmployeeBadgeCardWidget>>& Pool,
 		const TArray<FEmployeeInstance>& Employees, bool bOnBench);
@@ -572,9 +616,15 @@ private:
 	void HandleEmployeePortraitUpdated(int32 EmployeeId, int64 Revision);
 
 	UFUNCTION()
-	void HandleFilterChanged(FString SelectedItem, ESelectInfo::Type SelectionType);
+	void HandleFilterButtonClicked();
+
+	UFUNCTION()
+	void HandleFilterCatcherClicked();
 	void ApplyWorldFocus();
 	void ShowBenchView();
+	// 사무실 맵이 아니면(직원 액터 없음) 대기 카드를 띄우지 않는다
+	bool IsOfficeMapForBenchView() const;
+	void HideBenchView();
 	void TryApplyCameraFraming();
 	void TryApplyBenchLensShift();
 	void TickViewportReframe();
@@ -594,7 +644,7 @@ private:
 	TObjectPtr<UPotentialResetWorkspaceWidget> PotentialWorkspace;
 
 	// 뷰포트 오버레이(Z120)라 스택이 거둬 가지 않는다 — 탭을 떠나거나 닫을 때 직접 걷는다
-	TWeakObjectPtr<UPotentialOddsWidget> OpenOddsPanel;
+	TWeakObjectPtr<UProbabilityInfoPanelWidget> OpenOddsPanel;
 
 	bool IsPotentialTabShown() const;
 	void SyncPotentialWorkspace();

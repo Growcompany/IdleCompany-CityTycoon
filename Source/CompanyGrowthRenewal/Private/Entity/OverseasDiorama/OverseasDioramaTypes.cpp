@@ -4,6 +4,7 @@
 #include "Data/WorldFactoryUpgradeData.h"
 #include "Engine/GameInstance.h"
 #include "Manager/MineManager.h"
+#include "Manager/WorldMapManager.h"
 #include "Manager/TableManagerSubsystem.h"
 #include "Manager/WorldFactoryManager.h"
 #include "Table/CountryInfoTable.h"
@@ -13,7 +14,6 @@ namespace
 	constexpr int32 kDioFactoryMinSlots = 3;
 	constexpr int32 kDioFactoryMaxSlots = 6;
 	constexpr int32 kDioMineMinUnits = 1;
-	constexpr int32 kDioMineMaxUnits = 5;
 	constexpr int32 kDioMaxTier = 3;
 
 	int32 FactoryTierFor(const UTableManagerSubsystem* TableMgr, const UWorldFactoryManager* FactoryMgr,
@@ -106,10 +106,10 @@ uint32 FOverseasDioramaSpec::GetLookHash() const
 	Hash = HashCombine(Hash, GetTypeHash(Mine.RateTier));
 	Hash = HashCombine(Hash, GetTypeHash(Mine.StorageTier));
 	Hash = HashCombine(Hash, GetTypeHash(Mine.OfflineTier));
-	Hash = HashCombine(Hash, GetTypeHash(Mine.bAutoClaim));
 
 	Hash = HashCombine(Hash, GetTypeHash(Port.bPresent));
 	Hash = HashCombine(Hash, GetTypeHash(Port.CraneCount));
+	Hash = HashCombine(Hash, GetTypeHash(OverseasDiorama::PortCargoCount(Port.WarehouseQuantity)));
 	return Hash;
 }
 
@@ -136,9 +136,18 @@ EDioramaMineKind OverseasDiorama::MineKindFor(EResourceType Resource)
 	switch (Resource)
 	{
 	case EResourceType::Oil: return EDioramaMineKind::Pump;
-	case EResourceType::Wood: return EDioramaMineKind::Lumber;
 	default: return EDioramaMineKind::Pit;
 	}
+}
+
+int32 OverseasDiorama::PortCargoCount(int64 Quantity)
+{
+	if (Quantity <= 0)
+	{
+		return 0;
+	}
+	// 정수 경계(10, 100, 1000...)에서 로그 나눗셈의 반올림 오차로 한 묶음이 빠지지 않게 한다.
+	return FMath::Clamp(1 + FMath::FloorToInt(3.0 * FMath::LogX(10.0, static_cast<double>(Quantity)) + 1.e-9), 1, 18);
 }
 
 FOverseasDioramaSpec OverseasDiorama::AssembleSpec(const FDioramaSpecInputs& In)
@@ -172,7 +181,7 @@ FOverseasDioramaSpec OverseasDiorama::AssembleSpec(const FDioramaSpecInputs& In)
 	{
 		FDioramaMineSpec& M = Spec.Mine;
 		M.bPresent = true;
-		const int32 UnitCount = FMath::Clamp(In.MineMaxLines, kDioMineMinUnits, kDioMineMaxUnits);
+		const int32 UnitCount = FMath::Clamp(In.MineMaxLines, kDioMineMinUnits, OverseasDioramaLimits::MineMaxUnits);
 		const int32 ActiveCount = FMath::Min(UnitCount, In.MineActiveLines.Num());
 		for (int32 i = 0; i < ActiveCount; ++i)
 		{
@@ -200,13 +209,13 @@ FOverseasDioramaSpec OverseasDiorama::AssembleSpec(const FDioramaSpecInputs& In)
 		M.RateTier = FMath::Clamp(In.MineTiers[0], 0, kDioMaxTier);
 		M.StorageTier = FMath::Clamp(In.MineTiers[1], 0, kDioMaxTier);
 		M.OfflineTier = FMath::Clamp(In.MineTiers[2], 0, kDioMaxTier);
-		M.bAutoClaim = In.bMineAutoClaim;
 	}
 
 	if (In.bPort)
 	{
 		Spec.Port.bPresent = true;
 		Spec.Port.CraneCount = (Spec.Factory.bPresent || Spec.Mine.bPresent) ? 2 : 3;
+		Spec.Port.WarehouseQuantity = FMath::Max<int64>(0, In.WarehouseQuantity);
 	}
 	return Spec;
 }
@@ -239,6 +248,19 @@ bool OverseasDiorama::GatherInputs(const UGameInstance* GI, ECountryType Country
 	Out.bPort = Row.bIsTradeHub;
 	Out.Industry = Row.RepresentativeIndustry;
 	Out.MinableResources = Row.MinableResources;
+	if (Out.bPort)
+	{
+		const UWorldMapManager* WorldMapMgr = GI->GetSubsystem<UWorldMapManager>();
+		if (!WorldMapMgr)
+		{
+			return false;
+		}
+		for (const FIntPoint& Key : WorldMapMgr->GetAllProductKeys())
+		{
+			const int64 Amount = FMath::Max<int64>(0, WorldMapMgr->GetProductAmount(Key));
+			Out.WarehouseQuantity += FMath::Min<int64>(Amount, MAX_int64 - Out.WarehouseQuantity);
+		}
+	}
 
 	if (Out.bFactory)
 	{
@@ -259,22 +281,21 @@ bool OverseasDiorama::GatherInputs(const UGameInstance* GI, ECountryType Country
 		Out.MineMaxLines = MineMgr->GetMaxLines(Country);
 		for (const FMineLineState& Stored : MineMgr->GetMineLines(Country))
 		{
-			FMineLineState Live;
-			if (!MineMgr->GetLineState(Country, Stored.Resource, Live))
+			FMineIntakeState Intake;
+			if (!MineMgr->GetIntakeState(Country, Stored.Resource, Intake))
 			{
 				continue;
 			}
 			FDioramaMineUnit Unit;
 			Unit.Resource = Stored.Resource;
-			Unit.State = Live.bSaturated ? EDioramaSlotState::Completed : EDioramaSlotState::Running;
-			const int64 Cap = FMath::Max<int64>(1, MineMgr->GetEffectiveMaxStorage(Country, Stored.Resource));
-			Unit.Fill01 = FMath::Clamp(static_cast<float>(static_cast<double>(Live.CurrentQty) / static_cast<double>(Cap)), 0.f, 1.f);
+			Unit.State = Intake.bFull ? EDioramaSlotState::Completed : EDioramaSlotState::Running;
+			const int64 Cap = FMath::Max<int64>(1, Intake.Cap);
+			Unit.Fill01 = FMath::Clamp(static_cast<float>(static_cast<double>(Intake.Stock) / static_cast<double>(Cap)), 0.f, 1.f);
 			Out.MineActiveLines.Add(Unit);
 		}
 		Out.MineTiers[0] = MineTierFor(TableMgr, MineMgr, Country, EMineUpgradeType::MiningRate);
 		Out.MineTiers[1] = MineTierFor(TableMgr, MineMgr, Country, EMineUpgradeType::MiningStorage);
 		Out.MineTiers[2] = MineTierFor(TableMgr, MineMgr, Country, EMineUpgradeType::OfflineCatchupBoost);
-		Out.bMineAutoClaim = MineTierFor(TableMgr, MineMgr, Country, EMineUpgradeType::AutoClaim) >= 1;
 	}
 	return true;
 }

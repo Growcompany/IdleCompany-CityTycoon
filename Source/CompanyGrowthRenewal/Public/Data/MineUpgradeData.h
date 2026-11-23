@@ -5,6 +5,7 @@
 #include "CoreMinimal.h"
 #include "Engine/DataTable.h"
 #include "Enum/ResourceType.h"
+#include "Enum/CostCurveType.h"
 #include "Manager/MineManager.h"
 #include "MineUpgradeData.generated.h"
 
@@ -54,11 +55,11 @@ struct FMineUpgradeDefinition : public FTableRowBase
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Upgrade|Balance")
 	int32 MaxLevel = 0;
 
-	// 레벨 0 기준값. (MiningStorage: 기본 저장 용량 100, MiningRate: 미사용)
+	// 레벨 0 기준값. (MiningStorage: 기본 창고 한도, MiningRate: 미사용)
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Upgrade|Balance")
 	float BaseValue = 0.0f;
 
-	// 레벨 1 마다 추가되는 양. (MiningRate: 0.15 = 속도 +15%/lvl, MiningStorage: 100 = 용량 +100/lvl)
+	// 레벨 1 마다 추가되는 양. (MiningRate: 속도 배율 증가분, MiningStorage: 창고 한도 증가 개수)
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Upgrade|Balance")
 	float PerLevel = 0.0f;
 
@@ -66,9 +67,20 @@ struct FMineUpgradeDefinition : public FTableRowBase
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Upgrade|Cost")
 	int64 BaseCost = 100;
 
-	// 비용 증가율. NextCost = BaseCost * pow(CostGrowthRate, CurrentLevel).
+	// 비용 곡선 형태. 창고 한도 = Power(완만 밴드), 나머지는 기존 Geometric.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Upgrade|Cost")
+	ECostCurveType CostCurveType = ECostCurveType::Geometric;
+
+	// Geometric 전용 — NextCost = BaseCost * pow(CostGrowthRate, CurrentLevel).
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Upgrade|Cost")
 	float CostGrowthRate = 1.10f;
+
+	// Power 전용 — NextCost = BaseCost * (1 + Level / CostLevelScale)^CostExponent. 완만 밴드 = 12 / 3
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Upgrade|Cost")
+	float CostLevelScale = 12.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Upgrade|Cost")
+	float CostExponent = 3.0f;
 
 	// 해외 디오라마 외형 1·2·3단계가 시작되는 레벨. 비어 있으면 외형이 바뀌지 않는다(라인 증설은 실제 설비 수를 쓴다).
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Upgrade|Display")

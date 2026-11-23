@@ -12,7 +12,7 @@
  * 나라 × 산업 조합별 수요 게이지 정의 테이블.
  *
  * Row Name = "{Country}_{Industry}" (예: "Korea_Semiconductor", "USA_Automobile")
- * Country × Industry = 11 × 3 = 33행.
+ * Country × Industry = 10 × 3 = 30행.
  */
 USTRUCT(BlueprintType)
 struct FCountryDemandTable : public FTableRowBase

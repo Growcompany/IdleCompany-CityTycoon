@@ -5,6 +5,7 @@
 #include "Player/MainMapPlayerController.h"
 #include "UI/HUD/MainMapHUD.h"
 #include "Player/PlayerCamera.h"
+#include "Player/Components/MovementInputHandler.h"
 #include "Manager/TableManagerSubsystem.h"
 #include "Entity/Factory/BrickFactory.h"
 #include "Entity/Environment/CityPlayableArea.h"
@@ -89,6 +90,8 @@ void ACGGameModeBase::StartPlay()
                 }
             }
         }
+        // 이 맵은 PlayerStart 가 없어 월드 원점(바다)에 스폰된다 ― 방문은 상대 도시 전경으로 시작한다
+        FocusCameraOnVisitedCityOverview();
     }
     else
     {
@@ -130,6 +133,56 @@ void ACGGameModeBase::FocusCameraOnCityHomeAnchor()
     if (FocusDistance > 0.f)
     {
         Camera->SnapFocusOnActor(Factory, 0.5f, FocusDistance);
+    }
+}
+
+void ACGGameModeBase::FocusCameraOnVisitedCityOverview()
+{
+    APlayerController* PC = GetWorld() ? GetWorld()->GetFirstPlayerController() : nullptr;
+    APlayerCamera* Camera = PC ? Cast<APlayerCamera>(PC->GetPawn()) : nullptr;
+    const UEntityManager* EntityMgr = GetWorld() ? GetWorld()->GetSubsystem<UEntityManager>() : nullptr;
+
+    // 스냅샷으로 세운 건물 전체를 감싼 상자가 기준이다 ― 공장 한 채가 아니라 도시 전체를 본다
+    FBox CityBounds(ForceInit);
+    if (EntityMgr)
+    {
+        for (const ABuildingBaseActor* Building : EntityMgr->GetBuildings())
+        {
+            if (IsValid(Building))
+            {
+                CityBounds += Building->GetComponentsBoundingBox(/*bNonColliding=*/true);
+            }
+        }
+    }
+
+    if (!Camera || !Camera->MovementInputHandler || !CityBounds.IsValid)
+    {
+        FocusCameraOnCityHomeAnchor();
+        return;
+    }
+
+    // 카메라는 +X 를 내려다본다 ― 화면 가로는 Y 폭이, 세로는 깊이(X)와 건물 높이가 채운다.
+    // 배율은 고층 33채 도시(폭 406m·깊이 192m·최고 213m)가 여백을 두고 한 화면에 드는 값으로 맞췄다.
+    constexpr float WidthFitScale = 1.25f;
+    constexpr float DepthHeightFitScale = 1.5f;
+    // 맵 전체가 보이는 거리. 더 멀면 도시가 점이 되고 바다만 남는다.
+    constexpr float MaxOverviewDistanceCm = 70000.f;
+
+    const FVector CitySize = CityBounds.GetSize();
+    UMovementInputHandler* ZoomHandler = Camera->MovementInputHandler;
+    const float OverviewDistanceCm = FMath::Clamp(
+        FMath::Max(CitySize.Y * WidthFitScale, (CitySize.X + CitySize.Z) * DepthHeightFitScale),
+        ZoomHandler->MaxZoomDistance, MaxOverviewDistanceCm);
+
+    // 평소 최대 팔길이로는 고층 건물 사이에 카메라가 묻힌다 ― 방문 동안만 줌아웃 상한을 전경 거리까지 연다.
+    // 방문 맵의 카메라 폰은 귀환 때 새로 만들어지므로 되돌릴 필요가 없다.
+    ZoomHandler->MaxZoomDistance = OverviewDistanceCm;
+
+    FVector OverviewTarget = CityBounds.GetCenter();
+    OverviewTarget.Z = CityBounds.Min.Z;
+    if (!Camera->SnapFocusOnLocation(OverviewTarget, OverviewDistanceCm))
+    {
+        FocusCameraOnCityHomeAnchor();
     }
 }
 

@@ -26,7 +26,7 @@ enum class ECourseStepState : uint8
  *
  * 가로 숫자 사다리에서 세로 기술 레일로 바뀌며 기술명 줄이 붙었다 — 판·배지·캡션 구성은 그대로다.
  */
-UCLASS()
+UCLASS(meta=(DisableNativeTick))
 class COMPANYGROWTHRENEWAL_API UCourseStepWidget : public UCommonUserWidget
 {
 	GENERATED_BODY()

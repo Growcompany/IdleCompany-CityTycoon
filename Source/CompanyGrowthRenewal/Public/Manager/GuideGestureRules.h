@@ -7,7 +7,7 @@
 
 enum class EGestureAnchorKind : uint8 { None, BrickFactory, PlacementPreview, SpotlightActor };
 
-// 페이즈 → 제스처/앵커/딤. 매니저 상태(미션 없음·클레임)는 호출자가 먼저 거른다 — 여기는 표만 안다.
+// 페이즈 → 제스처/앵커/딤 계수. 매니저 상태(미션 없음·클레임·결과 창)는 호출자가 먼저 거른다 — 여기는 표만 안다.
 namespace GuideGestureRules
 {
 	inline bool IsPlacementDragPhase(EMissionConditionType Cond, int32 Phase)
@@ -17,7 +17,10 @@ namespace GuideGestureRules
 	}
 	inline bool IsFactoryHoldPhase(EMissionConditionType Cond, int32 Phase)
 	{
-		return Cond == EMissionConditionType::CollectBricks && Phase == BrickGuide::BoostLaborers;
+		return (Cond == EMissionConditionType::CollectBricks
+			&& (Phase == BrickGuide::BoostLaborers || Phase == BrickGuide::CollectBricks))
+			|| (Cond == EMissionConditionType::RaiseBuildingFloor && Phase == RaiseFloorGuide::HoldFactory)
+			|| (Cond == EMissionConditionType::ReinvestFactory && Phase == ReinvestFactoryGuide::HoldFactory);
 	}
 	inline bool IsWorldTapPhase(EMissionConditionType Cond, int32 Phase)
 	{
@@ -37,13 +40,18 @@ namespace GuideGestureRules
 		if (IsWorldTapPhase(Cond, Phase)) return EGestureAnchorKind::SpotlightActor;
 		return EGestureAnchorKind::None;
 	}
-	// 딤 0 = 배치·강화 조작 및 M6 기획안 선택/개발 관찰/출시에서 주변 화면 보존.
+	// 딤은 3D 장면에서 대상을 찾게 돕는 월드 탭·홀드 걸음에만 ― 버튼은 입력 게이트가 엉뚱한 탭을 막으므로 강조만 한다
 	inline float ResolveDimScale(EMissionConditionType Cond, int32 Phase)
 	{
-		if (IsPlacementDragPhase(Cond, Phase)) return 0.f;
-		if (Cond == EMissionConditionType::CollectBricks && Phase == BrickGuide::CollectBricks) return 0.f;
-		if (Cond == EMissionConditionType::LaunchFirstInHouseProject
-			&& (Phase == InHouseGuide::PickInHouse || Phase == InHouseGuide::WatchStrip || Phase == InHouseGuide::PressLaunch)) return 0.f;
-		return 1.f;
+		return (IsFactoryHoldPhase(Cond, Phase) || IsWorldTapPhase(Cond, Phase)) ? 1.f : 0.f;
+	}
+	inline float ResolveDerivedDimScale(bool bWorldTarget, bool bObserve)
+	{
+		return (bWorldTarget && !bObserve) ? 1.f : 0.f;
+	}
+	// 걸음 진입 직후에만 어둡게 ― 이후엔 링·셰브론·손만 남아 화면을 계속 잠그지 않는다
+	inline float ResolveTimedDimScale(float ElapsedSeconds, float FadeSeconds)
+	{
+		return FadeSeconds > 0.f ? FMath::Clamp(1.f - ElapsedSeconds / FadeSeconds, 0.f, 1.f) : 0.f;
 	}
 }

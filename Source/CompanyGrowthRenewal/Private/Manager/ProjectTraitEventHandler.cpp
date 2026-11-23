@@ -493,6 +493,10 @@ void UProjectTraitEventHandler::ApplyEventChoice(int32 ChoiceIndex, FStageProgre
 	{
 		ProgressData.EventRewardMultiplier *= Choice.RewardMultiplier;
 	}
+
+	// 한 이벤트는 한 번만 해소된다 — 비워 두면 같은 이벤트에 대한 재호출(연타, 시간제 정지 중 재선택)이
+	// 선택지 첫 줄에서 걸러져 점수·배율·정지 시간이 거듭 적용되지 않는다. Choice 참조는 여기서 끝난다.
+	CurrentPendingEvent = FProjectEventData();
 }
 
 void UProjectTraitEventHandler::ApplyBuffToRandomWorkers(EBuffType Type, float Value, float Duration, int32 TargetCount)

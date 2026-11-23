@@ -5,7 +5,6 @@
 #include "Components/CanvasPanelSlot.h"
 #include "Components/Image.h"
 #include "Core/CGGameInstance.h"
-#include "Manager/PlayFabManagerSubsystem.h"
 #include "Manager/TableManagerSubsystem.h"
 #include "Table/CompanyInfoTable.h"
 
@@ -32,7 +31,9 @@ void UOfficeTVScreenWidget::NativeConstruct()
 void UOfficeTVScreenWidget::ApplyIdentity()
 {
 	UCGGameInstance* Game = Cast<UCGGameInstance>(GetGameInstance());
-	ApplyIndustry(Game ? Game->GetCurrentBuildingCompanyType() : ECompanyType::None);
+	// 생성 전에 호출자가 정한 업종(캡처 픽스처)은 구성 시점에 현재 건물 업종으로 덮지 않는다
+	const ECompanyType GameIndustry = Game ? Game->GetCurrentBuildingCompanyType() : ECompanyType::None;
+	ApplyIndustry(Industry != ECompanyType::None ? Industry : GameIndustry);
 	if (ChannelText)
 	{
 		// 사무실 이름판과 같은 규칙

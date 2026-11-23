@@ -93,7 +93,8 @@ public:
 
 	void RefreshPlot(FName PlotId);
 	void RefreshPlots(FName FirstPlotId, FName SecondPlotId);
-	void RefreshAllPlots();
+	// 보도 예약을 최신으로 맞추려 보도부터 갱신한다. 보도를 방금 갱신한 호출부는 false 로 중복 갱신을 건너뛴다.
+	void RefreshAllPlots(bool bRefreshWalkways = true);
 
 	int32 GetPatchCount() const { return Patches.Num(); }
 	int32 GetHISMComponentCount() const { return HISMComponents.Num(); }
@@ -117,6 +118,8 @@ private:
 	void RebuildPatchesForActorReplacement();
 	void BindRuntimeEvents();
 	void RefreshPreviewVisibilityInternal(FName PlotId, bool bInstant);
+	void GatherPreviewTouchedPlots(FName PrimaryPlotId, const FVacantPlotFootprint& Footprint,
+		TSet<FName>& OutPlotIds) const;
 	void RefreshPlotInternal(FName PlotId, bool bInstant);
 	void RefreshAllPlotsInternal(bool bInstant);
 	bool TryResolveCommittedPatchPlacement(
@@ -158,6 +161,9 @@ private:
 	TMultiMap<FName, int32> PatchIndicesByPlot;
 	TMap<FName, TArray<FVacantPlotFootprint>> FixedBlockersByPlot;
 	TMap<FName, TWeakObjectPtr<ACityPlotActor>> CachedPlotActors;
+	// 패치가 하나도 나오지 않은 부지와 그때의 부지 액터. 패치 개수는 프리셋·부지 종류·수용량·경계로만 정해지므로
+	// 같은 액터면 다시 빌드해도 0개다 — 월드 전체를 훑는 BuildPatches 를 갱신마다 반복하지 않게 한다.
+	TMap<FName, TWeakObjectPtr<ACityPlotActor>> EmptyPatchPlotActors;
 	TArray<FName> PlotIds;
 	TSet<FName> PendingPlotIds;
 
@@ -172,6 +178,7 @@ private:
 	FTimerHandle PendingPlotRetryTimer;
 
 	FName PreviewPlotId = NAME_None;
+	TSet<FName> PreviewTouchedPlotIds;
 	FVacantPlotFootprint PreviewFootprint;
 	bool bHasPreview = false;
 	bool bInitialized = false;

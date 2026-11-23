@@ -13,8 +13,10 @@
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 #include "Table/BuildingTraitTable.h"
+#include "Tests/GachaOddsTestTables.h"
 #include "UObject/UnrealType.h"
 #include "Utils/GachaBatchMath.h"
+#include "Utils/FirstTraitGachaRules.h"
 
 struct FGachaThirtyPullTestAccessor
 {
@@ -25,25 +27,47 @@ struct FGachaThirtyPullTestAccessor
 		Trait.ItemInventoryManager = Items;
 	}
 
+	static void Wire(UBuildingSkinManagerSubsystem& Skin, UTableManagerSubsystem* Tables)
+	{
+		Skin.TableManager = Tables;
+	}
+
 	static void FinishAccepted(UBuildingTraitManagerSubsystem& Trait, bool bAdvanced, int32 Rolls,
 		UBuildingTraitManagerSubsystem::FOnTraitPullDone Done)
 	{
 		Trait.FinishServerPull(bAdvanced, /*bOk=*/true, Rolls, /*bReplayed=*/false,
 			UBuildingTraitManagerSubsystem::GachaActionKey(bAdvanced), MoveTemp(Done));
 	}
+
+	static bool Apply(UBuildingTraitManagerSubsystem& Trait, bool bAdvanced, FBuildingTraitGachaResult& Result)
+	{
+		return Trait.ApplyLocalPullEffect(bAdvanced, /*bRefundTicketOnPoolEmpty=*/false, Result);
+	}
+
+	static FName Pick(UBuildingTraitManagerSubsystem& Trait, ELootBoxRarity Rarity,
+		EBuildingTraitCategory Category, bool bUseCategoryFilter)
+	{
+		return Trait.PickRandomTraitOfRarity(Rarity, Category, bUseCategoryFilter);
+	}
 };
 
 namespace GachaThirtyPullTestUtils
 {
-	// 등급마다 1행 ― 롤이 어느 등급을 골라도 후보가 있어 결과 수 = 굴린 수가 된다(실제 DT 내용과 무관한 검사)
-	bool SeedTraitPool(FAutomationTestBase& Test, UTableManagerSubsystem* Tables)
+	TMap<FName, FBuildingTraitTableRow>* GetTraitPool(FAutomationTestBase& Test, UTableManagerSubsystem* Tables)
 	{
 		const FMapProperty* PoolProperty = FindFProperty<FMapProperty>(UTableManagerSubsystem::StaticClass(), TEXT("BuildingTraitTable"));
 		if (!Test.TestNotNull(TEXT("TableManager 의 BuildingTraitTable 캐시"), PoolProperty))
 		{
-			return false;
+			return nullptr;
 		}
-		TMap<FName, FBuildingTraitTableRow>* Pool = PoolProperty->ContainerPtrToValuePtr<TMap<FName, FBuildingTraitTableRow>>(Tables);
+		return PoolProperty->ContainerPtrToValuePtr<TMap<FName, FBuildingTraitTableRow>>(Tables);
+	}
+
+	// 등급마다 1행 ― 롤이 어느 등급을 골라도 후보가 있어 결과 수 = 굴린 수가 된다(실제 DT 내용과 무관한 검사)
+	bool SeedTraitPool(FAutomationTestBase& Test, UTableManagerSubsystem* Tables)
+	{
+		TMap<FName, FBuildingTraitTableRow>* Pool = GetTraitPool(Test, Tables);
+		if (!Pool) return false;
 		const ELootBoxRarity Rarities[] = {
 			ELootBoxRarity::Common, ELootBoxRarity::Unusual, ELootBoxRarity::Rare, ELootBoxRarity::Epic, ELootBoxRarity::Legendary };
 		for (const ELootBoxRarity Rarity : Rarities)
@@ -51,6 +75,7 @@ namespace GachaThirtyPullTestUtils
 			FBuildingTraitTableRow Row;
 			Row.TraitID = FName(*FString::Printf(TEXT("ThirtyPullFixture_%d"), static_cast<int32>(Rarity)));
 			Row.Rarity = Rarity;
+			Row.BaseEffect = 1.0f;
 			Pool->Add(Row.TraitID, Row);
 		}
 		return true;
@@ -113,6 +138,10 @@ bool FCGRGachaTraitThirtyAllowedTest::RunTest(const FString& Parameters)
 	UGameInstance* TestInstance = NewObject<UGameInstance>();
 	UTrait* Trait = NewObject<UTrait>(TestInstance);
 	USkin* Skin = NewObject<USkin>(TestInstance);
+	// 요청은 확률표·천장 규칙이 있어야 관문 다음(클라우드 검사)까지 간다 ― 없으면 그 앞에서 사전 거부된다
+	const TStrongObjectPtr<UTableManagerSubsystem> Tables = GachaOddsTestTables::MakeOddsTables();
+	FGachaThirtyPullTestAccessor::Wire(*Trait, Tables.Get(), nullptr);
+	FGachaThirtyPullTestAccessor::Wire(*Skin, Tables.Get());
 
 	int32 DoneCalls = 0;
 	int32 DoneSucceeded = 0;
@@ -157,6 +186,8 @@ bool FCGRGachaTraitPartialAcceptTest::RunTest(const FString& Parameters)
 	UTableManagerSubsystem* Tables = NewObject<UTableManagerSubsystem>(TestInstance);
 	UItemInventoryManager* Items = NewObject<UItemInventoryManager>(TestInstance);
 	UTrait* Trait = NewObject<UTrait>(TestInstance);
+	// 등급 롤이 DT_GachaRarityOdds·DT_GachaPityRule 을 읽는다 ― 확률·천장 표만 채운다
+	FGachaOddsTableTestAccessor::Initialize(*Tables);
 	if (!GachaThirtyPullTestUtils::SeedTraitPool(*this, Tables))
 	{
 		return false;
@@ -200,6 +231,150 @@ bool FCGRGachaTraitPartialAcceptTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("누적 뽑기 수 = 처리 수"), Trait->GetInventory().GachaData.TotalPullsAllTime, AcceptedPulls);
 	TestEqual(TEXT("마일리지 = 1회당 1"), Trait->GetMileagePoints(), AcceptedPulls);
 
+	return true;
+}
+
+// RequiredType 은 장착 게이트다. 일반 가챠 후보와 합성용 분야 후보에는 전용 카드도 남아 있어야 한다.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCGRGachaTraitRestrictedCardPoolTest, "CGR.Gacha.Trait.RestrictedCardsInPool",
+	EAutomationTestFlags::ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FCGRGachaTraitRestrictedCardPoolTest::RunTest(const FString& Parameters)
+{
+	using UTrait = UBuildingTraitManagerSubsystem;
+	UGameInstance* TestInstance = NewObject<UGameInstance>();
+	UTableManagerSubsystem* Tables = NewObject<UTableManagerSubsystem>(TestInstance);
+	UTrait* Trait = NewObject<UTrait>(TestInstance);
+	FGachaThirtyPullTestAccessor::Wire(*Trait, Tables, nullptr);
+	TMap<FName, FBuildingTraitTableRow>* Pool = GachaThirtyPullTestUtils::GetTraitPool(*this, Tables);
+	if (!Pool) return false;
+
+	FBuildingTraitTableRow ProjectRow;
+	ProjectRow.TraitID = TEXT("Fixture_ProjectOnly");
+	ProjectRow.Rarity = ELootBoxRarity::Rare;
+	ProjectRow.Category = EBuildingTraitCategory::Revenue;
+	ProjectRow.RequiredType = EBuildingTraitRequirement::Project;
+
+	FBuildingTraitTableRow ManufacturingRow;
+	ManufacturingRow.TraitID = TEXT("Fixture_ManufacturingOnly");
+	ManufacturingRow.Rarity = ELootBoxRarity::Rare;
+	ManufacturingRow.Category = EBuildingTraitCategory::Manufacturing;
+	ManufacturingRow.RequiredType = EBuildingTraitRequirement::Manufacturing;
+
+	Pool->Add(ProjectRow.TraitID, ProjectRow);
+	TestEqual(TEXT("프로젝트 전용 유일 후보는 일반 풀에서 선택"),
+		FGachaThirtyPullTestAccessor::Pick(*Trait, ELootBoxRarity::Rare, EBuildingTraitCategory::Revenue, false), ProjectRow.TraitID);
+	Pool->Empty();
+	Pool->Add(ManufacturingRow.TraitID, ManufacturingRow);
+	TestEqual(TEXT("제조 전용 유일 후보는 일반 풀에서 선택"),
+		FGachaThirtyPullTestAccessor::Pick(*Trait, ELootBoxRarity::Rare, EBuildingTraitCategory::Revenue, false), ManufacturingRow.TraitID);
+
+	Pool->Add(ProjectRow.TraitID, ProjectRow);
+	TestEqual(TEXT("분야 필터는 프로젝트 전용 카드 선택"),
+		FGachaThirtyPullTestAccessor::Pick(*Trait, ELootBoxRarity::Rare, EBuildingTraitCategory::Revenue, true), ProjectRow.TraitID);
+	TestEqual(TEXT("분야 필터는 제조 전용 카드 선택"),
+		FGachaThirtyPullTestAccessor::Pick(*Trait, ELootBoxRarity::Rare, EBuildingTraitCategory::Manufacturing, true), ManufacturingRow.TraitID);
+	TestEqual(TEXT("일치하지 않는 분야는 후보 없음"),
+		FGachaThirtyPullTestAccessor::Pick(*Trait, ELootBoxRarity::Rare, EBuildingTraitCategory::HR, true), FName(NAME_None));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCGRGachaTraitFirstPullPoolTest, "CGR.Gacha.Trait.FirstPullPool",
+	EAutomationTestFlags::ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FCGRGachaTraitFirstPullPoolTest::RunTest(const FString& Parameters)
+{
+	using ECategory = EBuildingTraitCategory;
+	using ERequirement = EBuildingTraitRequirement;
+	const auto MakeRow = [](const TCHAR* TraitName, ECategory Category, ERequirement RequiredType, float Effect)
+	{
+		FBuildingTraitTableRow Row;
+		Row.TraitID = FName(TraitName);
+		Row.Category = Category;
+		Row.RequiredType = RequiredType;
+		Row.BaseEffect = Effect;
+		return Row;
+	};
+	const TArray<FBuildingTraitTableRow> Original = {
+		MakeRow(TEXT("Dev"), ECategory::Efficiency, ERequirement::None, 2.0f),
+		MakeRow(TEXT("Income"), ECategory::Revenue, ERequirement::Project, 1.5f),
+		MakeRow(TEXT("Trade"), ECategory::Global, ERequirement::None, 1.5f),
+		MakeRow(TEXT("Mfg"), ECategory::Manufacturing, ERequirement::Manufacturing, 12.5f),
+		MakeRow(TEXT("Zero"), ECategory::Efficiency, ERequirement::None, 0.0f),
+		MakeRow(TEXT("Negative"), ECategory::Revenue, ERequirement::Project, -1.0f),
+		MakeRow(TEXT("WrongType"), ECategory::Efficiency, ERequirement::Manufacturing, 2.0f),
+		MakeRow(TEXT("None"), ECategory::Revenue, ERequirement::Project, 2.0f)
+	};
+	TArray<FBuildingTraitTableRow> FirstPool = Original;
+	FirstTraitGachaRules::FilterPool(FirstPool, 0);
+	if (TestEqual(TEXT("첫 후보는 개발과 운영 수익 두 개"), FirstPool.Num(), 2))
+	{
+		TestEqual(TEXT("개발 후보 유지"), FirstPool[0].TraitID, FName(TEXT("Dev")));
+		TestEqual(TEXT("수익 후보 유지"), FirstPool[1].TraitID, FName(TEXT("Income")));
+	}
+	TArray<FBuildingTraitTableRow> LaterPool = Original;
+	FirstTraitGachaRules::FilterPool(LaterPool, 1);
+	TestEqual(TEXT("둘째부터 모든 후보 유지"), LaterPool.Num(), Original.Num());
+	for (int32 RowIndex = 0; RowIndex < LaterPool.Num(); ++RowIndex)
+	{
+		TestEqual(TEXT("둘째 후보 순서 유지"), LaterPool[RowIndex].TraitID, Original[RowIndex].TraitID);
+	}
+	TArray<FBuildingTraitTableRow> EmptyPool = { Original[2] };
+	FirstTraitGachaRules::FilterPool(EmptyPool, 0);
+	TestEqual(TEXT("도움이 안 되는 첫 후보로 우회하지 않음"), EmptyPool.Num(), 0);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCGRGachaTraitFirstPullLifetimeTest, "CGR.Gacha.Trait.FirstPullLifetime",
+	EAutomationTestFlags::ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FCGRGachaTraitFirstPullLifetimeTest::RunTest(const FString& Parameters)
+{
+	AddExpectedError(TEXT("의 특성 풀이 비어있음"), EAutomationExpectedErrorFlags::Contains, 2);
+	for (const bool bAdvancedFirst : { false, true })
+	{
+		UGameInstance* TestInstance = NewObject<UGameInstance>();
+		UTableManagerSubsystem* Tables = NewObject<UTableManagerSubsystem>(TestInstance);
+		UItemInventoryManager* Items = NewObject<UItemInventoryManager>(TestInstance);
+		UBuildingTraitManagerSubsystem* Trait = NewObject<UBuildingTraitManagerSubsystem>(TestInstance);
+		FGachaOddsTableTestAccessor::Initialize(*Tables);
+		if (!GachaThirtyPullTestUtils::SeedTraitPool(*this, Tables)) return false;
+		FGachaThirtyPullTestAccessor::Wire(*Trait, Tables, Items);
+		TMap<FName, FBuildingTraitTableRow>* Pool = GachaThirtyPullTestUtils::GetTraitPool(*this, Tables);
+		if (!Pool) return false;
+		for (auto& Pair : *Pool) Pair.Value.Category = EBuildingTraitCategory::Global;
+
+		FBuildingTraitGachaResult Failed;
+		TestFalse(TEXT("유효한 첫 후보가 없으면 지급 거부"), FGachaThirtyPullTestAccessor::Apply(*Trait, bAdvancedFirst, Failed));
+		TestEqual(TEXT("실패하면 첫 보장 미소모"), Trait->GetInventory().GachaData.TotalPullsAllTime, 0);
+		const FBuildingTraitPityData FailedPity = bAdvancedFirst
+			? Trait->GetInventory().GachaData.AdvancedPity : Trait->GetInventory().GachaData.NormalPity;
+		TestEqual(TEXT("실패하면 티켓별 누적 원복"), FailedPity.TotalPulls, 0);
+		TestEqual(TEXT("실패하면 에픽 천장 원복"), FailedPity.PullsSinceLastEpic, 0);
+		TestEqual(TEXT("실패하면 레전드 천장 원복"), FailedPity.PullsSinceLastLegendary, 0);
+		TestEqual(TEXT("실패하면 특성 미지급"), Trait->GetAllOwnedTraits().Num(), 0);
+
+		for (auto& Pair : *Pool) Pair.Value.Category = EBuildingTraitCategory::Efficiency;
+		FBuildingTraitGachaResult First;
+		TestTrue(TEXT("일반 또는 고급의 첫 성공"), FGachaThirtyPullTestAccessor::Apply(*Trait, bAdvancedFirst, First));
+		TestFalse(TEXT("첫 결과 있음"), First.ResultTraitID.IsNone());
+		TestEqual(TEXT("첫 성공 횟수 저장 대상에 반영"), Trait->GetInventory().GachaData.TotalPullsAllTime, 1);
+
+		for (auto& Pair : *Pool) Pair.Value.Category = EBuildingTraitCategory::Global;
+		FBuildingTraitGachaResult Second;
+		TestTrue(TEXT("같은 배치의 둘째 효과는 일반 풀 허용"), FGachaThirtyPullTestAccessor::Apply(*Trait, bAdvancedFirst, Second));
+		TestEqual(TEXT("둘째 성공 누적"), Trait->GetInventory().GachaData.TotalPullsAllTime, 2);
+
+		FBuildingTraitInventory SavedInventory = Trait->GetInventory();
+		SavedInventory.OwnedTraits.Empty();
+		SavedInventory.EncyclopediaUnlocked.Empty();
+		UBuildingTraitManagerSubsystem* Restored = NewObject<UBuildingTraitManagerSubsystem>(TestInstance);
+		FGachaThirtyPullTestAccessor::Wire(*Restored, Tables, Items);
+		Restored->SetInventory(SavedInventory);
+		FBuildingTraitGachaResult AfterLoad;
+		TestTrue(TEXT("저장 복원 뒤 반대 티켓도 첫 보장 재적용 없음"),
+			FGachaThirtyPullTestAccessor::Apply(*Restored, !bAdvancedFirst, AfterLoad));
+		TestEqual(TEXT("복원 뒤 누적 이어짐"), Restored->GetInventory().GachaData.TotalPullsAllTime, 3);
+	}
 	return true;
 }
 

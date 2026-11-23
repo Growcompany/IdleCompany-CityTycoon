@@ -1,6 +1,7 @@
 // ResourceItemManager.cpp
 
 #include "Manager/ResourceItemManager.h"
+#include "Utils/CGTimerUtils.h"
 #include "Manager/TableManagerSubsystem.h"
 #include "Manager/SaveLoadManager.h"
 #include "Manager/ItemInventoryManager.h"
@@ -11,6 +12,8 @@
 #include "Manager/GameClockSubsystem.h"
 #include "Manager/ProjectOperationManager.h"
 #include "Manager/QuestSubsystem.h"
+#include "Manager/RankingManagerSubsystem.h"
+#include "Data/GameSaveData.h"
 
 void UResourceItemManager::Initialize(FSubsystemCollectionBase& Collection)
 {
@@ -43,7 +46,7 @@ void UResourceItemManager::Initialize(FSubsystemCollectionBase& Collection)
         }
     }
 
-    // 30초마다 자동 저장 타이머 시작
+    // 30초마다 재화 변화를 확인해, 바뀐 게 있을 때만 저장한다
     if (UWorld* World = GetWorld())
     {
         World->GetTimerManager().SetTimer(
@@ -78,9 +81,9 @@ void UResourceItemManager::HandleGameDataLoaded()
 void UResourceItemManager::Deinitialize()
 {
     // 타이머 정리
-    if (UWorld* World = GetWorld())
+    if (FTimerManager* Timers = CGTimer::GetLive(GetWorld()))
     {
-        World->GetTimerManager().ClearTimer(PeriodicSaveTimerHandle);
+        Timers->ClearTimer(PeriodicSaveTimerHandle);
     }
 
     // 종료 시 마지막 저장 + 델리게이트 정리
@@ -144,18 +147,6 @@ void UResourceItemManager::StoreResource(
         OnResourceChanged.Broadcast(Type, Curr);
     }
 
-    // Money 수입 시 누적 매출 기록 (랭킹용)
-    if (Type == EResourceType::Money && Amount > 0)
-    {
-        if (USaveLoadManager* SaveMgr = GetGameInstance()->GetSubsystem<USaveLoadManager>())
-        {
-            if (USaveGame_GameData* SaveData = SaveMgr->GetCurrentSaveData())
-            {
-                SaveData->GameData.TotalRevenueEarned += Amount;
-            }
-        }
-    }
-
     // 이벤트성 변경이면 즉시 저장 (자동 생산은 30초 타이머로 저장)
     if (bShouldSave)
     {
@@ -164,6 +155,44 @@ void UResourceItemManager::StoreResource(
             SaveMgr->SaveGameData();
             UE_LOG(LogTemp, Log, TEXT("[ResourceItemManager] Immediate save after StoreResource"));
         }
+    }
+}
+
+void UResourceItemManager::StoreRevenue(int64 Amount, bool bShouldSave)
+{
+    if (Amount <= 0)
+    {
+        return;
+    }
+    // 지급 방송의 리스너가 저장을 일으켜도 Money 와 매출이 같은 스냅샷에 실리도록 은행 반영 전에 기록한다
+    RecordRevenue(Amount);
+    StoreResource(EResourceType::Money, Amount, bShouldSave);
+}
+
+void UResourceItemManager::RecordRevenue(int64 Amount)
+{
+    if (Amount <= 0)
+    {
+        return;
+    }
+    USaveLoadManager* SaveMgr = GetGameInstance()->GetSubsystem<USaveLoadManager>();
+    if (USaveGame_GameData* SaveData = SaveMgr ? SaveMgr->GetCurrentSaveData() : nullptr)
+    {
+        RecordRevenue(SaveData->GameData, Amount);
+    }
+}
+
+void UResourceItemManager::RecordRevenue(FGameSaveData& Target, int64 Amount) const
+{
+    if (Amount <= 0)
+    {
+        return;
+    }
+    // 누적 매출(퀘스트·랭킹 프로필)과 주간매출은 같은 사업 매출 정의를 쓴다
+    Target.TotalRevenueEarned += Amount;
+    if (const URankingManagerSubsystem* Ranking = GetGameInstance()->GetSubsystem<URankingManagerSubsystem>())
+    {
+        Ranking->AccumulateWeeklyRevenue(Target, Amount);
     }
 }
 
@@ -217,7 +246,8 @@ int64 UResourceItemManager::CollectAmbientAircraftBonus(FName SourceKey)
         ReferenceRate, GetResourceAmount(EResourceType::Money), SaveData->GameData.TotalRevenueEarned);
     if (Reward > 0)
     {
-        StoreResource(EResourceType::Money, Reward);
+        // 도시 활력 보너스는 누적 매출에 반영한다(CITY_VITALITY 수령 규칙)
+        StoreRevenue(Reward);
     }
     return Reward;
 }
@@ -232,7 +262,7 @@ void UResourceItemManager::SpendResource(EResourceType Type, int64 Amount, bool 
     }
     int64& Curr = ResourceBank.FindOrAdd(Type);
     Curr -= Amount;
-    UE_LOG(LogTemp, Warning, TEXT("[ResourceItemManager] SpendResource: Type=%d, Spent=%lld, NewTotal=%lld, Save=%d"),
+    UE_LOG(LogTemp, Verbose, TEXT("[ResourceItemManager] SpendResource: Type=%d, Spent=%lld, NewTotal=%lld, Save=%d"),
         (int32)Type, Amount, Curr, bShouldSave);
     OnResourceChanged.Broadcast(Type, Curr);
 
@@ -324,7 +354,6 @@ bool UResourceItemManager::ApplyTestResourceScenario(FName ScenarioRowName, bool
 	NewBank.Add(EResourceType::RareEarth,  Row->RareEarth);
 	NewBank.Add(EResourceType::Gold,       Row->Gold);
 	NewBank.Add(EResourceType::Silicon,    Row->Silicon);
-	NewBank.Add(EResourceType::Wood,       Row->Wood);
 	NewBank.Add(EResourceType::Lithium,    Row->Lithium);
 	NewBank.Add(EResourceType::DiamondOre, Row->DiamondOre);
 
@@ -337,7 +366,6 @@ bool UResourceItemManager::ApplyTestResourceScenario(FName ScenarioRowName, bool
 		NewItems.Add(EItemType::RecruitTicketNormal,         Row->RecruitTicketNormal);
 		NewItems.Add(EItemType::RecruitTicketAdvanced,       Row->RecruitTicketAdvanced);
 		NewItems.Add(EItemType::RecruitTicketPremium,        Row->RecruitTicketPremium);
-		NewItems.Add(EItemType::DepartmentTicket,            Row->DepartmentTicket);
 		NewItems.Add(EItemType::BuildingTraitTicketNormal,   Row->BuildingTraitTicketNormal);
 		NewItems.Add(EItemType::BuildingTraitTicketAdvanced, Row->BuildingTraitTicketAdvanced);
 		NewItems.Add(EItemType::SkinTicketNormal,            Row->SkinTicketNormal);
@@ -353,9 +381,20 @@ bool UResourceItemManager::ApplyTestResourceScenario(FName ScenarioRowName, bool
 
 void UResourceItemManager::PeriodicSave()
 {
+    // 지난 자동 저장 뒤 재화가 그대로면 저장하지 않는다 — 재화 밖의 상태는 각 시스템이 바뀔 때 직접(또는 지연) 저장한다.
+    // 저장 없이 쌓이는 변화는 운영 수익·벽돌 적립처럼 재화로만 드러나므로 재화 비교로 충분하다.
+    if (bHasPeriodicSaveBaseline && ResourceBank.OrderIndependentCompareEqual(LastPeriodicSaveBank))
+    {
+        return;
+    }
     if (USaveLoadManager* SaveMgr = GetGameInstance()->GetSubsystem<USaveLoadManager>())
     {
-        SaveMgr->SaveGameData();
-        UE_LOG(LogTemp, Log, TEXT("[ResourceItemManager] Periodic auto-save executed"));
+        // 실패하면 기준을 갱신하지 않아 다음 주기에 다시 시도한다
+        if (SaveMgr->SaveGameData())
+        {
+            LastPeriodicSaveBank = ResourceBank;
+            bHasPeriodicSaveBaseline = true;
+            UE_LOG(LogTemp, Log, TEXT("[ResourceItemManager] Periodic auto-save executed (resources changed)"));
+        }
     }
 }

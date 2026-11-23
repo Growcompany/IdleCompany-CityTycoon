@@ -55,6 +55,11 @@ void UQuestRowWidget::NativeOnListItemObjectSet(UObject* ListItemObject)
 		}
 		if (ClaimDot) ClaimDot->Hide();
 		if (DoneStamp) DoneStamp->SetVisibility(ESlateVisibility::Collapsed);
+		if (RewardSummaryText)
+		{
+			RewardSummaryText->SetText(FText::GetEmpty());
+			RewardSummaryText->SetVisibility(ESlateVisibility::Collapsed);
+		}
 		return;
 	}
 
@@ -169,6 +174,24 @@ void UQuestRowWidget::ApplySegments(int32 Count)
 void UQuestRowWidget::ApplyRewards(const TArray<FMissionReward>& Rewards)
 {
 	const TArray<CGRewardChip::FDisplayEntry> Entries = CGRewardChip::BuildDisplayEntries(Rewards);
+	if (RewardSummaryText)
+	{
+		TArray<FText> SummaryParts;
+		for (const CGRewardChip::FDisplayEntry& RewardEntry : Entries)
+		{
+			const FText DisplayName = CGRewardChip::ResolveDisplayName(GetGameInstance(), RewardEntry);
+			if (!DisplayName.IsEmpty())
+			{
+				SummaryParts.Add(FText::Format(
+					NSLOCTEXT("QuestRow", "RewardSummaryPart", "{0} {1}"),
+					DisplayName, CGRewardChip::FormatQuantity(RewardEntry)));
+			}
+		}
+		RewardSummaryText->SetText(FText::Join(
+			NSLOCTEXT("QuestRow", "RewardSummarySeparator", " · "), SummaryParts));
+		RewardSummaryText->SetVisibility(SummaryParts.IsEmpty()
+			? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
+	}
 	UItemCardSlotWidget* const Cards[] = { RewardCard0, RewardCard1 };
 	int32 Index = 0;
 	for (UItemCardSlotWidget* Card : Cards)

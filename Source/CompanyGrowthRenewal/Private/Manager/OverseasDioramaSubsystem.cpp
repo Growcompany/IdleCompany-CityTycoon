@@ -4,6 +4,10 @@
 #include "Engine/TextureRenderTarget2D.h"
 #include "Engine/World.h"
 #include "Entity/OverseasDiorama/OverseasDioramaStage.h"
+#include "Manager/TableManagerSubsystem.h"
+#include "Manager/WorldMapManager.h"
+#include "Table/CountryInfoTable.h"
+#include "Utils/OverseasHoldBoostRules.h"
 
 namespace
 {
@@ -48,6 +52,7 @@ void UOverseasDioramaSubsystem::Deinitialize()
 		Stage = nullptr;
 	}
 	LiveCountry = ECountryType::None;
+	HoldBoostCountry = ECountryType::None;
 	PendingCaptures.Reset();
 	Miniatures.Reset();
 	Super::Deinitialize();
@@ -150,11 +155,27 @@ void UOverseasDioramaSubsystem::Tick(float DeltaTime)
 	{
 		if (bLiveDirty && Stage)
 		{
-			bLiveDirty = false;
 			FOverseasDioramaSpec Spec;
 			if (BuildSpec(LiveCountry, Spec) && Spec.HasAny())
 			{
-				Stage->BuildFor(Spec, false);
+				FOverseasDioramaSpec CurrentWithoutStock = Stage->GetBuiltSpec();
+				FOverseasDioramaSpec NextWithoutStock = Spec;
+				CurrentWithoutStock.Port.WarehouseQuantity = 0;
+				NextWithoutStock.Port.WarehouseQuantity = 0;
+				if (CurrentWithoutStock.GetLookHash() == NextWithoutStock.GetLookHash())
+				{
+					if (Stage->GetBuiltSpec().Port.WarehouseQuantity != Spec.Port.WarehouseQuantity)
+					{
+						Stage->UpdatePortStock(Spec.Port.WarehouseQuantity);
+					}
+					bLiveDirty = false;
+				}
+				else if (!Stage->IsPortSalePlaying())
+				{
+					Stage->BuildFor(Spec, false);
+					ApplyProductionSpeed();
+					bLiveDirty = false;
+				}
 			}
 		}
 		return;
@@ -241,7 +262,11 @@ UTextureRenderTarget2D* UOverseasDioramaSubsystem::BeginLiveView(ECountryType Co
 		ActiveStage->StartLive(LiveTarget);
 	}
 	LiveCountry = Country;
-	bLiveDirty = false;
+	ApplyProductionSpeed();
+	if (!bSameCountry)
+	{
+		bLiveDirty = false;
+	}
 	return LiveTarget;
 }
 
@@ -274,8 +299,27 @@ void UOverseasDioramaSubsystem::PlayLiveIntro()
 	}
 }
 
+void UOverseasDioramaSubsystem::ApplyProductionSpeed()
+{
+	if (Stage)
+	{
+		const FOverseasDioramaSpec& Spec = Stage->GetBuiltSpec();
+		const bool bBoost = IsLiveView() && HoldBoostCountry == LiveCountry
+			&& (Spec.Factory.bPresent || Spec.Mine.bPresent);
+		Stage->SetProductionSpeedMultiplier(bBoost ? OverseasHoldBoost::Multiplier : 1.f);
+	}
+}
+
+void UOverseasDioramaSubsystem::SetHoldBoostCountry(ECountryType Country)
+{
+	HoldBoostCountry = Country;
+	ApplyProductionSpeed();
+}
+
 void UOverseasDioramaSubsystem::EndLiveView()
 {
+	HoldBoostCountry = ECountryType::None;
+	if (Stage) { Stage->SetProductionSpeedMultiplier(1.f); }
 	if (!IsLiveView())
 	{
 		return;
@@ -313,10 +357,19 @@ void UOverseasDioramaSubsystem::BindManagers()
 	if (UMineManager* MineMgr = GI->GetSubsystem<UMineManager>())
 	{
 		MineMgr->OnLineCreated.AddDynamic(this, &UOverseasDioramaSubsystem::HandleMineLineCreated);
-		MineMgr->OnLineSaturated.AddDynamic(this, &UOverseasDioramaSubsystem::HandleMineLineSaturated);
-		MineMgr->OnResourceClaimed.AddDynamic(this, &UOverseasDioramaSubsystem::HandleMineResourceClaimed);
+		// 입고는 1초마다 와서 라이브 뷰를 매초 다시 짓게 된다 ― 가득 상태 변화만 듣는다.
+		MineMgr->OnIntakeFullChanged.AddDynamic(this, &UOverseasDioramaSubsystem::HandleMineIntakeFullChanged);
 		MineMgr->OnLineRemoved.AddDynamic(this, &UOverseasDioramaSubsystem::HandleMineLineRemoved);
 		MineMgr->OnUpgradeChanged.AddDynamic(this, &UOverseasDioramaSubsystem::HandleMineUpgradeChanged);
+	}
+	if (UWorldMapManager* WorldMapMgr = GI->GetSubsystem<UWorldMapManager>())
+	{
+		WorldMapMgr->OnProductAdded.AddDynamic(this, &UOverseasDioramaSubsystem::HandleProductAdded);
+		WorldMapMgr->OnProductConsumed.AddDynamic(this, &UOverseasDioramaSubsystem::HandleProductConsumed);
+	}
+	if (UTradePort* TradePort = GI->GetSubsystem<UTradePort>())
+	{
+		TradePort->OnProductSold.AddDynamic(this, &UOverseasDioramaSubsystem::HandleProductSold);
 	}
 	bBoundManagers = true;
 }
@@ -344,10 +397,69 @@ void UOverseasDioramaSubsystem::UnbindManagers()
 	if (UMineManager* MineMgr = GI->GetSubsystem<UMineManager>())
 	{
 		MineMgr->OnLineCreated.RemoveAll(this);
-		MineMgr->OnLineSaturated.RemoveAll(this);
-		MineMgr->OnResourceClaimed.RemoveAll(this);
+		MineMgr->OnIntakeFullChanged.RemoveAll(this);
 		MineMgr->OnLineRemoved.RemoveAll(this);
 		MineMgr->OnUpgradeChanged.RemoveAll(this);
+	}
+	if (UWorldMapManager* WorldMapMgr = GI->GetSubsystem<UWorldMapManager>())
+	{
+		WorldMapMgr->OnProductAdded.RemoveAll(this);
+		WorldMapMgr->OnProductConsumed.RemoveAll(this);
+	}
+	if (UTradePort* TradePort = GI->GetSubsystem<UTradePort>())
+	{
+		TradePort->OnProductSold.RemoveAll(this);
+	}
+}
+
+void UOverseasDioramaSubsystem::MarkTradeHubsDirty()
+{
+	const UWorld* OwnerWorld = GetWorld();
+	const UGameInstance* GI = OwnerWorld ? OwnerWorld->GetGameInstance() : nullptr;
+	const UTableManagerSubsystem* TableMgr = GI ? GI->GetSubsystem<UTableManagerSubsystem>() : nullptr;
+	if (!TableMgr)
+	{
+		return;
+	}
+	for (const FCountryInfoTable& CountryInfo : TableMgr->GetAllCountryInfos())
+	{
+		if (CountryInfo.bIsTradeHub)
+		{
+			MarkDirty(CountryInfo.CountryType);
+		}
+	}
+}
+
+void UOverseasDioramaSubsystem::HandleProductAdded(FIntPoint ProductKey, int64 NewAmount)
+{
+	MarkTradeHubsDirty();
+	if (Stage && Stage->IsLive() && LiveCountry != ECountryType::None)
+	{
+		FOverseasDioramaSpec Spec;
+		if (BuildSpec(LiveCountry, Spec) && Spec.Port.bPresent)
+		{
+			Stage->UpdatePortStock(Spec.Port.WarehouseQuantity);
+		}
+	}
+}
+
+void UOverseasDioramaSubsystem::HandleProductConsumed(FIntPoint ProductKey, int64 NewAmount)
+{
+	// 판매 시에는 차감 이벤트가 성공 이벤트보다 먼저 오므로, 라이브 재고 갱신은 Tick에서 수행한다.
+	MarkTradeHubsDirty();
+}
+
+void UOverseasDioramaSubsystem::HandleProductSold(ECountryType Port, FIntPoint ProductKey, FSellResult Result)
+{
+	if (Result.QuantitySold <= 0 || Port != LiveCountry || !Stage || !Stage->IsLive())
+	{
+		return;
+	}
+	FOverseasDioramaSpec Spec;
+	if (BuildSpec(Port, Spec) && Spec.Port.bPresent)
+	{
+		Stage->PlayPortSale(Result.QuantitySold, Spec.Port.WarehouseQuantity);
+		MarkDirty(Port);
 	}
 }
 
@@ -356,7 +468,6 @@ void UOverseasDioramaSubsystem::HandleFactoryLineCompleted(ECountryType Country,
 void UOverseasDioramaSubsystem::HandleFactoryLineClaimed(ECountryType Country, int32 LineId, int64 FinalQty) { MarkDirty(Country); }
 void UOverseasDioramaSubsystem::HandleFactoryUpgradeChanged(ECountryType Country, EWorldFactoryUpgradeType UpgradeType, int32 NewLevel) { MarkDirty(Country); }
 void UOverseasDioramaSubsystem::HandleMineLineCreated(ECountryType Country, FMineLineState LineState) { MarkDirty(Country); }
-void UOverseasDioramaSubsystem::HandleMineLineSaturated(ECountryType Country, EResourceType Resource, bool bSaturated) { MarkDirty(Country); }
-void UOverseasDioramaSubsystem::HandleMineResourceClaimed(ECountryType Country, EResourceType Resource, int64 ClaimedQty) { MarkDirty(Country); }
+void UOverseasDioramaSubsystem::HandleMineIntakeFullChanged(ECountryType Country, EResourceType Resource, bool bFull) { MarkDirty(Country); }
 void UOverseasDioramaSubsystem::HandleMineLineRemoved(ECountryType Country, EResourceType Resource) { MarkDirty(Country); }
 void UOverseasDioramaSubsystem::HandleMineUpgradeChanged(ECountryType Country, EMineUpgradeType UpgradeType, int32 NewLevel) { MarkDirty(Country); }

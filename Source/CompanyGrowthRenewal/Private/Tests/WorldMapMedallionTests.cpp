@@ -1,4 +1,4 @@
-#include "Misc/AutomationTest.h"
+﻿#include "Misc/AutomationTest.h"
 #include "UObject/Package.h"
 #include "Blueprint/WidgetTree.h"
 #include "CommonActivatableWidget.h"
@@ -209,7 +209,7 @@ bool FWorldMapOwnershipRuleTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("무역 허브라도 시설을 지을 수 있으면 시설 규칙"),
 		UWorldMapPanelWidget::ResolveOwnershipRule(HubWithFacilities), ECountryOwnershipRule::Facility);
 
-	// 싱가포르 ― 둘 다 False
+	// 시설을 지원하지 않는 국가 규칙
 	FCountryInfoTable HubCountry;
 	HubCountry.bSupportsFactory = false;
 	HubCountry.bSupportsMine = false;
@@ -229,7 +229,7 @@ bool FWorldMapOwnershipRuleTest::RunTest(const FString& Parameters)
 		UWorldMapPanelWidget::ResolveCountryState(ECountryOwnershipRule::TradeHub, 0, 0, 1300) != ECountryMapState::Available
 		&& UWorldMapPanelWidget::ResolveCountryState(ECountryOwnershipRule::TradeHub, 0, 99999, 1300) != ECountryMapState::Available);
 
-	// 같은 입력이라도 규칙이 다르면 갈린다 ― 이 갈림이 사라지면 싱가포르가 다시 영구 미진출로 돌아간다.
+	// 같은 시설 수라도 국가의 소유 규칙에 따라 진출 판정이 달라진다.
 	TestTrue(TEXT("시설 0·해금 상태에서 시설 규칙과 허브 규칙이 다르다"),
 		UWorldMapPanelWidget::ResolveCountryState(ECountryOwnershipRule::Facility, 0, 1300, 1300)
 		!= UWorldMapPanelWidget::ResolveCountryState(ECountryOwnershipRule::TradeHub, 0, 1300, 1300));
@@ -522,6 +522,10 @@ bool FWorldMapFocusSafeBoundsTest::RunTest(const FString& Parameters)
 
 #include "Manager/TableManagerSubsystem.h"
 #include "UI/Element/WorldMap/TradeRouteWidget.h"
+#include "UI/UIBase.h"
+#include "AssetCompilingManager.h"
+#include "ShaderCompiler.h"
+#include "Components/CanvasPanelSlot.h"
 #include "Components/Widget.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
@@ -568,6 +572,49 @@ namespace WorldMapTableRender
 		return true;
 	}
 
+	// 서랍 본문 카드 = 지금 펼친 시설 판의 줄 목록. 국가 정보 탭의 수요 카드(MarketDemandContainer)는
+	// 서랍이 시설 한 장(10-17)·생산/강화 토글(10-21)로 바뀌면서 트리에서 빠졌다.
+	static UPanelWidget* FindDrawerBodyList(UCountryDetailWidget& Drawer)
+	{
+		const UWidgetSwitcher* PageSwitcher = Cast<UWidgetSwitcher>(Drawer.GetWidgetFromName(TEXT("MainContentSwitcher")));
+		const UWidget* ActivePage = PageSwitcher ? PageSwitcher->GetActiveWidget() : nullptr;
+		const FName PageName = ActivePage ? ActivePage->GetFName() : NAME_None;
+		const TCHAR* ListName = PageName == TEXT("FactoryPlate") ? TEXT("FactoryLineList")
+			: PageName == TEXT("MinePlate") ? TEXT("MineLineList")
+			: PageName == TEXT("PortPlate") ? TEXT("PortOrderList")
+			: nullptr;
+		return ListName ? Cast<UPanelWidget>(Drawer.GetWidgetFromName(FName(ListName))) : nullptr;
+	}
+
+	// 자기 가시성만 보면 접힌 부모 안의 위젯도 「보임」이다 ― 트리 뿌리까지 올라가며 본다.
+	static bool IsDisplayedInTree(const UWidget* Widget)
+	{
+		for (const UWidget* Node = Widget; Node; Node = Node->GetParent())
+		{
+			const ESlateVisibility Vis = Node->GetVisibility();
+			if (Vis == ESlateVisibility::Collapsed || Vis == ESlateVisibility::Hidden)
+			{
+				return false;
+			}
+		}
+		return Widget != nullptr;
+	}
+
+	// 지도에서 상태 줄이 상시 뜨는 것은 잠긴 나라뿐이다(해금 조건 `시총 N`). 진출한 나라는 이름·국기만 두고
+	// 담당 산업 이름표는 고른 나라에서만 펼친다(10-24 기본 정보·선택 표시 정돈). 그래서 가장 긴 상태 줄이 동시에
+	// 뜨는 판은 「모든 나라가 잠긴 판」이다 ― ApplyCountryState 의 잠김 분기가 부르는 세터로 그 판을 만든다.
+	static void ApplyLockedLabelFixture(UCountryNameWidget& Pin, const FText& StatusLine)
+	{
+		Pin.SetStatusLine(StatusLine);
+		Pin.SetLockState(true, FText::GetEmpty());
+		Pin.SetIndustryTags(TArray<FMapIndustryTagSpec>());
+		Pin.ClearMiniature();
+		if (UCanvasPanelSlot* PinSlot = Cast<UCanvasPanelSlot>(Pin.Slot))
+		{
+			PinSlot->SetAlignment(Pin.GetAnchorAlignment());
+		}
+	}
+
 	// 가상 캔버스. UIScaleRule 이 ShortestSide 라 **세로는 어떤 기기에서도 1440 고정**이고 가로만
 	// 2304(16:10 갤탭 S8) ~ 3120(19.5:9) 사이에서 변한다 (UI_CREATION_PLAYBOOK §4.5).
 	// 기기 해상도(2560x1600 등)를 그대로 그리면 게임에 존재하지 않는 캔버스를 재게 된다.
@@ -604,7 +651,7 @@ namespace WorldMapTableRender
 	static FColor AvailableRingInk()    { return FColor(0x7F, 0x8C, 0xA3); }
 	static FColor ActiveRouteInk()      { return FColor(0x3D, 0x9B, 0xE0); }
 
-	// 픽스처 상태 줄 ― `BuildStatusLine` 이 **만들 수 있는 가장 긴 문자열**. 11개 전부에 같은 값을 넣는다.
+	// 픽스처 상태 줄 ― `BuildStatusLine` 이 **만들 수 있는 가장 긴 문자열**. 모든 나라를 잠긴 판으로 두고 같은 값을 넣는다.
 	// 짧은 나라만 골라 넣으면 "통과하도록 맞춘 픽스처" 가 되어 겹침 게이트가 제 일을 못 한다.
 	// 잠금 줄 `시총 {축약}` 은 축약이 5자를 못 넘으므로(UI_TYPOGRAPHY §5) 이 형태가 상한이고,
 	// 시설 줄(`시설 9/9` 등)·`진출 가능`·특산명은 모두 이보다 짧다.
@@ -1032,6 +1079,13 @@ bool FWorldMapTableRenderTest::RunTest(const FString& Parameters)
 			DrawToImage(WarmupPanel->TakeWidget(), FIntPoint(DetailWidth, CaptureHeight), Discarded);
 		}
 	}
+	// 첫 판이 요청한 국기 텍스처·링 머티리얼은 에디터 바이너리에서 비동기로 컴파일된다 ― 끝나기 전 프레임은
+	// 국기가 체커보드, 링이 빈칸으로 찍혀 픽셀 단언이 링 대신 코드 글자를 잰다. 판정 프레임 전에 끝낸다.
+	FAssetCompilingManager::Get().FinishAllCompilation();
+	if (GShaderCompilingManager)
+	{
+		GShaderCompilingManager->FinishAllCompilation();
+	}
 
 	for (const int32 CaptureWidth : CaptureWidths)
 	{
@@ -1050,7 +1104,7 @@ bool FWorldMapTableRenderTest::RunTest(const FString& Parameters)
 			continue;
 		}
 
-		// TakeWidget 이 NativeConstruct 를 돌리며 메달리온 11개를 세운다
+		// TakeWidget 이 NativeConstruct 를 돌리며 DT_CountryInfo 의 배치 가능한 나라마다 메달리온을 세운다
 		const TSharedRef<SWidget> PanelSlate = Panel->TakeWidget();
 		Panel->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
 
@@ -1089,6 +1143,10 @@ bool FWorldMapTableRenderTest::RunTest(const FString& Parameters)
 			}
 			else if (ClickCountryPin(Panel->GetMedallions().FindRef(ECountryType::Japan)))
 			{
+				TestEqual(TEXT("첫 일본 탭은 일본을 고른다"), Panel->GetSelectedCountry(), ECountryType::Japan);
+				TestTrue(TEXT("첫 일본 탭으로 상세가 열린다"), Panel->IsDrawerOpen());
+				if (!TestTrue(TEXT("같은 일본 재탭에도 상세가 유지된다"),
+					ClickCountryPin(Panel->GetMedallions().FindRef(ECountryType::Japan)))) { return false; }
 				UCountryDetailWidget* Drawer = Cast<UCountryDetailWidget>(TestDrawerStack->GetActiveWidget());
 				if (!TestNotNull(TEXT("실제 국가 클릭으로 상세가 열린다"), Drawer)) { return false; }
 				TestTrue(FString::Printf(TEXT("%s: 드로어를 열면 IsDrawerOpen 이 참"), *WidthLabel), Panel->IsDrawerOpen());
@@ -1110,7 +1168,6 @@ bool FWorldMapTableRenderTest::RunTest(const FString& Parameters)
 					struct FDrawerCase { ECountryType Country; const TCHAR* Code; const TCHAR* Page; bool bTabs; };
 					const FDrawerCase DrawerCases[] = {
 						{ ECountryType::USA, TEXT("US"), TEXT("PortPlate"), false },
-						{ ECountryType::Singapore, TEXT("SG"), TEXT("PortPlate"), false },
 						{ ECountryType::China, TEXT("CN"), TEXT("FactoryPlate"), false },
 						{ ECountryType::Korea, TEXT("KR"), TEXT("FactoryPlate"), false },
 						{ ECountryType::Canada, TEXT("CA"), TEXT("MinePlate"), false } };
@@ -1160,9 +1217,11 @@ bool FWorldMapTableRenderTest::RunTest(const FString& Parameters)
 						&& SavePNG(FocusFrame, Directory / FString::Printf(TEXT("worldmap_%d_focus_%s.png"), CaptureWidth, ToCountryCode(FocusCountry))));
 					TestEqual(TEXT("포커스 국가와 선택 국가가 일치한다"), Panel->GetSelectedCountry(), FocusCountry);
 					TestTrue(TEXT("CommonButton 선택 상태가 켜진다"), Pin->GetSelected());
-					UPanelWidget* DemandContainer = Cast<UPanelWidget>(Drawer->GetWidgetFromName(TEXT("MarketDemandContainer")));
-					const TArray<UWidget*> DemandCards = DemandContainer ? DemandContainer->GetAllChildren() : TArray<UWidget*>();
-					TestTrue(TEXT("재클릭 보존 검증에 실제 본문 카드가 있다"), !DemandCards.IsEmpty());
+					UPanelWidget* BodyList = FindDrawerBodyList(*Drawer);
+					const TArray<UWidget*> BodyCards = BodyList ? BodyList->GetAllChildren() : TArray<UWidget*>();
+					TestTrue(FString::Printf(TEXT("재클릭 보존 검증에 실제 본문 카드가 있다 (%s %s 줄 %d개)"),
+						ToCountryCode(FocusCountry), BodyList ? *BodyList->GetName() : TEXT("목록 없음"), BodyCards.Num()),
+						!BodyCards.IsEmpty());
 					const int32 TabBeforeReclick = Drawer->GetCurrentTabIndex();
 					const bool bReducedBeforeReclick = FMotionGate::IsReduced();
 					FMotionGate::SetReduced(false);
@@ -1174,7 +1233,7 @@ bool FWorldMapTableRenderTest::RunTest(const FString& Parameters)
 					TestTrue(TEXT("같은 국가 재클릭도 실제 버튼 경로"), ClickCountryPin(Pin));
 					TestEqual(TEXT("같은 국가 재클릭도 상세 스택은 하나"), TestDrawerStack->GetNumWidgets(), 1);
 					TestTrue(TEXT("동일 국가 재클릭은 본문 카드 인스턴스를 보존한다"),
-						DemandContainer && DemandContainer->GetAllChildren() == DemandCards);
+						BodyList && BodyList->GetAllChildren() == BodyCards);
 					TestEqual(TEXT("동일 국가 재클릭은 현재 탭을 보존한다"), Drawer->GetCurrentTabIndex(), TabBeforeReclick);
 					TestTrue(TEXT("동일 국가 재클릭은 선택 강조를 유지한다"), Pin->GetSelected());
 					TestTrue(TEXT("동일 국가 재클릭은 선택 효과의 위상을 보존한다"), Ring->GetColorAndOpacity().Equals(PulseBeforeReclick));
@@ -1186,10 +1245,15 @@ bool FWorldMapTableRenderTest::RunTest(const FString& Parameters)
 						UImage* PreviousRing = Cast<UImage>(PreviousPin->GetWidgetFromName(TEXT("RingImage")));
 						TestTrue(TEXT("이전 국가 산업색이 정확히 복원된다"), PreviousRing && PreviousRing->GetColorAndOpacity().Equals(PreviousBaseColor));
 					}
-					const FLayoutBox FocusedMap = MeasureNamed(*Panel, TEXT("MapBaseImage"), Origin);
-					TestTrue(TEXT("포커스 후 지도 가장자리에 빈 공간이 없다"), FocusedMap.Left <= ViewportBox.Left + EdgeTolerance
-						&& FocusedMap.Top <= ViewportBox.Top + EdgeTolerance && FocusedMap.Right() >= DrawerLeft - EdgeTolerance
-						&& FocusedMap.Bottom() >= ViewportBox.Bottom() - EdgeTolerance);
+					// 화면 가득 지도(10-17)에서 가장자리를 덮는 것은 대륙 판(MapBaseImage 2400x976)이 아니라 판 중심 기준
+					// 렌더 배율로 화면 끝까지 그리는 바다(SeaImage)다 ― 포커스 덮개 판정(ComputeFocusTransform 의 CoverScale)도 이 그림 기준이다.
+					const FLayoutBox FocusedSea = MeasureNamed(*Panel, TEXT("SeaImage"), Origin);
+					TestTrue(FString::Printf(TEXT("포커스 후 지도 가장자리에 빈 공간이 없다 (%s 바다 %.0f,%.0f~%.0f,%.0f / 가시 %.0f,%.0f~%.0f,%.0f)"),
+						ToCountryCode(FocusCountry), FocusedSea.Left, FocusedSea.Top, FocusedSea.Right(), FocusedSea.Bottom(),
+						ViewportBox.Left, ViewportBox.Top, DrawerLeft, ViewportBox.Bottom()),
+						FocusedSea.HasArea() && FocusedSea.Left <= ViewportBox.Left + EdgeTolerance
+						&& FocusedSea.Top <= ViewportBox.Top + EdgeTolerance && FocusedSea.Right() >= DrawerLeft - EdgeTolerance
+						&& FocusedSea.Bottom() >= ViewportBox.Bottom() - EdgeTolerance);
 					for (UWidget* Part : { static_cast<UWidget*>(Pin), Pin->GetWidgetFromName(TEXT("StatusPlate")) })
 					{
 						const FLayoutBox PartBox = MeasureGeometry(Part, Origin);
@@ -1221,62 +1285,88 @@ bool FWorldMapTableRenderTest::RunTest(const FString& Parameters)
 					TestTrue(TEXT("선택 중 상태 갱신 뒤에도 최신 산업색을 복원한다"), Ring->GetColorAndOpacity().Equals(RefreshedStateColor));
 					Pin->SetRingColor(BaseColor);
 					Pin->SetFocusHighlight(true);
-					if (CaptureWidth == DetailWidth && FocusCountry == ECountryType::Japan)
+					PreviousPin = Pin;
+					PreviousBaseColor = BaseColor;
+				}
+
+				TestTrue(TEXT("공용 헤더 닫기 버튼을 한 번 누른다"), ClickDetailClose(Drawer));
+				TestEqual(TEXT("닫기 한 번으로 국가 상세 스택이 비워진다"), TestDrawerStack->GetNumWidgets(), 0);
+				FImage Rebaseline;
+				DrawToImage(PanelSlate, CaptureSize, Rebaseline);
+				TestEqual(TEXT("닫기 후 지도 배율이 원래 1로 돌아온다"), Panel->GetAppliedFocusScale(), 1.0f, 1e-3f);
+				TestTrue(TEXT("닫기 후 지도 위치가 원점으로 돌아온다"), Panel->GetAppliedFocusTranslation().IsNearlyZero(0.01));
+				TestTrue(TEXT("서랍을 닫아도 보던 나라는 고른 채로 남는다"), Panel->GetSelectedCountry() != ECountryType::None);
+				if (PreviousPin)
+				{
+					UImage* PreviousRing = Cast<UImage>(PreviousPin->GetWidgetFromName(TEXT("RingImage")));
+					TestTrue(TEXT("보던 나라 링은 선택 색으로 남는다"), PreviousRing && !PreviousRing->GetColorAndOpacity().Equals(PreviousBaseColor));
+				}
+				// 서랍이 열린 동안 지도는 그 나라 디오라마 아래로 흐려진다(MapDimOpacity, 10-17) ― 지도 위 선택 링이
+				// 선택 신호가 되는 것은 서랍을 닫고도 보던 나라가 고른 채로 남은 지금이다. 그래서 금색 코어는 여기서 잰다.
+				if (CaptureWidth == DetailWidth && PreviousPin)
+				{
+					UCountryNameWidget* SelectedPin = PreviousPin;
+					// 금색 링은 원반 모드의 선택 신호다 ― 진출국 그림(미니어처) 모드는 링을 접고 이름색·담당 산업 줄로 선택을 말한다.
+					// 그림 촬영이 끝났는지는 앞서 돈 테스트에 달려 있으므로, 원반으로 돌려 매번 같은 상태에서 잰다.
+					SelectedPin->ClearMiniature();
+					if (UCanvasPanelSlot* SelectedSlot = Cast<UCanvasPanelSlot>(SelectedPin->Slot))
 					{
-						FImage UnselectedFrame;
-						FImage SelectedFrame;
-						Pin->SetFocusHighlight(false);
-						const bool bUnselectedRendered = DrawToImage(PanelSlate, CaptureSize, UnselectedFrame);
-						Pin->SetFocusHighlight(true);
-						const bool bSelectedRendered = DrawToImage(PanelSlate, CaptureSize, SelectedFrame);
-						TestTrue(TEXT("선택 표시 비교 프레임을 렌더했다"), bUnselectedRendered && bSelectedRendered);
-						if (bUnselectedRendered && bSelectedRendered)
-						{
-							const FLayoutBox PinBox = MeasureGeometry(Pin, Origin);
-							const double RenderScale = PinBox.Width / Pin->GetDesiredSize().X;
-							const FVector2D PinCenter(PinBox.Left + PinBox.Width * 0.5, PinBox.Top + PinBox.Height * 0.5);
-							const double InnerRadius = PinBox.Width * 0.5 + 2.0 * RenderScale;
-							const double CoreOuterRadius = PinBox.Width * 0.5 + 8.0 * RenderScale;
-							const double OuterRadius = PinBox.Width * 0.5 + 16.0 * RenderScale;
+						SelectedSlot->SetAlignment(SelectedPin->GetAnchorAlignment());
+					}
+					FImage UnselectedFrame;
+					FImage SelectedFrame;
+					SelectedPin->SetFocusHighlight(false);
+					const bool bUnselectedRendered = DrawToImage(PanelSlate, CaptureSize, UnselectedFrame);
+					SelectedPin->SetFocusHighlight(true);
+					const bool bSelectedRendered = DrawToImage(PanelSlate, CaptureSize, SelectedFrame);
+					TestTrue(TEXT("선택 표시 비교 프레임을 렌더했다"), bUnselectedRendered && bSelectedRendered);
+					if (bUnselectedRendered && bSelectedRendered)
+					{
+						const FLayoutBox PinBox = MeasureGeometry(SelectedPin, Origin);
+						const double RenderScale = PinBox.Width / SelectedPin->GetDesiredSize().X;
+						const FVector2D PinCenter(PinBox.Left + PinBox.Width * 0.5, PinBox.Top + PinBox.Height * 0.5);
+						const double InnerRadius = PinBox.Width * 0.5 + 2.0 * RenderScale;
+						const double CoreOuterRadius = PinBox.Width * 0.5 + 8.0 * RenderScale;
+						const double OuterRadius = PinBox.Width * 0.5 + 16.0 * RenderScale;
 						int32 GoldCorePixels = 0;
 						int32 GoldHaloPixels = 0;
 						FVector2D GoldCorePositionSum = FVector2D::ZeroVector;
-							for (int32 Y = FMath::FloorToInt32(PinCenter.Y - OuterRadius); Y <= FMath::CeilToInt32(PinCenter.Y + OuterRadius); ++Y)
+						for (int32 Y = FMath::FloorToInt32(PinCenter.Y - OuterRadius); Y <= FMath::CeilToInt32(PinCenter.Y + OuterRadius); ++Y)
+						{
+							for (int32 X = FMath::FloorToInt32(PinCenter.X - OuterRadius); X <= FMath::CeilToInt32(PinCenter.X + OuterRadius); ++X)
 							{
-								for (int32 X = FMath::FloorToInt32(PinCenter.X - OuterRadius); X <= FMath::CeilToInt32(PinCenter.X + OuterRadius); ++X)
+								const double Distance = FVector2D::Distance(FVector2D(X + 0.5, Y + 0.5), PinCenter);
+								if (Distance < InnerRadius || Distance > OuterRadius) { continue; }
+								const FColor* Before = PixelAt(UnselectedFrame, X, Y);
+								const FColor* After = PixelAt(SelectedFrame, X, Y);
+								if (!Before || !After) { continue; }
+								if (Distance <= CoreOuterRadius)
 								{
-									const double Distance = FVector2D::Distance(FVector2D(X + 0.5, Y + 0.5), PinCenter);
-									if (Distance < InnerRadius || Distance > OuterRadius) { continue; }
-									const FColor* Before = PixelAt(UnselectedFrame, X, Y);
-									const FColor* After = PixelAt(SelectedFrame, X, Y);
-									if (!Before || !After) { continue; }
-									if (Distance <= CoreOuterRadius)
+									if (After->R > After->B + 30 && After->G > After->B + 20
+										&& LumaOf(*After) > 160.0 && LumaOf(*After) - LumaOf(*Before) > 20.0)
 									{
-										if (After->R > After->B + 30 && After->G > After->B + 20
-											&& LumaOf(*After) > 160.0 && LumaOf(*After) - LumaOf(*Before) > 20.0)
-										{
-											++GoldCorePixels;
-											GoldCorePositionSum += FVector2D(X + 0.5, Y + 0.5);
-										}
-									}
-									else if (After->R > After->B + 8 && After->G > After->B + 5
-										&& int32(After->R) - int32(Before->R) > int32(After->B) - int32(Before->B) + 4)
-									{
-										++GoldHaloPixels;
+										++GoldCorePixels;
+										GoldCorePositionSum += FVector2D(X + 0.5, Y + 0.5);
 									}
 								}
+								else if (After->R > After->B + 8 && After->G > After->B + 5
+									&& int32(After->R) - int32(Before->R) > int32(After->B) - int32(Before->B) + 4)
+								{
+									++GoldHaloPixels;
+								}
 							}
-						TestTrue(TEXT("선택하면 산업링 바깥에 밝은 금색 코어가 그려진다"), GoldCorePixels >= 24);
-						TestTrue(TEXT("금색 코어 바깥에 노란빛 후광이 그려진다"), GoldHaloPixels >= 24);
+						}
+						TestTrue(FString::Printf(TEXT("선택하면 산업링 바깥에 밝은 금색 코어가 그려진다 (%d px)"), GoldCorePixels), GoldCorePixels >= 24);
+						TestTrue(FString::Printf(TEXT("금색 코어 바깥에 노란빛 후광이 그려진다 (%d px)"), GoldHaloPixels), GoldHaloPixels >= 24);
 						// PaintArgs 오프셋은 논리 desktop 좌표다. RT 픽셀 원점은 계속 (0,0)이며,
 						// 같은 위젯의 금색 링은 창을 옮겨도 동일한 RT 위치에 남아야 한다.
 						const FVector2D WindowToDesktopOffset(350.0, 180.0);
 						FImage OffsetUnselectedFrame;
 						FImage OffsetSelectedFrame;
-						Pin->SetFocusHighlight(false);
+						SelectedPin->SetFocusHighlight(false);
 						const bool bOffsetUnselectedRendered = DrawToImage(PanelSlate, CaptureSize,
 							OffsetUnselectedFrame, 0.0f, WindowToDesktopOffset);
-						Pin->SetFocusHighlight(true);
+						SelectedPin->SetFocusHighlight(true);
 						const bool bOffsetSelectedRendered = DrawToImage(PanelSlate, CaptureSize,
 							OffsetSelectedFrame, 0.0f, WindowToDesktopOffset);
 						TestTrue(TEXT("창 원점 (350,180) 선택 비교 프레임을 렌더했다"),
@@ -1314,33 +1404,37 @@ bool FWorldMapTableRenderTest::RunTest(const FString& Parameters)
 							}
 						}
 						SavePNG(UnselectedFrame, Directory / TEXT("worldmap_selection_off.png"));
-							SavePNG(SelectedFrame, Directory / TEXT("worldmap_selection_on.png"));
-						}
+						SavePNG(SelectedFrame, Directory / TEXT("worldmap_selection_on.png"));
 					}
-					PreviousPin = Pin;
-					PreviousBaseColor = BaseColor;
 				}
-
-				TestTrue(TEXT("공용 헤더 닫기 버튼을 한 번 누른다"), ClickDetailClose(Drawer));
-				TestEqual(TEXT("닫기 한 번으로 국가 상세 스택이 비워진다"), TestDrawerStack->GetNumWidgets(), 0);
-				FImage Rebaseline;
+				TestTrue(TEXT("닫은 뒤 캐나다 첫 탭"), ClickCountryPin(Panel->GetMedallions().FindRef(ECountryType::Canada)));
+				TestTrue(TEXT("닫은 뒤 첫 탭으로 서랍이 열린다"), Panel->IsDrawerOpen());
+				TestEqual(TEXT("닫은 뒤 캐나다만 선택된다"), Panel->GetSelectedCountry(), ECountryType::Canada);
+				TestTrue(TEXT("같은 캐나다 재탭"), ClickCountryPin(Panel->GetMedallions().FindRef(ECountryType::Canada)));
+				TestTrue(TEXT("재탭 뒤에도 서랍이 열려 있다"), Panel->IsDrawerOpen());
 				DrawToImage(PanelSlate, CaptureSize, Rebaseline);
-				TestEqual(TEXT("닫기 후 지도 배율이 원래 1로 돌아온다"), Panel->GetAppliedFocusScale(), 1.0f, 1e-3f);
-				TestTrue(TEXT("닫기 후 지도 위치가 원점으로 돌아온다"), Panel->GetAppliedFocusTranslation().IsNearlyZero(0.01));
-				TestEqual(TEXT("포커스 해제하면 선택 국가도 비운다"), Panel->GetSelectedCountry(), ECountryType::None);
-				if (PreviousPin)
+				// 이 패널은 스택 밖 독립 인스턴스다 ― 라이브 세션에 다른 창이 떠 있으면 뒤로가기는 규칙대로 그 창으로 넘어간다.
+				const UWidget* LiveTopWindow = CGBackNav::FindTopWindow(PlayWorld);
+				TestTrue(FString::Printf(TEXT("백 액션 검증 전제: 라이브 세션에 열린 창이 없다 (맨 위 창 %s)"), *GetNameSafe(LiveTopWindow)),
+					LiveTopWindow == nullptr);
+				// 튜토리얼 안내가 화면 입력을 막는 동안(새 게임 첫 미션들)은 뒤로가기를 삼키고 아무것도 닫지 않는다(CGBackNav).
+				// 그때는 그 계약을 보고 공용 X 로 닫는다 ― 서랍이 열린 채면 아래 측정이 확대된 판을 잰다.
+				if (CGBackNav::IsCloseBlockedByGuide(*Panel))
 				{
-					UImage* PreviousRing = Cast<UImage>(PreviousPin->GetWidgetFromName(TEXT("RingImage")));
-					TestTrue(TEXT("마지막 선택도 원래 색으로 복원된다"), PreviousRing && PreviousRing->GetColorAndOpacity().Equals(PreviousBaseColor));
+					TestTrue(TEXT("안내 중 백 액션도 처리됨으로 삼킨다"), Panel->NativeOnHandleBackAction());
+					TestEqual(TEXT("안내 중 백 액션은 상세를 닫지 않는다"), TestDrawerStack->GetNumWidgets(), 1);
+					TestTrue(TEXT("안내 중에는 공용 헤더 닫기로 상세를 닫는다"),
+						ClickDetailClose(Cast<UCountryDetailWidget>(TestDrawerStack->GetActiveWidget())));
 				}
-				TestTrue(TEXT("닫은 후 다시 국가 클릭으로 상세를 연다"), ClickCountryPin(Panel->GetMedallions().FindRef(ECountryType::Canada)));
-				DrawToImage(PanelSlate, CaptureSize, Rebaseline);
-				TestTrue(TEXT("백 액션 한 번으로도 상세를 닫는다"), Panel->NativeOnHandleBackAction());
+				else
+				{
+					TestTrue(TEXT("백 액션 한 번으로도 상세를 닫는다"), Panel->NativeOnHandleBackAction());
+				}
 				DrawToImage(PanelSlate, CaptureSize, Rebaseline);
 				TestEqual(TEXT("백 액션 뒤 상세 스택이 비었다"), TestDrawerStack->GetNumWidgets(), 0);
 				TestEqual(TEXT("백 액션 뒤 배율도 1"), Panel->GetAppliedFocusScale(), 1.0f, 1e-3f);
 				TestTrue(TEXT("백 액션 뒤 위치도 원점"), Panel->GetAppliedFocusTranslation().IsNearlyZero(0.01));
-				TestEqual(TEXT("백 액션 뒤 선택도 해제"), Panel->GetSelectedCountry(), ECountryType::None);
+				TestEqual(TEXT("백 액션 뒤에도 보던 캐나다는 고른 채"), Panel->GetSelectedCountry(), ECountryType::Canada);
 			}
 			else
 			{
@@ -1425,11 +1519,14 @@ bool FWorldMapTableRenderTest::RunTest(const FString& Parameters)
 		WidthJson->SetArrayField(TEXT("layers"), LayerRecords);
 
 		// ── ⑦ 수요 닷 3종 ────────────────────────────────────────────────
-		// DT_CountryDemand 가 오라클이다(위젯이 읽는 MarketManager 와 **다른 출처**라야 검증이 성립한다).
-		// 한 국가라도 3개 전부 안 보이면 「닷이 트리에 없다」는 옛 버그의 재발이다.
+		// DT_CountryDemand 셀 + DT_CompanyInfo.bAvailableAtLaunch 가 오라클이다(위젯이 읽는 MarketManager·SaveLoadManager 와
+		// **다른 출처**라야 검증이 성립한다). 출시 범위 밖 업종(반도체, 10-03 4종 결정)은 DT 셀이 남아 있어도 닷을 접는다.
+		// 한 국가라도 출시 업종 닷이 전부 안 보이면 「닷이 트리에 없다」는 옛 버그의 재발이다.
+		// 담당 산업 이름표가 있는 나라는 수요 행(DotRow) 자체를 접는다 ― 수요는 서랍이 말한다(카탈로그 §14.0 TagRow).
 		const TCHAR* DotNames[] = { TEXT("DotSemiconductor"), TEXT("DotElectronics"), TEXT("DotAutomobile") };
 		const ECompanyType DotIndustries[] = { ECompanyType::Semiconductor, ECompanyType::Electronics, ECompanyType::Automobile };
 		FLinearColor IndustryAccents[UE_ARRAY_COUNT(DotIndustries)];
+		bool bIndustryAtLaunch[UE_ARRAY_COUNT(DotIndustries)];
 		for (int32 DotIndex = 0; DotIndex < static_cast<int32>(UE_ARRAY_COUNT(DotIndustries)); ++DotIndex)
 		{
 			bool bCompanyOk = false;
@@ -1438,6 +1535,8 @@ bool FWorldMapTableRenderTest::RunTest(const FString& Parameters)
 				*WidthLabel, DotNames[DotIndex]),
 				bCompanyOk && CompanyInfo.AccentColor.A >= KINDA_SMALL_NUMBER);
 			IndustryAccents[DotIndex] = CompanyInfo.AccentColor;
+			// 행이 없으면 위젯도 가용으로 본다(IsIndustryAvailable 폴백) ― 행 누락은 위 AccentColor 단언이 잡는다
+			bIndustryAtLaunch[DotIndex] = !bCompanyOk || CompanyInfo.bAvailableAtLaunch;
 		}
 		int32 TotalDefinedCells = 0;
 		int32 TotalVisibleDots = 0;
@@ -1453,12 +1552,19 @@ bool FWorldMapTableRenderTest::RunTest(const FString& Parameters)
 			const FString Label = CountryLabel(Country);
 			int32 DefinedHere = 0;
 			int32 VisibleHere = 0;
+			const UWidget* DemandRow = Pin->GetWidgetFromName(TEXT("DotRow"));
+			if (Pin->IsTagMode())
+			{
+				TestFalse(*FString::Printf(TEXT("%s: %s 담당 산업 이름표가 있으면 수요 행을 접는다"), *WidthLabel, *Label),
+					IsDisplayedInTree(DemandRow));
+			}
 			for (int32 DotIndex = 0; DotIndex < 3; ++DotIndex)
 			{
 				bool bCellDefined = false;
 				TableManager->GetCountryDemand(Country, DotIndustries[DotIndex], bCellDefined);
-				DefinedHere += bCellDefined ? 1 : 0;
-				TotalDefinedCells += bCellDefined ? 1 : 0;
+				const bool bDotExpected = bCellDefined && bIndustryAtLaunch[DotIndex];
+				DefinedHere += bDotExpected ? 1 : 0;
+				TotalDefinedCells += bDotExpected ? 1 : 0;
 
 				UWidget* Dot = Pin->GetWidgetFromName(FName(DotNames[DotIndex]));
 				// ★ 트리에 없으면 값 로직이 아무리 살아 있어도 화면엔 아무것도 안 뜬다(몇 달간 조용히 죽어 있던 그 버그)
@@ -1471,22 +1577,27 @@ bool FWorldMapTableRenderTest::RunTest(const FString& Parameters)
 				const bool bDotVisible = IsRendered(Dot);
 				VisibleHere += bDotVisible ? 1 : 0;
 				TotalVisibleDots += bDotVisible ? 1 : 0;
-				TestTrue(*FString::Printf(TEXT("%s: %s %s 가시성(%s) == DT 정의 여부(%s)"),
+				TestTrue(*FString::Printf(TEXT("%s: %s %s 가시성(%s) == DT 정의(%s) · 출시 업종(%s)"),
 					*WidthLabel, *Label, DotNames[DotIndex],
-					bDotVisible ? TEXT("보임") : TEXT("접힘"), bCellDefined ? TEXT("정의됨") : TEXT("없음")),
-					bDotVisible == bCellDefined);
+					bDotVisible ? TEXT("보임") : TEXT("접힘"), bCellDefined ? TEXT("정의됨") : TEXT("없음"),
+					bIndustryAtLaunch[DotIndex] ? TEXT("예") : TEXT("아님")),
+					bDotVisible == bDotExpected);
 				if (bDotVisible)
 				{
-					TestTrue(*FString::Printf(TEXT("%s: %s %s 가 크기를 갖는다"), *WidthLabel, *Label, DotNames[DotIndex]),
-						MeasureGeometry(Dot, Origin).HasArea());
+					// 수요 행이 펼쳐져 있을 때만 화면에 있다 ― 접힌 행 안의 닷은 크기가 0 인 것이 맞다
+					if (IsDisplayedInTree(Dot))
+					{
+						TestTrue(*FString::Printf(TEXT("%s: %s %s 가 크기를 갖는다"), *WidthLabel, *Label, DotNames[DotIndex]),
+							MeasureGeometry(Dot, Origin).HasArea());
+					}
 					const UImage* DotImage = Cast<UImage>(Dot);
 					TestTrue(*FString::Printf(TEXT("%s: %s %s 색은 DT_CompanyInfo.AccentColor"),
 						*WidthLabel, *Label, DotNames[DotIndex]),
 						DotImage && DotImage->GetColorAndOpacity().Equals(IndustryAccents[DotIndex], KINDA_SMALL_NUMBER));
 				}
 			}
-			// DT 에 셀이 하나라도 있는데 닷이 하나도 안 보이면 그 국가는 수요를 말하지 못한다
-			TestTrue(*FString::Printf(TEXT("%s: %s 수요 닷 (DT 정의 %d / 보이는 닷 %d)"),
+			// 출시 업종 셀이 하나라도 있는데 닷이 하나도 안 켜지면 그 국가는 수요를 말하지 못한다
+			TestTrue(*FString::Printf(TEXT("%s: %s 수요 닷 (출시 업종 DT 정의 %d / 켜진 닷 %d)"),
 				*WidthLabel, *Label, DefinedHere, VisibleHere),
 				DefinedHere == 0 || VisibleHere > 0);
 
@@ -1499,7 +1610,7 @@ bool FWorldMapTableRenderTest::RunTest(const FString& Parameters)
 		WidthJson->SetArrayField(TEXT("demand_dots"), DotRecords);
 		WidthJson->SetNumberField(TEXT("demand_cells_defined"), TotalDefinedCells);
 		WidthJson->SetNumberField(TEXT("demand_dots_visible"), TotalVisibleDots);
-		TestTrue(FString::Printf(TEXT("%s: 판 전체에서 보이는 수요 닷 %d개 (DT 정의 %d셀)"),
+		TestTrue(FString::Printf(TEXT("%s: 판 전체에서 켜진 수요 닷 %d개 (출시 업종 DT 정의 %d셀)"),
 			*WidthLabel, TotalVisibleDots, TotalDefinedCells),
 			TotalDefinedCells == 0 || TotalVisibleDots > 0);
 
@@ -1511,9 +1622,9 @@ bool FWorldMapTableRenderTest::RunTest(const FString& Parameters)
 			const TObjectPtr<UCountryNameWidget>* FoundPin = Panel->GetMedallions().Find(Country);
 			if (UCountryNameWidget* Pin = FoundPin != nullptr ? FoundPin->Get() : nullptr)
 			{
-				Pin->SetStatusLine(FixtureStatusLine());
+				ApplyLockedLabelFixture(*Pin, FixtureStatusLine());
 				// 알림 도트는 실플레이에서 포화 라인이 생겨야 뜨는데 그 조건이 캡처에 한 번도 안 걸렸다 ―
-				// 라벨 픽스처에서 11개 전부 켜서 위치·크기를 눈으로 볼 수 있게 한다.
+				// 라벨 픽스처에서 전부 켜서 위치·크기를 눈으로 볼 수 있게 한다.
 				Pin->SetAlertVisible(true);
 			}
 		}
@@ -1525,11 +1636,14 @@ bool FWorldMapTableRenderTest::RunTest(const FString& Parameters)
 		TestTrue(FString::Printf(TEXT("%s: 라벨 픽스처 캡처 저장 (%s)"), *WidthLabel, *LabelName), bLabelOk);
 
 		const FLayoutBox LabelBoardBox = MeasureNamed(*Panel, TEXT("MapBaseImage"), Origin);
+		FLayoutBox MapVisibleBox = MeasureNamed(*Panel, TEXT("MapViewport"), Origin);
+		MapVisibleBox.Top += UWorldMapPanelWidget::MapTopBarHeight;
+		MapVisibleBox.Height -= UWorldMapPanelWidget::MapTopBarHeight;
 		TArray<FLayoutBox> PinBoxes;
 		TArray<FLayoutBox> StatusBoxes;
 		// ★ 겹침을 만드는 것은 글자가 아니라 **불투명한 라벨판** 이다. StatusText 만 재면 판이 이름 줄만큼
 		//   더 크고 좌우로 17px 더 넓다는 사실이 통째로 빠져, 이웃 원반을 덮고 판 밖으로 나가도 0 이 나온다
-		//   (2026-09-25 실측: 중국 라벨이 싱가포르 원반을 덮는데 이 게이트는 통과했다).
+		//   이름표와 다른 국가의 시설 사이도 함께 검사한다.
 		TArray<FLayoutBox> PlateBoxes;
 		TArray<FLayoutBox> DotBoxes;
 		PinBoxes.SetNum(Countries.Num());
@@ -1577,7 +1691,7 @@ bool FWorldMapTableRenderTest::RunTest(const FString& Parameters)
 			TestNotNull(*FString::Printf(TEXT("%s: %s StatusText 가 트리에 있다"), *WidthLabel, *Label), Status);
 			if (Status != nullptr)
 			{
-				// 픽스처로 비지 않은 문자열을 넣었으므로 **반드시** 보여야 한다
+				// 잠긴 판에 비지 않은 해금 조건 문자열을 넣었으므로 **반드시** 보여야 한다
 				TestTrue(*FString::Printf(TEXT("%s: %s 상태 줄이 보인다"), *WidthLabel, *Label), IsRendered(Status));
 				StatusBoxes[Index] = MeasureGeometry(Status, Origin);
 				TestTrue(*FString::Printf(TEXT("%s: %s 상태 줄이 크기를 갖는다 (%.1fx%.1f)"),
@@ -1600,12 +1714,13 @@ bool FWorldMapTableRenderTest::RunTest(const FString& Parameters)
 					*WidthLabel, *Label, StatusBoxes[Index].Height, MaxStatusLineHeight),
 					!StatusBoxes[Index].HasArea() || StatusBoxes[Index].Height <= MaxStatusLineHeight);
 
-				// 판 사각형이 지도 판 안에 있다 ― 위로 넘치면 우상단 지갑/메뉴와, 아래로 넘치면 하단 도크와 싸운다
-				TestTrue(*FString::Printf(TEXT("%s: %s 라벨판이 판 안 (판 %.1f,%.1f~%.1f,%.1f / 지도 %.1f,%.1f~%.1f,%.1f)"),
+				// 라벨판이 지도 가시 영역(상단 바 아래 화면) 안에 있다 ― 화면 가득 지도(10-17)는 대륙 판 밖도 바다라
+				// 경계는 대륙 사각형이 아니라 화면이고, 하단 도크는 없어졌다. 이름·설명 묶음은 화면 가장자리에서 보정된다(10-24).
+				TestTrue(*FString::Printf(TEXT("%s: %s 라벨판이 지도 가시 영역 안 (판 %.1f,%.1f~%.1f,%.1f / 가시 %.1f,%.1f~%.1f,%.1f)"),
 					*WidthLabel, *Label, PlateBoxes[Index].Left, PlateBoxes[Index].Top,
 					PlateBoxes[Index].Right(), PlateBoxes[Index].Bottom(),
-					LabelBoardBox.Left, LabelBoardBox.Top, LabelBoardBox.Right(), LabelBoardBox.Bottom()),
-					!PlateBoxes[Index].HasArea() || IsInside(LabelBoardBox, PlateBoxes[Index], EdgeTolerance));
+					MapVisibleBox.Left, MapVisibleBox.Top, MapVisibleBox.Right(), MapVisibleBox.Bottom()),
+					!PlateBoxes[Index].HasArea() || IsInside(MapVisibleBox, PlateBoxes[Index], EdgeTolerance));
 
 				if (WalletBox.HasArea() && PlateBoxes[Index].HasArea())
 				{
@@ -1620,9 +1735,9 @@ bool FWorldMapTableRenderTest::RunTest(const FString& Parameters)
 			TestNotNull(*FString::Printf(TEXT("%s: %s DotRow 가 트리에 있다"), *WidthLabel, *Label), Dots);
 			if (Dots != nullptr)
 			{
-				// DT 에 수요 셀이 하나도 없는 국가는 닷 3개가 전부 Collapsed 라 행이 0 이다 ―
-				// 그건 결함이 아니므로 크기는 단언하지 않고, 크기가 있을 때만 위치를 본다(수량 단언은 ③이 한다).
-				DotBoxes[Index] = MeasureGeometry(Dots, Origin);
+				// 수요 행은 이름표 모드·잠김·셀 없음이면 접힌다 ― 그건 결함이 아니므로 크기는 단언하지 않고, 펼쳐져 크기가
+				// 있을 때만 위치를 본다(수량 단언은 ⑦이 한다). 접힌 행은 마지막으로 펼쳤던 자리의 낡은 지오메트리를 들고 있어 재지 않는다.
+				DotBoxes[Index] = IsDisplayedInTree(Dots) ? MeasureGeometry(Dots, Origin) : FLayoutBox();
 				if (DotBoxes[Index].HasArea())
 				{
 					const double RingOverlap = OverlapArea(DotBoxes[Index], PinBoxes[Index]);
@@ -1886,6 +2001,10 @@ bool FWorldMapTableRenderTest::RunTest(const FString& Parameters)
 				RouteWidget->SetProductionRoutes({});
 				RouteWidget->SetRoutes({});
 				RouteWidget->SetIdleRoutes({});
+				// 떠 있는 말풍선(광산 가득 등)은 프레임마다 위아래로 움직여 항로 차이에 섞이므로 이 세 장 동안만 접는다.
+				UWidget* RouteBubbleCanvas = Panel->GetWidgetFromName(TEXT("BubbleCanvas"));
+				const ESlateVisibility RouteBubbleVisibility = RouteBubbleCanvas ? RouteBubbleCanvas->GetVisibility() : ESlateVisibility::Visible;
+				if (RouteBubbleCanvas) { RouteBubbleCanvas->SetVisibility(ESlateVisibility::Collapsed); }
 				FImage RouteNoneFrame;
 				const bool bNoneOk = DrawToImage(PanelSlate, CaptureSize, RouteNoneFrame)
 					&& SavePNG(RouteNoneFrame, Directory / FString::Printf(TEXT("worldmap_%d_route_none.png"), CaptureWidth));
@@ -1914,6 +2033,7 @@ bool FWorldMapTableRenderTest::RunTest(const FString& Parameters)
 				const bool bIdleOk = DrawToImage(PanelSlate, CaptureSize, RouteIdleFrame)
 					&& SavePNG(RouteIdleFrame, Directory / FString::Printf(TEXT("worldmap_%d_route_idle.png"), CaptureWidth));
 				TestTrue(TEXT("점선 항로 캡처 저장 (worldmap_2560_route_idle.png)"), bIdleOk);
+				if (RouteBubbleCanvas) { RouteBubbleCanvas->SetVisibility(RouteBubbleVisibility); }
 
 				if (bNoneOk && bActiveOk && bIdleOk && RouteBox.HasArea())
 				{
@@ -2046,8 +2166,18 @@ namespace WorldMapTableRender
 			if (Stage == 0)
 			{
 				Stack->SetTransitionDuration(0.4f);
-				Test->TestTrue(TEXT("전환 중 최초 일본 클릭"), ClickCountryPin(Panel->GetMedallions().FindRef(ECountryType::Japan)));
+				UCountryNameWidget* JapanPin = Panel->GetMedallions().FindRef(ECountryType::Japan);
+				Test->TestTrue(TEXT("지도 첫 일본 탭"), ClickCountryPin(JapanPin));
+				Test->TestEqual(TEXT("첫 탭은 일본만 선택한다"), Panel->GetSelectedCountry(), ECountryType::Japan);
+				Test->TestTrue(TEXT("첫 탭으로 서랍이 열린다"), Panel->IsDrawerOpen());
+				Test->TestTrue(TEXT("첫 탭은 일본 버튼을 선택한다"), JapanPin && JapanPin->GetSelected());
+				const UWidget* JapanTagRow = JapanPin ? JapanPin->GetWidgetFromName(TEXT("TagRow")) : nullptr;
+				Test->TestTrue(TEXT("첫 탭은 일본 설명 한 줄을 표시한다"),
+					JapanTagRow && JapanTagRow->IsVisible());
+				Test->TestTrue(TEXT("같은 일본 재탭"), ClickCountryPin(JapanPin));
+				Test->TestTrue(TEXT("재탭에도 서랍이 열려 있다"), Panel->IsDrawerOpen());
 				FirstDetail = Cast<UCountryDetailWidget>(Stack->GetWidgetList().Num() ? Stack->GetWidgetList().Last() : nullptr);
+				Test->TestTrue(TEXT("열린 상세가 일본이다"), FirstDetail && FirstDetail->GetCurrentCountry() == ECountryType::Japan);
 				Test->TestTrue(TEXT("첫 열림 전환 중 캐나다 클릭"), ClickCountryPin(Panel->GetMedallions().FindRef(ECountryType::Canada)));
 				Test->TestTrue(TEXT("첫 열림 전환 중 같은 국가 재클릭"), ClickCountryPin(Panel->GetMedallions().FindRef(ECountryType::Canada)));
 				Test->TestEqual(TEXT("운영 전환시간에서도 최초 연타 스택 하나"), Stack->GetNumWidgets(), 1);
@@ -2071,7 +2201,7 @@ namespace WorldMapTableRender
 				Test->TestTrue(TEXT("닫기 실제 버튼 경로"), ClickDetailClose(Detail));
 				Test->TestFalse(TEXT("닫기 전환 시작 시 상세는 비활성"), Detail->IsActivated());
 				Test->TestTrue(TEXT("닫기 전환 중 일본 클릭"), ClickCountryPin(Panel->GetMedallions().FindRef(ECountryType::Japan)));
-				Test->TestTrue(TEXT("닫기 전환 중 마지막 호주 클릭"), ClickCountryPin(Panel->GetMedallions().FindRef(ECountryType::Australia)));
+				Test->TestTrue(TEXT("닫기 전환 중 마지막 호주 클릭 예약"), ClickCountryPin(Panel->GetMedallions().FindRef(ECountryType::Australia)));
 				Test->TestEqual(TEXT("닫기 전환 중에도 중복 상세를 추가하지 않는다"), Stack->GetNumWidgets(), 1);
 				Stage = 2;
 				StageStartedAt = Now;
@@ -2092,12 +2222,15 @@ namespace WorldMapTableRender
 			{
 				Test->TestEqual(TEXT("닫기 완결 후 원래 배율"), Panel->GetAppliedFocusScale(), 1.0f, 1e-3f);
 				Test->TestTrue(TEXT("닫기 완결 후 원래 위치"), Panel->GetAppliedFocusTranslation().IsNearlyZero(0.01));
-				Test->TestEqual(TEXT("닫기 완결 후 선택 없음"), Panel->GetSelectedCountry(), ECountryType::None);
+				Test->TestEqual(TEXT("닫기 완결 후에도 보던 호주는 고른 채"), Panel->GetSelectedCountry(), ECountryType::Australia);
 				Test->TestEqual(TEXT("닫기 완결 후 드로어 셸도 숨김"), Panel->GetWidgetFromName(TEXT("DrawerHost"))->GetVisibility(), ESlateVisibility::Collapsed);
-				Test->TestTrue(TEXT("취소 시나리오 국가 재오픈"), ClickCountryPin(Panel->GetMedallions().FindRef(ECountryType::Canada)));
+				Test->TestTrue(TEXT("취소 시나리오 캐나다 첫 탭"), ClickCountryPin(Panel->GetMedallions().FindRef(ECountryType::Canada)));
+				Test->TestTrue(TEXT("닫은 뒤 첫 탭으로 열림 전환이 시작된다"), Panel->IsDrawerOpen());
+				Test->TestTrue(TEXT("캐나다 재탭에도 열림 전환 유지"), ClickCountryPin(Panel->GetMedallions().FindRef(ECountryType::Canada)));
 				UCountryDetailWidget* OpeningDetail = Cast<UCountryDetailWidget>(Stack->GetActiveWidget());
 				Test->TestTrue(TEXT("열림 전환 도중 즉시 닫기"), ClickDetailClose(OpeningDetail));
-				Test->TestTrue(TEXT("열림 중 닫힌 상세에 재클릭 예약"), ClickCountryPin(Panel->GetMedallions().FindRef(ECountryType::Japan)));
+				Test->TestTrue(TEXT("열림 중 닫힌 상세에서 일본 첫 탭"), ClickCountryPin(Panel->GetMedallions().FindRef(ECountryType::Japan)));
+				Test->TestTrue(TEXT("같은 일본 재탭에도 예약 유지"), ClickCountryPin(Panel->GetMedallions().FindRef(ECountryType::Japan)));
 				Test->TestTrue(TEXT("뒤로가기로 예약 취소"), Panel->NativeOnHandleBackAction());
 				Stage = 4;
 				StageStartedAt = Now;
@@ -2107,7 +2240,7 @@ namespace WorldMapTableRender
 				Test->TestEqual(TEXT("취소한 예약이 상세를 다시 열지 않는다"), Stack->GetNumWidgets(), 0);
 				Test->TestEqual(TEXT("예약 취소 뒤 배율 복원"), Panel->GetAppliedFocusScale(), 1.0f, 1e-3f);
 				Test->TestTrue(TEXT("예약 취소 뒤 위치 복원"), Panel->GetAppliedFocusTranslation().IsNearlyZero(0.01));
-				Test->TestEqual(TEXT("예약 취소 뒤 선택 해제"), Panel->GetSelectedCountry(), ECountryType::None);
+				Test->TestEqual(TEXT("예약 취소 뒤에는 마지막으로 탭한 일본이 고른 채"), Panel->GetSelectedCountry(), ECountryType::Japan);
 				return true;
 			}
 			return false;

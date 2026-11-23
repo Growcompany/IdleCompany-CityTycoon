@@ -12,6 +12,7 @@
 #include "Manager/ProductionOrderManager.h"
 #include "Manager/ManufacturingDevelopmentManager.h"
 #include "Manager/EmployeeManager.h"
+#include "Manager/BuildingTraitManagerSubsystem.h"
 #include "Manager/SaveLoadManager.h"
 #include "Manager/WorldMapManager.h"
 #include "Misc/Paths.h"
@@ -24,7 +25,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FManufacturingReservationRulesTest,
 bool FManufacturingReservationRulesTest::RunTest(const FString& Parameters)
 {
 	using namespace ManufacturingReservationRules;
-	TestEqual(TEXT("ProductionCount bonus discounts the per-unit price"), DiscountedUnitCost(16.0, 8.0), 8.0);
+	TestEqual(TEXT("100 percent preparation efficiency halves the point cost"), DiscountedUnitCost(16.0, 100.0), 8.0);
 	TestEqual(TEXT("Negative bonus never raises the price"), DiscountedUnitCost(16.0, -8.0), 16.0);
 	const TArray<double> Costs = { 4.0, 4.0, 2.0 };
 	const TArray<double> RichTotalButShortField = { 100.0, 3.0, 100.0 };
@@ -34,7 +35,15 @@ bool FManufacturingReservationRulesTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("Each required field floors its own affordable quantity"), MaxQuantity(FractionalBalances, Costs), 2);
 	TestTrue(TEXT("Exact two-unit field cost fits while fractional remainder stays"), CanReserve(FractionalBalances, Costs, 2));
 	TestFalse(TEXT("Three units exceed the second field"), CanReserve(FractionalBalances, Costs, 3));
-	TestEqual(TEXT("Discount is applied to each positive field"), DiscountedCosts(Costs, 8.0)[0], 2.0);
+	TestEqual(TEXT("Discount is applied to each positive field"), DiscountedCosts(Costs, 100.0)[0], 2.0);
+	const TArray<double> EightUnitBudget = { 64.0, 32.0, 0.0 };
+	const TArray<double> PreparationCosts = { 8.0, 4.0, 0.0 };
+	const TArray<double> EfficientCosts = DiscountedCosts(PreparationCosts, 12.5);
+	TestEqual(TEXT("Preparation efficiency keeps unused fields free"), EfficientCosts[2], 0.0);
+	TestEqual(TEXT("Without efficiency the budget reserves eight units"), MaxQuantity(EightUnitBudget, PreparationCosts), 8);
+	TestEqual(TEXT("12.5 percent efficiency lets the same field budget reserve nine units"), MaxQuantity(EightUnitBudget, EfficientCosts), 9);
+	TestTrue(TEXT("Nine units can actually be reserved with the displayed efficiency"), CanReserve(EightUnitBudget, EfficientCosts, 9));
+	TestFalse(TEXT("Efficiency does not grant a free tenth unit"), CanReserve(EightUnitBudget, EfficientCosts, 10));
 	TestEqual(TEXT("Large affordable quantities stop at int32 capacity"), MaxQuantity(TArray<double>{ 1.0e30, 0, 0 }, TArray<double>{ 1, 0, 0 }), MAX_int32);
 	TestFalse(TEXT("Zero quantity is rejected"), CanReserve(FractionalBalances, Costs, 0));
 	TestFalse(TEXT("Negative quantity is rejected"), CanReserve(FractionalBalances, Costs, -1));
@@ -107,6 +116,7 @@ bool FManufacturingReservationTransactionTest::RunTest(const FString& Parameters
 	Seed->GameData.Buildings.Add(ServiceBuilding);
 	FOfficeSaveData Office;
 	Office.ManufacturingDevelopmentPoints = { 100000.0, 100000.0, 100000.0 };
+	Office.TraitSlots.DiamondUnlockedSlotMask = 0x7;
 	Seed->GameData.OfficeDataMap.Add(1, Office);
 	if (!TestTrue(TEXT("Fixture save is written in isolated slot"), UGameplayStatics::SaveGameToSlot(Seed, SlotName, 0))) return false;
 
@@ -117,6 +127,35 @@ bool FManufacturingReservationTransactionTest::RunTest(const FString& Parameters
 	UWorldMapManager* WorldMap = Instance->GetSubsystem<UWorldMapManager>();
 	if (!TestTrue(TEXT("Real reservation subsystems exist"), Saves && Orders && WorldMap)) return false;
 	if (!TestTrue(TEXT("Fixture save loads"), Saves->LoadGameData())) return false;
+	UBuildingTraitManagerSubsystem* Traits = Instance->GetSubsystem<UBuildingTraitManagerSubsystem>();
+	if (!TestNotNull(TEXT("Real trait manager exists"), Traits)) return false;
+	TestFalse(TEXT("Offline project income cannot equip on manufacturing"), Traits->CanEquipTraitToBuilding(1, TEXT("Idle_SnackBox")));
+	TestTrue(TEXT("Offline project income can equip on project companies"), Traits->CanEquipTraitToBuilding(2, TEXT("Idle_SnackBox")));
+	TestFalse(TEXT("Manufacturing preparation cannot equip on project companies"), Traits->CanEquipTraitToBuilding(2, TEXT("Mfg_Conveyor")));
+	const TArray<double> BaseUnitCosts = Orders->GetDevelopmentPointCosts(1, 1);
+	if (!TestEqual(TEXT("Baseline cost has three fields"), BaseUnitCosts.Num(), 3)) return false;
+	for (const FName TraitID : { FName(TEXT("Mfg_Conveyor")), FName(TEXT("Mfg_ISO")), FName(TEXT("Mfg_SmartCore")), FName(TEXT("Mindset_Heritage100")) })
+	{
+		Traits->GrantTrait(TraitID, 1, false);
+	}
+	auto CheckEquippedCost = [this, Orders, &BaseUnitCosts](const TCHAR* Description, double LegacyEquivalentBonus)
+	{
+		const TArray<double> Actual = Orders->GetDevelopmentPointCosts(1, 1);
+		if (!TestEqual(Description, Actual.Num(), 3)) return;
+		for (int32 Field = 0; Field < 3; ++Field)
+		{
+			TestTrue(FString::Printf(TEXT("%s field %d"), Description, Field), FMath::IsNearlyEqual(
+				Actual[Field], BaseUnitCosts[Field] * 8.0 / (8.0 + LegacyEquivalentBonus), 0.00001));
+		}
+	};
+	if (!TestTrue(TEXT("Equip first manufacturing trait"), Traits->EquipTrait(1, 0, TEXT("Mfg_Conveyor")))) return false;
+	CheckEquippedCost(TEXT("Single manufacturing trait preserves point buying power"), 1.0);
+	if (!TestTrue(TEXT("Equip second manufacturing trait"), Traits->EquipTrait(1, 1, TEXT("Mfg_ISO")))) return false;
+	CheckEquippedCost(TEXT("Two manufacturing traits add before cost division"), 3.0);
+	if (!TestTrue(TEXT("Equip third manufacturing trait"), Traits->EquipTrait(1, 2, TEXT("Mfg_SmartCore")))) return false;
+	CheckEquippedCost(TEXT("Three manufacturing traits preserve combined buying power"), 6.0);
+	if (!TestTrue(TEXT("Replace third slot with mindset trait"), Traits->EquipTrait(1, 2, TEXT("Mindset_Heritage100")))) return false;
+	CheckEquippedCost(TEXT("Mindset amplifies the combined manufacturing benefit"), 3.0 * 1.03);
 	const TArray<double> UnitCosts = Orders->GetDevelopmentPointCosts(1, 1);
 	if (!TestTrue(TEXT("The first Electronics product has valid three-field costs"), UnitCosts.Num() == 3 && UnitCosts[0] > 0.0 && UnitCosts[1] > 0.0)) return false;
 	const TArray<double> StartingPoints = Saves->GetCurrentSaveData()->GameData.OfficeDataMap.FindChecked(1).ManufacturingDevelopmentPoints;
@@ -138,18 +177,24 @@ bool FManufacturingReservationTransactionTest::RunTest(const FString& Parameters
     auto* Employees = Instance->GetSubsystem<UEmployeeManager>();
     if (!TestTrue(TEXT("Research subsystems exist"), Development && Employees)) return false;
     TestFalse(TEXT("Banked points cannot start research without seated staff"), Development->StartResearch(1, 1, Failure));
-    FEmployeeInstance Researcher;
-    Researcher.EmployeeID = 42;
-    Researcher.AssignedBuildingIndex = 1;
-    Researcher.bIsAssigned = true;
-    Researcher.DisciplinePoints = {100, 100, 100};
-    Researcher.Stats.Stamina = 100;
-    Researcher.Stats.Composure = 100;
-    Employees->SetEmployeesForBuilding(1, {Researcher});
+    // 직원은 주 분야만 점수를 내므로 세 분야를 각자 담당한다.
+    TArray<FEmployeeInstance> Researchers;
     FWorkstationSaveData Desk;
-    FChairSlotState Chair;
-    Chair.OccupantEmployeeID = Researcher.EmployeeID;
-    Desk.ChairStates.Add(Chair);
+    for (int32 Field = 0; Field < 3; ++Field)
+    {
+        FEmployeeInstance& Researcher = Researchers.AddDefaulted_GetRef();
+        Researcher.EmployeeID = 42 + Field;
+        Researcher.AssignedBuildingIndex = 1;
+        Researcher.bIsAssigned = true;
+        Researcher.DisciplinePoints = {0, 0, 0};
+        Researcher.DisciplinePoints[Field] = 100;
+        Researcher.Stats.Stamina = 100;
+        Researcher.Stats.Composure = 100;
+        FChairSlotState Chair;
+        Chair.OccupantEmployeeID = Researcher.EmployeeID;
+        Desk.ChairStates.Add(Chair);
+    }
+    Employees->SetEmployeesForBuilding(1, Researchers);
     Saves->GetCurrentSaveData()->GameData.OfficeDataMap.FindChecked(1).OfficeWorkstations.Add(Desk);
     if (!TestTrue(TEXT("Qualified seated team starts actual product development"), Development->StartResearch(1, 1, Failure))) return false;
     TestFalse(TEXT("A second product cannot start concurrently"), Development->StartResearch(1, 2, Failure));

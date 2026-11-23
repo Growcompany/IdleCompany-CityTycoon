@@ -10,6 +10,7 @@ namespace CGUISoundTags
 	UE_DEFINE_GAMEPLAY_TAG(ButtonPositive,        "UI.Sound.Button.Positive");
 	UE_DEFINE_GAMEPLAY_TAG(ButtonNegative,        "UI.Sound.Button.Negative");
 	UE_DEFINE_GAMEPLAY_TAG(ButtonDisabled,        "UI.Sound.Button.Disabled");
+	UE_DEFINE_GAMEPLAY_TAG(PitchBoardSelect,       "UI.Sound.PitchBoard.Select");
 
 	UE_DEFINE_GAMEPLAY_TAG(ModalOpen,             "UI.Sound.Modal.Open");
 	UE_DEFINE_GAMEPLAY_TAG(ModalClose,            "UI.Sound.Modal.Close");

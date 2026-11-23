@@ -8,6 +8,7 @@
 #include "Manager/EmployeeManager.h"
 #include "Manager/TableManagerSubsystem.h"
 #include "UI/Element/Buttons/ButtonWidget.h"
+#include "Components/Border.h"
 #include "Components/Image.h"
 #include "Components/ProgressBar.h"
 #include "CommonTextBlock.h"
@@ -67,17 +68,6 @@ UWidget* UEmployeeLevelUpCardWidget::GetLevelUpButtonWidget() const
 	return LevelUpButton && bLevelUpReady ? LevelUpButton : nullptr;
 }
 
-UTexture2D* UEmployeeLevelUpCardWidget::GetDisciplineIconTexture(int32 DisciplineIndex) const
-{
-	const TSoftObjectPtr<UTexture2D> Icons[] =
-	{
-		DisciplineIcon0, DisciplineIcon1, DisciplineIcon2,
-		DisciplineIcon3, DisciplineIcon4, DisciplineIcon5
-	};
-	return DisciplineIndex >= 0 && DisciplineIndex < UE_ARRAY_COUNT(Icons)
-		? Icons[DisciplineIndex].LoadSynchronous() : nullptr;
-}
-
 void UEmployeeLevelUpCardWidget::RefreshFromData()
 {
 	const FEmployeeInstance* Employee = EmployeeManager ? EmployeeManager->FindEmployee(CurrentEmployeeID) : nullptr;
@@ -109,11 +99,30 @@ void UEmployeeLevelUpCardWidget::RefreshFromData()
 		if (bHasCost) ExperienceText->SetColorAndOpacity(bExperienceCoversCost ? ReadyBalanceColor : ShortBalanceColor);
 	}
 	if (LevelUpCostText) LevelUpCostText->SetText(bHasCost ? FText::AsNumber(Cost) : FText::GetEmpty());
+	if (LevelUpCostPlate) LevelUpCostPlate->SetVisibility(bHasCost ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
 	if (ExperienceBar)
 	{
 		ExperienceBar->SetPercent(bHasCost && FMath::IsFinite(ExperienceAmount)
 			? static_cast<float>(FMath::Clamp(ExperienceAmount / Cost, 0.0, 1.0)) : (bAtMaxLevel ? 1.f : 0.f));
 		ExperienceBar->SetFillColorAndOpacity(bExperienceCoversCost || bAtMaxLevel ? ReadyBarColor : ShortBarColor);
+	}
+	if (bBarOnlyWhenShort)
+	{
+		const bool bShort = bHasCost && !bExperienceCoversCost;
+		if (ExperienceBar) ExperienceBar->SetVisibility(bShort ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+		if (ExperienceNeedText)
+		{
+			ExperienceNeedText->SetText(bShort
+				? FText::Format(NSLOCTEXT("EmployeeLevelUpCard", "ExperienceNeed", "/ {0}"), FText::AsNumber(Cost)) : FText::GetEmpty());
+			ExperienceNeedText->SetVisibility(bShort ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+		}
+		if (LevelUpCostText) LevelUpCostText->SetColorAndOpacity(FSlateColor(bShort ? ShortCostTextColor : ReadyCostTextColor));
+		if (UBorder* CostPlate = Cast<UBorder>(LevelUpCostPlate)) CostPlate->SetBrushColor(bShort ? ShortCostPlateColor : ReadyCostPlateColor);
+		if (LevelUpButton)
+		{
+			if (!AuthoredLevelUpTextPadding.IsSet()) AuthoredLevelUpTextPadding = LevelUpButton->GetTextPadding();
+			LevelUpButton->SetTextPadding(bHasCost ? AuthoredLevelUpTextPadding.GetValue() : FMargin(0.f));
+		}
 	}
 	const int32 BestIndex = Employee ? GetPrimaryDisciplineSlot(*Employee) : INDEX_NONE;
 	const bool bHasPrimaryDiscipline = Employee && BestIndex >= 0
@@ -124,16 +133,22 @@ void UEmployeeLevelUpCardWidget::RefreshFromData()
 	{
 		// Short experience is temporary: keep the button clickable so a tap explains it (UButtonWidget reject mode).
 		const bool bWaitingForExperience = bHasPrimaryDiscipline && bHasCost && !bExperienceCoversCost;
-		LevelUpButton->SetIsEnabled(bCanLevelUp || bWaitingForExperience);
+		// 금색 최대 레벨 버튼은 꺼지면 회색으로 물이 빠진다 — 켠 채로 두고 누르면 이유를 말한다
+		const bool bMaxStyled = Employee && bAtMaxLevel && MaxButtonStyle;
+		LevelUpButton->SetIsEnabled(bCanLevelUp || bWaitingForExperience || bMaxStyled);
 		if (bWaitingForExperience)
 		{
 			LevelUpButton->SetRejectReason(NSLOCTEXT("EmployeeLevelUpCard", "NeedExperienceReason", "경험치가 부족합니다."));
+		}
+		else if (bMaxStyled)
+		{
+			LevelUpButton->SetRejectReason(NSLOCTEXT("EmployeeLevelUpCard", "MaxLevelReason", "최대 레벨에 도달했습니다."));
 		}
 		else
 		{
 			LevelUpButton->ClearRejectReason();
 		}
-		const TSubclassOf<UCommonButtonStyle> TargetStyle = bCanLevelUp ? ReadyButtonStyle : BlockedButtonStyle;
+		const TSubclassOf<UCommonButtonStyle> TargetStyle = bMaxStyled ? MaxButtonStyle : bCanLevelUp ? ReadyButtonStyle : BlockedButtonStyle;
 		if (TargetStyle && (!LevelUpButton->GetStyle() || LevelUpButton->GetStyle()->GetClass() != TargetStyle))
 		{
 			LevelUpButton->SetStyle(TargetStyle);
@@ -142,7 +157,7 @@ void UEmployeeLevelUpCardWidget::RefreshFromData()
 			: bAtMaxLevel ? NSLOCTEXT("EmployeeLevelUpCard", "MaxLevel", "최대 레벨")
 			: bWaitingForExperience ? NSLOCTEXT("EmployeeLevelUpCard", "NeedExperience", "경험치 부족")
 			: NSLOCTEXT("EmployeeLevelUpCard", "LevelUp", "레벨업"));
-		LevelUpButton->SetTextColor(bCanLevelUp ? ReadyLabelColor : BlockedLabelColor);
+		LevelUpButton->SetTextColor(bMaxStyled ? MaxLabelColor : bCanLevelUp ? ReadyLabelColor : BlockedLabelColor);
 	}
 	const int32 BestPower = bHasPrimaryDiscipline ? Employee->DisciplinePoints[BestIndex] : 0;
 
@@ -164,9 +179,9 @@ void UEmployeeLevelUpCardWidget::RefreshFromData()
 		? FText::AsNumber(static_cast<int64>(BestPower) + UEmployeeManager::WorkPowerPerLevel) : FText::GetEmpty());
 	if (PrimaryDisciplineIcon)
 	{
-		PrimaryDisciplineIcon->SetBrushFromTexture(GetDisciplineIconTexture(
-			GetDisciplineIconSlot(BestIndex, Employee ? Employee->DisciplinePoints.Num() : 0)));
-		PrimaryDisciplineIcon->SetVisibility(bHasPrimaryDiscipline ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+		UTexture2D* JobTexture = UGlobalUtilFunctions::GetDisciplineIcon(BestIndex, Employee ? Employee->DisciplinePoints.Num() : 0);
+		PrimaryDisciplineIcon->SetBrushFromTexture(JobTexture);
+		PrimaryDisciplineIcon->SetVisibility(bHasPrimaryDiscipline && JobTexture ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
 	}
 }
 

@@ -6,7 +6,6 @@
 #include "Components/ProgressBar.h"
 #include "Data/StageProgressData.h"
 #include "UI/Element/Buttons/ButtonWidget.h"
-#include "UI/Element/Common/StatRowWidget.h"
 #include "Manager/TableManagerSubsystem.h"
 #include "Global/GlobalUtilFunctions.h"
 #include "Core/CGGameInstance.h"
@@ -34,6 +33,11 @@ void UOfficeRequestCardWidget::NativeConstruct()
 	{
 		DevPlate->OnMouseButtonDownEvent.BindDynamic(this, &UOfficeRequestCardWidget::HandleDevPlateClicked);
 	}
+	// 수익 줄의 i 표시도 같은 툴팁 — 작은 i 대신 줄 판 전체를 누름 영역으로
+	if (RowsPanel)
+	{
+		RowsPanel->OnMouseButtonDownEvent.BindDynamic(this, &UOfficeRequestCardWidget::HandleDevPlateClicked);
+	}
 
 	// 캐시된 데이터가 있으면 적용 (CreateWidget 후 SetSlotData가 먼저 호출된 경우)
 	if (bHasCachedData)
@@ -53,6 +57,10 @@ void UOfficeRequestCardWidget::NativeDestruct()
 	if (DevPlate)
 	{
 		DevPlate->OnMouseButtonDownEvent.Unbind();
+	}
+	if (RowsPanel)
+	{
+		RowsPanel->OnMouseButtonDownEvent.Unbind();
 	}
 	if (ActiveTooltip)
 	{
@@ -176,13 +184,11 @@ void UOfficeRequestCardWidget::ApplyPitchPresentation(const FProjectBoardSlot& S
 		Text_ProjectName->SetVisibility(ESlateVisibility::Visible);
 	}
 
-	// 장르 · 소재
+	// 장르 · 소재 — 장비 미반영 안내는 6칸 툴팁이 맡는다
 	if (Text_Tagline)
 	{
-		FString TagLine = FString::Printf(TEXT("%s · %s"),
-			*SlotData.Genre.ToString(), *SlotData.Material.ToString());
-		if (SlotData.bHasUnmodeledEquipmentEffects) TagLine += TEXT("\n예상치: 조건부 장비 효과 미포함");
-		Text_Tagline->SetText(FText::FromString(TagLine));
+		Text_Tagline->SetText(FText::FromString(FString::Printf(TEXT("%s · %s"),
+			*SlotData.Genre.ToString(), *SlotData.Material.ToString())));
 		Text_Tagline->SetVisibility(ESlateVisibility::Visible);
 	}
 
@@ -225,37 +231,42 @@ void UOfficeRequestCardWidget::ApplyPitchPresentation(const FProjectBoardSlot& S
 	const ECompanyType Industry = CGGI ? CGGI->GetCurrentBuildingCompanyType() : ECompanyType::None;
 
 	// ── 상시 6칸 전망 (카드 본문) ──
-	// 값 = 기준 대비 달성률(%), 바 = 달성률 0~100% 클램프, 색 = 통과/미달. 축 순서는 EProductionDiscipline 고정.
-	// 정확한 예상/요구 원점수는 6칸 위에 마우스를 올리면 툴팁(SetToolTipText)으로 뜬다 → 호버 받게 Visible.
+	// 값 = 기준 대비 달성률 숫자, 바 = 달성률 0~100% 클램프, 색 = 통과/미달. 축 순서는 EProductionDiscipline 고정.
+	// 정확한 예상/목표 점수는 6칸 판·수익 줄을 누르면 툴팁으로 뜬다 → 누름을 받게 Visible.
 	if (DevPlate)
 	{
 		DevPlate->SetVisibility(ESlateVisibility::Visible);
 	}
+	if (RowsPanel)
+	{
+		RowsPanel->SetVisibility(ESlateVisibility::Visible);
+	}
 
 	UProgressBar* Bars[6] = { DevBar1, DevBar2, DevBar3, DevBar4, DevBar5, DevBar6 };
 	UCommonTextBlock* Vals[6] = { Text_DevVal1, Text_DevVal2, Text_DevVal3, Text_DevVal4, Text_DevVal5, Text_DevVal6 };
+	UCommonTextBlock* Pcts[6] = { Text_DevPct1, Text_DevPct2, Text_DevPct3, Text_DevPct4, Text_DevPct5, Text_DevPct6 };
 	UCommonTextBlock* Names[6] = { Text_DevName1, Text_DevName2, Text_DevName3, Text_DevName4, Text_DevName5, Text_DevName6 };
+	UImage* Icons[6] = { Img_DevIcon1, Img_DevIcon2, Img_DevIcon3, Img_DevIcon4, Img_DevIcon5, Img_DevIcon6 };
 
-	TArray<FString> TipLines;
-	TipLines.Add(TEXT("직원 점수 = 레벨 출력 × 업무속도 × 직능 효과 × 장비·건물"));
-	TipLines.Add(TEXT("필요한 직능 중 어피니티 비율로 무작위 선택"));
-	TipLines.Add(TEXT("피로 감산 · 졸음/이탈 중 0점 · 크리티컬 반영"));
-	TipLines.Add(TEXT("표시 점수 = 직능별 기대 합계 − 변동 1표준편차"));
-	TipLines.Add(TEXT("출시 = 모든 필요 직능이 목표의 50% 이상"));
-	TipLines.Add(TEXT(""));
+	TArray<PitchBoardText::FOutlookTipRow> TipRows;
 	for (int32 i = 0; i < 6; ++i)
 	{
 		// 요구(가중치>0) 칸만 값을 채우고, 비요구 칸은 딤 처리해 이 카드가 안 쓰는 분야임을 흐리게 보인다
 		const bool bActive = Outlook.Weights[i] > 0;
 		const float Target = Outlook.Targets.IsValidIndex(i) ? Outlook.Targets[i] : 0.0f;
 		const float Score = Outlook.Scores.IsValidIndex(i) ? Outlook.Scores[i] : 0.0f;
+		// 수치·「%」·판정색·툴팁 행이 한 조건을 따라야 줄표 칸에 「%」가 붙거나 툴팁에만 행이 생기지 않는다
+		const bool bCellLive = bOutlookUsable && bActive && Target > 0.0f;
 
 		float Ratio = 0.0f;
 		FLinearColor CellColor = OutlookInactiveColor;
-		if (bOutlookUsable && bActive && Target > 0.0f)
+		FLinearColor ValueInk = OutlookInactiveColor;
+		if (bCellLive)
 		{
 			Ratio = Score / Target;
 			CellColor = Outlook.Colors.IsValidIndex(i) ? Outlook.Colors[i] : OutlookPassColor;
+			// ComputeDisciplineOutlook 의 통과/미달 경계와 같은 비교 — 바 색과 글자 색이 다른 판정을 내리지 않게
+			ValueInk = (Ratio < FStageProgressData::MinimumScoreRatio) ? OutlookShortColor : DevValueInkPass;
 		}
 
 		if (Bars[i])
@@ -265,9 +276,21 @@ void UOfficeRequestCardWidget::ApplyPitchPresentation(const FProjectBoardSlot& S
 		}
 		if (Vals[i])
 		{
-			// 값 = 기준 대비 달성률(%) = 팀 예상점수 ÷ 프로젝트 요구점수. 100%면 요구 충족, 그 이상은 여유. 비요구·전망없음 칸은 줄표.
 			Vals[i]->SetText(FormatOutlookCellValue(i));
-			Vals[i]->SetColorAndOpacity(FSlateColor(CellColor));
+			Vals[i]->SetColorAndOpacity(FSlateColor(ValueInk));
+		}
+		if (Pcts[i])
+		{
+			Pcts[i]->SetColorAndOpacity(FSlateColor(ValueInk));
+			Pcts[i]->SetVisibility(bCellLive ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+		}
+		// 카드가 다른 기획안으로 재사용되므로 그림·흐림을 매번 다시 건다
+		if (Icons[i])
+		{
+			UTexture2D* DiscIcon = UGlobalUtilFunctions::GetDisciplineIcon(i);
+			Icons[i]->SetBrushFromTexture(DiscIcon, false);
+			Icons[i]->SetRenderOpacity(bActive ? 1.0f : DevIconInactiveOpacity);
+			Icons[i]->SetVisibility(DiscIcon ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
 		}
 
 		// 축 라벨의 단일 출처 = DT_DisciplineDisplay (매니저 스텝 표시명과 같은 출처라 둘이 갈리지 않는다)
@@ -275,22 +298,22 @@ void UOfficeRequestCardWidget::ApplyPitchPresentation(const FProjectBoardSlot& S
 		if (Names[i])
 		{
 			Names[i]->SetText(DiscName);
-			Names[i]->SetColorAndOpacity(FSlateColor(CellColor));
+			Names[i]->SetColorAndOpacity(FSlateColor(bActive ? DevNameInkActive : DevNameInkInactive));
 		}
 
-		if (bOutlookUsable && bActive && Target > 0.0f)
+		if (bCellLive)
 		{
-			TipLines.Add(FString::Printf(TEXT("%s  전망 %.1f / 최소 %.1f / 목표 %.1f (%d%%)"),
-				*DiscName.ToString(), Score, Target * FStageProgressData::MinimumScoreRatio, Target,
-				FStageProgressData::ComputeDisciplinePercentDisplayValue(Score / Target)));
+			PitchBoardText::FOutlookTipRow& TipRow = TipRows.AddDefaulted_GetRef();
+			TipRow.Name = DiscName;
+			TipRow.Score = Score;
+			TipRow.Target = Target;
+			TipRow.Percent = FStageProgressData::ComputeDisciplinePercentDisplayValue(Score / Target);
 		}
 	}
 
-	if (SlotData.bHasUnmodeledEquipmentEffects) TipLines.Add(TEXT("조건부 장비 효과는 예상 점수·등급·수익에 포함되지 않습니다."));
-	// 6칸 탭 팝오버 툴팁용 설명 = 활성 직능별 예상/요구 원점수. HandleDevPlateClicked 가 ShowAt 에 넘긴다.
-	DisciplineTooltipDesc = TipLines.Num() > 0
-		? FText::FromString(FString::Join(TipLines, TEXT("\n")))
-		: FText::GetEmpty();
+	// 활성 칸이 없으면(전망 없음) 빈 설명 → HandleDevPlateClicked 가 툴팁을 열지 않는다
+	DisciplineTooltipDesc = FText::FromString(PitchBoardText::BuildTeamOutlookTip(
+		TipRows, FStageProgressData::MinimumScoreRatio, SlotData.bHasUnmodeledEquipmentEffects));
 
 	// 구 난이도 배지 — 현재 미사용, 바인딩돼 있으면 접어 숨긴다
 	if (DiffBadge)
@@ -298,25 +321,23 @@ void UOfficeRequestCardWidget::ApplyPitchPresentation(const FProjectBoardSlot& S
 		DiffBadge->SetVisibility(ESlateVisibility::Collapsed);
 	}
 
-	// ── 수익/운영 스탯행 (UIE_StatRow) — 이름은 WBP DefaultStatName, 값만 주입 후 노출 ──
-	if (Text_OperationTime)
+	// ── 운영 시간·예상 수익 — 그림·라벨은 WBP 정적 글자, 값만 주입 ──
+	if (Text_OperationTimeValue)
 	{
 		const int32 Sec = SlotData.EstimatedOpTimeSec;
 		const FString Dur = (Sec < 60)
 			? FString::Printf(TEXT("%d초"), Sec)
 			: ((Sec % 60 == 0) ? FString::Printf(TEXT("%d분"), Sec / 60)
 			                   : FString::Printf(TEXT("%.1f분"), Sec / 60.0f));
-		Text_OperationTime->SetStatValue(Dur);
-		Text_OperationTime->SetVisibility(ESlateVisibility::Visible);
+		Text_OperationTimeValue->SetText(FText::FromString(Dur));
 	}
-	if (Text_RevenueRange)
+	if (Text_RevenueValue)
 	{
 		// 대기(전망 없음)엔 수익을 못 낸다 — 값 대신 "?"
 		const FString RevStr = bOutlookUsable
 			? UGlobalUtilFunctions::AbbreviateNumber(SlotData.EstimatedRevenue, ENumberAbbrevStyle::Auto, ENumberRoundMode::Ceil).ToString() + TEXT("원")
 			: FString(TEXT("?"));
-		Text_RevenueRange->SetStatValue(RevStr);
-		Text_RevenueRange->SetVisibility(ESlateVisibility::Visible);
+		Text_RevenueValue->SetText(FText::FromString(RevStr));
 	}
 
 	// CTA 3상태를 한 버튼에 — 대기(로스터 0)엔 착수 CTA 를 감춘다. 통과/미달은 CTA 색으로만 판정을 보인다
@@ -349,10 +370,8 @@ void UOfficeRequestCardWidget::ApplyPitchPresentation(const FProjectBoardSlot& S
 			? TableMgr->GetDisciplineDisplayName(Industry, WorstSlot) : FText::GetEmpty();
 		if (bFail && !WorstName.IsEmpty())
 		{
-			// 앞에 대시 프리픽스 — 태그라인 아래 사유를 목록처럼 보이게(사용자 지시).
-			Text_ShortageReason->SetText(FText::Format(
-				NSLOCTEXT("PitchBoard", "ShortageDash", "- {0}"),
-				PitchBoardText::MakeShortageSentence(WorstName)));
+			// 사유는 ⓘ 아이콘과 같은 줄에 붙으므로 대시 없이 문장만 ― 아이콘과의 간격은 WBP 칸 여백이 소유
+			Text_ShortageReason->SetText(PitchBoardText::MakeShortageSentence(WorstName));
 			Text_ShortageReason->SetVisibility(ESlateVisibility::Visible);
 		}
 		else
@@ -435,14 +454,13 @@ FText UOfficeRequestCardWidget::FormatOutlookCellValue(int32 i) const
 		return FText::FromString(TEXT("―"));
 	}
 
-	// 기준 대비 달성률 — 100% 면 요구 충족, 초과는 여유. 정확 예상/요구는 6칸 탭 팝오버 툴팁에서.
-	const int32 Pct = FMath::RoundToInt((Score / Target) * 100.0f);
-	return FText::FromString(FString::Printf(TEXT("%d%%"), Pct));
+	// 툴팁 행과 같은 내림 값 — 반올림이면 49.6% 가 빨강 「50」으로 떠 출시 하한과 어긋나 보인다
+	return FText::FromString(FString::FromInt(FStageProgressData::ComputeDisciplinePercentDisplayValue(Score / Target)));
 }
 
 FEventReply UOfficeRequestCardWidget::HandleDevPlateClicked(FGeometry MyGeometry, const FPointerEvent& MouseEvent)
 {
-	// 6칸 탭 → 직능별 예상/요구 팝오버(UIE_ItemTooltip 재사용, 누른 지점 아래). 정확 수치 확인용.
+	// 6칸 판·수익 줄 탭 → 분야별 예상/목표 팝오버(UIE_ItemTooltip 재사용, 누른 지점 아래). 정확 수치 확인용.
 	if (DisciplineTooltipDesc.IsEmpty())
 	{
 		return FEventReply(true);
@@ -461,7 +479,7 @@ FEventReply UOfficeRequestCardWidget::HandleDevPlateClicked(FGeometry MyGeometry
 	{
 		const FVector2D AbsPos = MouseEvent.GetScreenSpacePosition();
 		ActiveTooltip->ShowAt(AbsPos,
-			NSLOCTEXT("PitchBoard", "DiscTipTitle", "팀 업무력 계산"),
+			NSLOCTEXT("PitchBoard", "DiscTipTitle", "현재 팀 예상"),
 			nullptr, DisciplineTooltipDesc, 0, 5.0f, ETooltipAnchor::BelowAnchor);
 	}
 	return FEventReply(true);

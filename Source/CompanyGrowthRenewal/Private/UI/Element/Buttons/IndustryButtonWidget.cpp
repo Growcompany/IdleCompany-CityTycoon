@@ -193,7 +193,6 @@ void UIndustryButtonWidget::ApplyCompanyInfo()
 		SetButtonText(Info.DisplayName);
 	}
 
-	GlyphAccentColor = Info.AccentColor;
 	if (GlyphImage && !Info.GlyphIcon.IsNull())
 	{
 		if (UTexture2D* GlyphTex = Info.GlyphIcon.LoadSynchronous())

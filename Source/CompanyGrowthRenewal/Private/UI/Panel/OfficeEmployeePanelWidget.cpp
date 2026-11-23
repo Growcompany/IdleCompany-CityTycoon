@@ -24,6 +24,7 @@
 #include "Enum/ResourceType.h"
 #include "Enum/WidgetType.h"
 #include "GameMode/OfficeGameMode.h"
+#include "Global/GlobalUtilFunctions.h"
 #include "Manager/EmployeeEquipmentManagerSubsystem.h"
 #include "Manager/EmployeeManager.h"
 #include "Manager/MissionManagerSubsystem.h"
@@ -40,7 +41,9 @@
 #include "UI/Element/Common/ConfirmCancelWidget.h"
 #include "UI/Element/Common/ResourceWidget.h"
 #include "UI/Element/Employee/EmployeeRosterCardWidget.h"
+#include "UI/Element/Employee/OfficeStarforceRowWidget.h"
 #include "UI/Panel/OfficeLayerWidget.h"
+#include "UI/Panel/InGameLayerWidget.h"
 #include "Utils/FWidgetAnimationUtils.h"
 
 namespace OfficeEmployeePanel
@@ -200,7 +203,10 @@ void UOfficeEmployeePanelWidget::NativeConstruct()
 	if (PrevButton) PrevButton->OnClicked().AddUObject(this, &ThisClass::HandlePrevClicked);
 	if (NextButton) NextButton->OnClicked().AddUObject(this, &ThisClass::HandleNextClicked);
 	if (FireButton) FireButton->OnClicked().AddUObject(this, &ThisClass::HandleFireClicked);
-	if (EnhanceButton) EnhanceButton->OnClicked().AddUObject(this, &ThisClass::HandleEnhanceClicked);
+	if (UButtonWidget* EnhanceButton = StarforceRow ? StarforceRow->GetEnhanceButton() : nullptr)
+	{
+		EnhanceButton->OnClicked().AddUObject(this, &ThisClass::HandleEnhanceClicked);
+	}
 	if (BenchSeatButton) BenchSeatButton->OnClicked().AddUObject(this, &ThisClass::HandleBenchSeatClicked);
 	if (CloseButton) CloseButton->OnCloseClicked.AddDynamic(this, &ThisClass::HandleCloseClicked);
 	if (GapCloseButton)
@@ -239,7 +245,10 @@ void UOfficeEmployeePanelWidget::NativeDestruct()
 	if (PrevButton) PrevButton->OnClicked().RemoveAll(this);
 	if (NextButton) NextButton->OnClicked().RemoveAll(this);
 	if (FireButton) FireButton->OnClicked().RemoveAll(this);
-	if (EnhanceButton) EnhanceButton->OnClicked().RemoveAll(this);
+	if (UButtonWidget* EnhanceButton = StarforceRow ? StarforceRow->GetEnhanceButton() : nullptr)
+	{
+		EnhanceButton->OnClicked().RemoveAll(this);
+	}
 	if (BenchSeatButton) BenchSeatButton->OnClicked().RemoveAll(this);
 	if (CloseButton) CloseButton->OnCloseClicked.RemoveAll(this);
 	if (GapCloseButton) GapCloseButton->OnClicked.RemoveDynamic(this, &ThisClass::HandleGapClicked);
@@ -291,7 +300,7 @@ void UOfficeEmployeePanelWidget::NativeOnActivated()
 	}
 
 	SetOfficeHUDSuppressed(true);
-	SyncFooterForTab();
+	SyncEnhanceCardForTab();
 	if (AOfficeCameraPawn* Camera = GetOfficeCamera())
 	{
 		SavedCameraView = Camera->CaptureViewState();
@@ -327,6 +336,7 @@ void UOfficeEmployeePanelWidget::NativeOnActivated()
 void UOfficeEmployeePanelWidget::NativeOnDeactivated()
 {
 	EndRailSlideIn();
+	CloseFilterMenu();
 	bNeedsDefaultSelection = false;
 	PendingOpenEmployeeId = INDEX_NONE;
 	if (UWorld* World = GetWorld())
@@ -415,12 +425,13 @@ void UOfficeEmployeePanelWidget::NativeTick(const FGeometry& MyGeometry, float I
 
 bool UOfficeEmployeePanelWidget::NativeOnHandleBackAction()
 {
-	if (!CGBackNav::IsTopWindow(*this))
+	if (!CGBackNav::IsTopWindow(*this)) return CGBackNav::ForwardToTopWindow(*this);
+	if (CGBackNav::IsCloseBlockedByGuide(*this))
 	{
-		return false;
+		return true;
 	}
-	// 위에 뜬 것부터 하나씩 닫는다 — 확률표 → 장비 강화 다이얼로그 → 장비 상세·★ 강화 카드 → 패널
-	if (CloseOddsTable() || CloseEquipDialog() || CloseEquipDetail() || CloseEnhanceCard())
+	// 위에 뜬 것부터 하나씩 닫는다 — 거르기 메뉴 → 확률표 → 장비 강화 다이얼로그 → 장비 상세·★ 강화 카드 → 패널
+	if (CloseFilterMenu() || CloseOddsTable() || CloseEquipDialog() || CloseEquipDetail() || CloseEnhanceCard())
 	{
 		return true;
 	}
@@ -485,9 +496,10 @@ UWidget* UOfficeEmployeePanelWidget::GetEnhanceButtonWidget() const
 	{
 		return nullptr;
 	}
-	// 푸터는 성장 탭에만 있다 — 다른 탭이면 안내가 「성장」 탭을 먼저 가리키게 한다
+	// 스타포스 강화 줄은 성장 탭에만 있다 — 다른 탭이면 안내가 「성장」 탭을 먼저 가리키게 한다
 	const bool bGrowth = !TabSwitcher || TabSwitcher->GetActiveWidgetIndex() == 0;
-	return bGrowth ? EnhanceButton.Get() : TabGrowthButton.Get();
+	UButtonWidget* EnhanceButton = StarforceRow ? StarforceRow->GetEnhanceButton() : nullptr;
+	return bGrowth ? static_cast<UWidget*>(EnhanceButton) : TabGrowthButton.Get();
 }
 
 // ===== 표시 =====
@@ -507,15 +519,9 @@ void UOfficeEmployeePanelWidget::RefreshHeader()
 			? FText::FromString(UEmployeeTypeHelper::GetJobTitleDisplayName(UEmployeeTypeHelper::GetJobTitleFromLevel(Employee->Level)))
 			: FText::GetEmpty());
 	}
-	if (StarText)
-	{
-		StarText->SetText(Employee
-			? FText::Format(NSLOCTEXT("OfficeEmployeePanel", "StarLevel", "★ {0}"), FText::AsNumber(Employee->EnhancementLevel))
-			: FText::GetEmpty());
-	}
-
 	// 주 직능 = 직원창 직능 칩과 같은 argmax, 표시명 SOT = DT_DisciplineDisplay (산업별 재해석)
 	FText DisciplineName;
+	UTexture2D* DisciplineIcon = nullptr;
 	if (Employee)
 	{
 		const int32 BestIdx = GetPrimaryDisciplineSlot(*Employee);
@@ -524,6 +530,7 @@ void UOfficeEmployeePanelWidget::RefreshHeader()
 		if (BestIdx != INDEX_NONE && TableMgr)
 		{
 			DisciplineName = TableMgr->GetDisciplineDisplayName(CGGI->GetCurrentBuildingCompanyType(), BestIdx);
+			DisciplineIcon = UGlobalUtilFunctions::GetDisciplineIcon(BestIdx, Employee->DisciplinePoints.Num());
 		}
 	}
 	const ESlateVisibility DisciplineVisibility = DisciplineName.IsEmpty()
@@ -535,18 +542,18 @@ void UOfficeEmployeePanelWidget::RefreshHeader()
 	}
 	if (DeptIcon)
 	{
-		DeptIcon->SetVisibility(DisciplineVisibility);
+		DeptIcon->SetBrushFromTexture(DisciplineIcon, /*bMatchSize*/ false);
+		DeptIcon->SetVisibility(DisciplineIcon ? DisciplineVisibility : ESlateVisibility::Collapsed);
 	}
-	if (DeptSeparator)
+	if (DeptTile)
 	{
-		DeptSeparator->SetVisibility(DisciplineVisibility);
+		DeptTile->SetVisibility(DisciplineVisibility);
 	}
 
 	const bool bCanCycle = RosterOrder.Num() > 1;
 	if (PrevButton) PrevButton->SetIsEnabled(bCanCycle);
 	if (NextButton) NextButton->SetIsEnabled(bCanCycle);
 	if (FireButton) FireButton->SetIsEnabled(Employee != nullptr);
-	if (EnhanceButton) EnhanceButton->SetIsEnabled(Employee != nullptr);
 }
 
 void UOfficeEmployeePanelWidget::RefreshWallet()
@@ -558,7 +565,7 @@ void UOfficeEmployeePanelWidget::RefreshWallet()
 	}
 	if (WalletMoneyChip)
 	{
-		WalletMoneyChip->SetValue(ResourceMgr->GetResourceAmount(EResourceType::Money));
+		WalletMoneyChip->SetOwnedValue(ResourceMgr->GetResourceAmount(EResourceType::Money));
 	}
 	if (WalletDiamondChip)
 	{
@@ -573,7 +580,9 @@ void UOfficeEmployeePanelWidget::ApplyWorldFocus()
 	AOfficeworker* Worker = FindWorkerActor(SelectedEmployeeId);
 	if (!Worker)
 	{
-		ShowBenchView();
+		// 직원 액터는 사무실 맵에만 있다 — 도시 등 다른 맵에서 열리면 대기 카드 없이 탭만 보인다
+		if (IsOfficeMapForBenchView()) ShowBenchView();
+		else HideBenchView();
 		return;
 	}
 
@@ -598,6 +607,25 @@ void UOfficeEmployeePanelWidget::ApplyWorldFocus()
 	bCameraFramingPending = true;
 	CameraFramingAttempts = 0;
 	TryApplyCameraFraming();
+}
+
+bool UOfficeEmployeePanelWidget::IsOfficeMapForBenchView() const
+{
+	const UCGGameInstance* GI = Cast<UCGGameInstance>(GetGameInstance());
+	return GI && GI->IsInOfficeMap();
+}
+
+void UOfficeEmployeePanelWidget::HideBenchView()
+{
+	ResetWorkerRotation();
+	Inspect.End();
+	FocusWorker.Reset();
+	bCameraFramingPending = false;
+	bBenchLensShiftPending = false;
+	if (BenchNotice)
+	{
+		BenchNotice->SetVisibility(ESlateVisibility::Collapsed);
+	}
 }
 
 void UOfficeEmployeePanelWidget::ShowBenchView()
@@ -694,7 +722,7 @@ void UOfficeEmployeePanelWidget::TickViewportReframe()
 			TryApplyCameraFraming();
 		}
 	}
-	else if (SelectedEmployeeId != INDEX_NONE)
+	else if (SelectedEmployeeId != INDEX_NONE && IsOfficeMapForBenchView())
 	{
 		ShowBenchView();
 	}
@@ -843,9 +871,18 @@ AOfficeCameraPawn* UOfficeEmployeePanelWidget::GetOfficeCamera() const
 void UOfficeEmployeePanelWidget::SetOfficeHUDSuppressed(bool bSuppressed)
 {
 	UUIManagerSubsystem* UIManager = GetGameInstance() ? GetGameInstance()->GetSubsystem<UUIManagerSubsystem>() : nullptr;
-	if (UOfficeLayerWidget* OfficeLayer = UIManager ? UIManager->GetOfficeLayer() : nullptr)
+	SuppressLevelHUD(UIManager ? UIManager->GetOfficeLayer() : nullptr, UIManager ? UIManager->GetInGameLayer() : nullptr, bSuppressed);
+}
+
+void UOfficeEmployeePanelWidget::SuppressLevelHUD(UOfficeLayerWidget* OfficeLayer, UInGameLayerWidget* CityLayer, bool bSuppressed)
+{
+	if (OfficeLayer)
 	{
 		OfficeLayer->SetSuppressedForEmployeePanel(bSuppressed);
+	}
+	if (CityLayer)
+	{
+		CityLayer->SetSuppressedForEmployeePanel(bSuppressed);
 	}
 }
 
@@ -995,17 +1032,13 @@ void UOfficeEmployeePanelWidget::HandleTabSelectionChanged(UCommonButtonBase* Se
 		CloseOddsTable();
 	}
 	SyncEquipmentTab(/*bEmployeeChanged*/ false);
-	SyncFooterForTab();
+	SyncEnhanceCardForTab();
 }
 
-void UOfficeEmployeePanelWidget::SyncFooterForTab()
+void UOfficeEmployeePanelWidget::SyncEnhanceCardForTab()
 {
 	const bool bGrowth = !TabSwitcher || TabSwitcher->GetActiveWidgetIndex() == 0;
-	if (FooterRow)
-	{
-		FooterRow->SetVisibility(bGrowth ? ESlateVisibility::SelfHitTestInvisible : ESlateVisibility::Collapsed);
-	}
-	// ★ 강화 버튼이 성장 탭에만 있으니 그 카드도 성장 탭에서만 산다
+	// 스타포스 강화 줄이 성장 탭에만 있으니 그 카드도 성장 탭에서만 산다
 	if (!bGrowth)
 	{
 		CloseEnhanceCard();
@@ -1091,6 +1124,12 @@ void UOfficeEmployeePanelWidget::HandleBenchSeatClicked()
 {
 	UOfficeManager* OfficeMgr = GetWorld() ? GetWorld()->GetSubsystem<UOfficeManager>() : nullptr;
 	if (!OfficeMgr || SelectedEmployeeId == INDEX_NONE)
+	{
+		return;
+	}
+	// 대기 카드는 다시 잡기(0.3초 뒤)까지 떠 있다 — 그사이 다시 누르거나 책상은 있는데 워커만 없는 직원이면
+	// AutoSeat 가 같은 직원을 두 번째 책상에 앉히고 워커를 하나 더 만든다. 좌석은 좌석 역조회로만 판정한다
+	if (OfficeMgr->FindWorkstationByEmployeeID(SelectedEmployeeId))
 	{
 		return;
 	}

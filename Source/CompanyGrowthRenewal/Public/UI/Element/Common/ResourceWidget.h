@@ -159,6 +159,7 @@ protected:
 
 private:
 	friend class FCGRResourceWidgetFixedShellFeedbackTest;
+	friend class FCGRResourceWidgetOwnedFundsTest;
 	friend struct FCGRResourceWidgetSpendTestHelper;
 
 	// SDF 칩 머티리얼에 마지막으로 주입한 위젯 크기 (Zero = 미주입)
@@ -220,8 +221,11 @@ private:
 	int64 CountFrom = 0;
 	int64 CountTo = 0;
 
+	bool bOwnedAmountDisplay = false;
+
 	FText LabelOverride;
 	// SetAmountStyleOverride ― 알파 0 = 덮어쓰지 않음(기본)
+	UPROPERTY(EditAnywhere, Category = "Layout")
 	FLinearColor AmountInkOverride = FLinearColor::Transparent;
 	FString AmountPrefix;
 	bool bLabelSlotSaved = false;
@@ -234,6 +238,9 @@ public:
 
 	// bLiveCounterRollup 칩에 한해 유의미한 델타(재화별 하한 && >= 표시값 2%)면 자동으로 롤업 경로, 그 외는 즉시 대입.
 	void SetValue(int64 amount);
+
+	// 보유량 경로 ― Money는 칸 폭/비용 모드와 무관하게 자금 축약을 쓰며 이후 연출 갱신에도 유지한다.
+	void SetOwnedValue(int64 amount);
 
 	// 표시값만 바꾸고 피드백은 내지 않는다. 코인 플라이아웃이 연출 전에 표시를 되감는 것처럼,
 	// "하강" 이지만 지출이 아닌 경로가 쓴다 - 그쪽이 SetValue 를 타면 수금할 때마다 칩이 지출처럼 눌린다.
@@ -254,7 +261,7 @@ public:
 	void SetAmountStyleOverride(const FLinearColor& InInk, const FString& InPrefix);
 
 	// 트랜지언트 피드백 — 값 증가 펀치(PlayBump) / 자금부족 좌우 셰이크(PlayAffordShake). NativeTick 렌더 트랜스폼 구동.
-	// InPeak = 스케일 진폭 (0.08 = 1.0→1.08). 고빈도(1초 드립) 호출은 0.05 권장.
+	// InPeak = 스케일 진폭 (0.08 = 1.0→0.92→1.0, 원 크기를 넘지 않는다). 고빈도(1초 드립) 호출은 0.05 권장.
 	void PlayBump(float InPeak = 0.08f);
 	void PlayAffordShake();
 

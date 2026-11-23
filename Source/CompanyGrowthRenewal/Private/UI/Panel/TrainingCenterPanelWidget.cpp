@@ -126,11 +126,11 @@ namespace
 
 bool UTrainingCenterPanelWidget::NativeOnHandleBackAction()
 {
-	if (!CGBackNav::IsTopWindow(*this))
+	if (!CGBackNav::IsTopWindow(*this)) return CGBackNav::ForwardToTopWindow(*this);
+	if (!CGBackNav::IsCloseBlockedByGuide(*this))
 	{
-		return false;
+		ClosePanel();
 	}
-	ClosePanel();
 	return true;
 }
 
@@ -368,7 +368,7 @@ void UTrainingCenterPanelWidget::RefreshAll()
 	if (RewardTitleText)
 	{
 		RewardTitleText->SetText(bShowSweep && Best > 0
-			? NSLOCTEXT("Training", "RewardTitleCompleted", "완료 기술 보상")
+			? NSLOCTEXT("Training", "RewardTitleCompleted", "완료한 기술 보상")
 			: NSLOCTEXT("Training", "RewardTitleAvailable", "획득 가능 보상"));
 	}
 	if (RewardHintText)
@@ -387,7 +387,7 @@ void UTrainingCenterPanelWidget::RefreshAll()
 	const FText GateReason =
 		(Reason == ETrainingBlockReason::NoCrew) ? NSLOCTEXT("Training", "GateNoCrew", "직원을 먼저 배치해 주세요.")
 		: (Reason == ETrainingBlockReason::NoEntry) ? NSLOCTEXT("Training", "GateNoEntry", "입장권이 없습니다.")
-		: NSLOCTEXT("Training", "GateCompany", "회사 레벨이 모자랍니다.");
+		: NSLOCTEXT("Training", "GateCompany", "기획 보드 단계가 모자랍니다.");
 	if (SweepButton)
 	{
 		SweepButton->SetVisibility(bShowSweep && !bPromoteSweep
@@ -426,8 +426,8 @@ void UTrainingCenterPanelWidget::RefreshAll()
 		FText ActionNote =
 			(Reason == ETrainingBlockReason::NoCrew) ? NSLOCTEXT("Training", "FootNoCrew", "직원을 배치하면 시작할 수 있습니다.")
 			: (Reason == ETrainingBlockReason::NoEntry) ? NSLOCTEXT("Training", "FootNoEntry", "입장권이 없습니다. 매일 00시에 1장이 채워집니다.")
-			: (Reason == ETrainingBlockReason::CompanyLocked) ? NSLOCTEXT("Training", "FootCompanyLocked", "회사 레벨을 올리면 이용할 수 있습니다.")
-			: bMaxed ? NSLOCTEXT("Training", "FootMaxed", "완료 기술·레벨 기준으로 성과를 수령합니다.")
+			: (Reason == ETrainingBlockReason::CompanyLocked) ? NSLOCTEXT("Training", "FootCompanyLocked", "기획 보드 단계를 올리면 이용할 수 있습니다.")
+			: bMaxed ? NSLOCTEXT("Training", "FootMaxed", "마지막으로 완료한 연구 단계의 보상을 받습니다.")
 			: bCanGo ? NSLOCTEXT("Training", "FootStartCost", "시작 시 입장권 1장 사용")
 			: NSLOCTEXT("Training", "FootShort", "파워 미달 시 입장권을 사용하지 않습니다.");
 		if (bShowSweep && Best > 0 && !bBlocked)

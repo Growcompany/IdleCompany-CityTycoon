@@ -18,8 +18,10 @@
 #include "Manager/PanelIntroSubsystem.h"
 #include "Table/MenuUnlockData.h"
 #include "Player/MainMapPlayerController.h"
+#include "Core/CGGameInstance.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
+#include "TimerManager.h"
 
 void UMenuPanelWidget::NativeConstruct()
 {
@@ -48,9 +50,10 @@ void UMenuPanelWidget::NativeConstruct()
 	BindTile(NoticeTile, EWidgetType::NewsPanel, TEXT("Notice"));
 	BindTile(RankingTile, EWidgetType::RankingPanel, NAME_None);
 	BindTile(ProfileTile, EWidgetType::ProfileImagePanel, NAME_None);
-	// 4번째 그룹 "도전" — 목적지 화면이 DT_WidgetClass 에 아직 없으면 메뉴만 닫힌다(NativeOnDeactivated 의 null 가드)
+	// 4번째 그룹 "도전" — 스카이라인은 창 대신 SkylineMap 으로 전환한다(NativeOnDeactivated 분기), 해금 키는 타일 이름
 	BindTile(SkylineTile, EWidgetType::SkylineScreen, NAME_None);
-	BindTile(FusionTile, EWidgetType::FusionProjectPanel, NAME_None);
+	// 재출시 관리 창 ― 잠금 키도 타일 이름(DT_MenuUnlock.RerunTile)
+	BindTile(RerunTile, EWidgetType::RerunManagerPanel, NAME_None);
 }
 
 UWidget* UMenuPanelWidget::GetCloseButtonWidget() const
@@ -71,6 +74,11 @@ UWidget* UMenuPanelWidget::GetMailboxTileWidget() const
 UWidget* UMenuPanelWidget::GetQuestTileWidget() const
 {
 	return QuestTile.Get();
+}
+
+UWidget* UMenuPanelWidget::GetSkylineTileWidget() const
+{
+	return SkylineTile.Get();
 }
 
 bool UMenuPanelWidget::PlayPanelIntro()
@@ -99,6 +107,29 @@ bool UMenuPanelWidget::PlayPanelIntro()
 void UMenuPanelWidget::HandlePanelIntroFinished()
 {
 	PanelIntroOverlay.Reset();
+}
+
+void UMenuPanelWidget::TryPlaySkylineIntro()
+{
+	if (!IsActivated() || PanelIntroOverlay.IsValid() || !SkylineTile || SkylineTile->IsLocked())
+	{
+		return;
+	}
+	UPanelIntroSubsystem* IntroMgr = GetGameInstance() ? GetGameInstance()->GetSubsystem<UPanelIntroSubsystem>() : nullptr;
+	static const FName IntroKey(TEXT("SkylineMenu"));
+	if (!IntroMgr || !IntroMgr->ShouldPlay(IntroKey))
+	{
+		return;
+	}
+	PanelIntroOverlay = IntroMgr->PlayIntro(this, IntroKey, /*bIgnoreSeen=*/false);
+	if (UPanelIntroOverlayWidget* Overlay = PanelIntroOverlay.Get())
+	{
+		Overlay->OnIntroFinished.AddUObject(this, &UMenuPanelWidget::HandlePanelIntroFinished);
+	}
+	else if (GetWorld())
+	{
+		GetWorld()->GetTimerManager().SetTimer(SkylineIntroTimer, this, &UMenuPanelWidget::TryPlaySkylineIntro, 0.5f, false);
+	}
 }
 
 void UMenuPanelWidget::BindTile(UMenuTileWidget* Tile, EWidgetType Widget, FName Tab)
@@ -186,6 +217,7 @@ void UMenuPanelWidget::NativeOnActivated()
 
 	RefreshLocks();
 	RefreshBadges();
+	TryPlaySkylineIntro();
 
 	// 카운트다운은 표시 전용 1초 타이머 (데이터 폴링 아님) — 공용 FCountdownTicker
 	Countdown.Start(GetWorld(), CountdownText,
@@ -201,6 +233,10 @@ void UMenuPanelWidget::NativeOnActivated()
 void UMenuPanelWidget::NativeOnDeactivated()
 {
 	Countdown.Stop();
+	if (UWorld* TimerWorld = GetWorld())
+	{
+		TimerWorld->GetTimerManager().ClearTimer(SkylineIntroTimer);
+	}
 
 	// 인트로는 뷰포트 오버레이라 스택이 안 거둬간다 — RemoveFromParent → NativeDestruct 가 복구 신호를 쏜다
 	if (UPanelIntroOverlayWidget* Intro = PanelIntroOverlay.Get())
@@ -245,7 +281,15 @@ void UMenuPanelWidget::NativeOnDeactivated()
 
 		UUIManagerSubsystem* UIMgr = GameInst->GetSubsystem<UUIManagerSubsystem>();
 		UTableManagerSubsystem* TableMgr = GameInst->GetSubsystem<UTableManagerSubsystem>();
-		if (UIMgr && UIMgr->GetUIBase() && TableMgr)
+		// 스카이라인은 전용 맵이다 — 와이프가 입력을 막으므로 아래 UI 모드 해제로 그대로 흘려보낸다
+		if (WidgetToOpen == EWidgetType::SkylineScreen)
+		{
+			if (UCGGameInstance* CGInstance = Cast<UCGGameInstance>(GameInst))
+			{
+				CGInstance->TransitionToLevel(TEXT("SkylineMap"));
+			}
+		}
+		else if (UIMgr && UIMgr->GetUIBase() && TableMgr)
 		{
 			if (TSubclassOf<UUserWidget> WidgetClass = TableMgr->GetWidgetClass(WidgetToOpen))
 			{
@@ -254,16 +298,7 @@ void UMenuPanelWidget::NativeOnDeactivated()
 				{
 					UIMgr->SetPendingPanelTab(Tab);
 				}
-				UCommonActivatableWidget* PushedWidget = nullptr;
-				// 스카이라인은 HUD 를 덮는 전용 화면이라 프롬프트가 아닌 메뉴 스택으로 간다 (사이드 컨텐츠 스펙 v0.6.1 §1.3)
-				if (WidgetToOpen == EWidgetType::SkylineScreen)
-				{
-					PushedWidget = UIMgr->GetUIBase()->PushMenuClass(TSubclassOf<UCommonActivatableWidget>(WidgetClass));
-				}
-				else
-				{
-					PushedWidget = UIMgr->GetUIBase()->PushPromptClass(TSubclassOf<UCommonActivatableWidget>(WidgetClass));
-				}
+				UCommonActivatableWidget* PushedWidget = UIMgr->GetUIBase()->PushPromptClass(TSubclassOf<UCommonActivatableWidget>(WidgetClass));
 				if (PushedWidget)
 				{
 					return;
@@ -289,6 +324,11 @@ void UMenuPanelWidget::NativeOnDeactivated()
 
 void UMenuPanelWidget::OpenAfterClose(EWidgetType Widget, FName Tab)
 {
+	// 닫히는 중의 탭은 먼저 정해진 닫기(또는 먼저 고른 창)를 덮어쓰지 않는다
+	if (IsCloseRequested())
+	{
+		return;
+	}
 	// 닫기 애니 후 NativeOnDeactivated 에서 push (스택 규칙: 닫기 먼저)
 	PendingOpenWidget = Widget;
 	PendingTab = Tab;
@@ -335,7 +375,10 @@ void UMenuPanelWidget::RefreshBadges()
 	const UQuestSubsystem* Quest = GameInst->GetSubsystem<UQuestSubsystem>();
 	const UMailboxSubsystem* Mailbox = GameInst->GetSubsystem<UMailboxSubsystem>();
 	const ULiveOpsSubsystem* LiveOps = GameInst->GetSubsystem<ULiveOpsSubsystem>();
+	const UPanelIntroSubsystem* IntroMgr = GameInst->GetSubsystem<UPanelIntroSubsystem>();
 
+	// 대기실 안내를 아직 못 봤다 = 열렸는데 한 번도 안 들어갔다
+	Badge(SkylineTile, IntroMgr && IntroMgr->ShouldPlay(TEXT("SkylineLobby")));
 	Badge(AttendanceTile, Attendance && Attendance->CanClaimToday());
 	Badge(QuestTile, Quest && (Quest->HasClaimable(EQuestPeriod::Daily) || Quest->HasClaimable(EQuestPeriod::Weekly)));
 	Badge(AchievementTile, Quest && Quest->HasClaimable(EQuestPeriod::Lifetime));
@@ -370,3 +413,4 @@ void UMenuPanelWidget::ClosePanel()
 {
 	CloseWithAnimation();
 }
+

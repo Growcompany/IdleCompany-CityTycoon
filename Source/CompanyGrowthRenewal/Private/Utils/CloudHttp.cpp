@@ -5,6 +5,7 @@
 
 #include "Dom/JsonObject.h"
 #include "GenericPlatform/GenericPlatformMisc.h"
+#include "HAL/PlatformProperties.h"
 #include "Http.h"
 #include "Misc/App.h"
 #include "Misc/ConfigCacheIni.h"
@@ -96,6 +97,11 @@ FString FCloudHttp::GetClientBuild()
 	return LexToString(FApp::GetBuildConfiguration());
 }
 
+FString FCloudHttp::GetClientPlatform()
+{
+	return FString(FPlatformProperties::IniPlatformName());
+}
+
 void FCloudHttp::ApplyCommonHeaders(
 	const TSharedRef<IHttpRequest, ESPMode::ThreadSafe>& Request,
 	const FString& IdToken,
@@ -114,6 +120,7 @@ void FCloudHttp::ApplyCommonHeaders(
 	// 1-B 서버가 클라 빌드를 검사한다 — 1-A 부터 보내 둔다(설계서 §6.0)
 	Request->SetHeader(TEXT("X-Client-Version"), GetClientVersion());
 	Request->SetHeader(TEXT("X-Client-Build"), GetClientBuild());
+	Request->SetHeader(TEXT("X-Client-Platform"), GetClientPlatform());
 }
 
 bool FCloudHttp::ParseEnvelope(int32 HttpStatus, const FString& Body, FCloudResponse& OutResponse)
@@ -169,6 +176,13 @@ bool FCloudHttp::ParseEnvelope(int32 HttpStatus, const FString& Body, FCloudResp
 	}
 
 	return OutResponse.bOk;
+}
+
+FOnCloudServerTimeObserved& FCloudHttp::OnServerTimeObserved()
+{
+	// 함수 지역 정적 ― 모듈 초기화 순서와 무관하게 첫 구독 때 만들어진다
+	static FOnCloudServerTimeObserved Delegate;
+	return Delegate;
 }
 
 void FCloudHttp::Send(const FCloudRequest& Request, TFunction<void(const FCloudResponse&)> OnDone)
@@ -242,6 +256,12 @@ void FCloudHttp::Send(const FCloudRequest& Request, TFunction<void(const FCloudR
 			{
 				UE_LOG(LogTemp, Warning, TEXT("[%s] %s fail code=%s http=%d op=%s ms=%d msg=%s"),
 					*Tag, *Action, *Parsed.Code, Parsed.HttpStatus, *OpShort, ElapsedMs, *Parsed.Message);
+			}
+
+			// 완료 델리게이트는 게임 스레드에서 돈다(HTTP 기본 정책). 호출자 처리보다 먼저 시계를 맞춰 응답 처리 중 하루 키가 최신이게 한다
+			if (Parsed.ServerTime > 0)
+			{
+				OnServerTimeObserved().Broadcast(Parsed.ServerTime);
 			}
 
 			if (OnDone)

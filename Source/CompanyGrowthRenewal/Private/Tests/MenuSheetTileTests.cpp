@@ -2,6 +2,7 @@
 
 #include "Misc/AutomationTest.h"
 #include "UI/Element/Buttons/MenuSheetTileWidget.h"
+#include "CommonTextBlock.h"
 #include "Components/Image.h"
 #include "UObject/UnrealType.h"
 
@@ -46,6 +47,14 @@ bool FMenuSheetTileBindingContractTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("LockedIconImage 에 BindWidget 메타(필수)"), LockedIconProperty && LockedIconProperty->HasMetaData(TEXT("BindWidget"))
 		&& !LockedIconProperty->HasMetaData(TEXT("BindWidgetOptional")));
 #endif
+	// 잠금 칸 이름 사본 ― WBP 에서 빠지면 잠금 면이 이름을 통째로 가린다
+	const FObjectProperty* LockNameProperty = FindFProperty<FObjectProperty>(C, TEXT("LockNameText"));
+	TestTrue(TEXT("LockNameText 가 UCommonTextBlock 객체 속성"),
+		LockNameProperty && LockNameProperty->PropertyClass && LockNameProperty->PropertyClass->IsChildOf(UCommonTextBlock::StaticClass()));
+#if WITH_EDITORONLY_DATA
+	TestTrue(TEXT("LockNameText 에 BindWidget 메타(필수)"), LockNameProperty && LockNameProperty->HasMetaData(TEXT("BindWidget"))
+		&& !LockNameProperty->HasMetaData(TEXT("BindWidgetOptional")));
+#endif
 	return true;
 }
 
@@ -81,10 +90,12 @@ namespace MenuSheetTileRender
 	static constexpr double BadgeOverhangMin = 4.0, BadgeOverhangMax = 8.0;
 	// 타일보다 큰 렌더 타깃 ― 타일 밖으로 걸친 부분이 타깃 가장자리에서 잘리지 않게
 	static constexpr int32 FramePad = 16;
-	static constexpr int32 HiddenInkMaxPixels = 3;
-	// 자물쇠 상자 왼쪽 위 (타일 기준). 정사각 = 목업 .lockb 보이는 금빛 자리(2026-10-21 실측 −7, −9) · 가로 = Task 3 룰링(받침 오른쪽 아래 옆)
-	static const FVector2D SquareLockTopLeft(127.5, 71.0);
-	static const FVector2D WideLockTopLeft(104.0, 74.0);
+	// 잠금 칸 = 「자물쇠 + 조건」 줄이 이름 바로 위(사용자 2026-10-29). 두 줄 잉크가 붙어 한 덩어리로 읽히지 않을 최소 틈
+	static constexpr double ReasonNameInkGapMin = 3.0;
+	// 자물쇠는 조건 글자와 한 줄 ― 세로 가운데 차이 허용
+	static constexpr double LockReasonCenterTolerance = 3.0;
+	// 가로 칸 두 줄 묶음의 세로 가운데 ≈ 받침 가운데
+	static constexpr double WideStackCenterTolerance = 6.0;
 	// 잠금 회색 글리프 ― 흰 글리프 속(휘도 >= 230) 이 잠금 시 0.40~0.75 배·무채색, 회색 칸 수 <= 속 × 1.6 (회색 사각이면 실패)
 	static constexpr double GlyphCoreLuma = 230.0;
 	static constexpr int32 GlyphMinCore = 50;
@@ -94,9 +105,9 @@ namespace MenuSheetTileRender
 		TEXT("AttendanceTile"), TEXT("QuestTile"), TEXT("EventTile"),
 		TEXT("MailboxTile"), TEXT("AchievementTile"), TEXT("CodexTile"),
 		TEXT("NoticeTile"), TEXT("RankingTile"), TEXT("ProfileTile"),
-		TEXT("SkylineTile"), TEXT("FusionTile") };
+		TEXT("SkylineTile"), TEXT("RerunTile") };
 	// 「도전」 묶음만 가로 타일에 앉는다 (설계서 목표 6)
-	static bool IsWideTile(const FString& Name) { return Name == TEXT("SkylineTile") || Name == TEXT("FusionTile"); }
+	static bool IsWideTile(const FString& Name) { return Name == TEXT("SkylineTile") || Name == TEXT("RerunTile"); }
 
 	static FString CaptureDirectory()
 	{
@@ -115,10 +126,18 @@ namespace MenuSheetTileRender
 		return P.A >= LiveOpsRenderTestUtils::InkOpaqueAlpha && P.R >= 140 && P.R >= P.G && P.R - P.B >= 45;
 	}
 
+	// 잠금 회색 글리프 = 흰 글리프 × 0.6 (휘도 110~200 · 무채색) ― 어두운 받침 · 잠금 면은 휘도가 낮아 안 걸린다
+	static bool IsGreyGlyph(const FColor& P)
+	{
+		const double Luma = LiveOpsRenderTestUtils::Luma(P.R, P.G, P.B);
+		return P.A >= 250 && Luma >= 110.0 && Luma <= 200.0 && FMath::Max3(P.R, P.G, P.B) - FMath::Min3(P.R, P.G, P.B) <= 20;
+	}
+
 	struct FInkScan
 	{
 		int32 Count = 0;
 		int32 MinX = TNumericLimits<int32>::Max(), MaxX = TNumericLimits<int32>::Lowest();
+		int32 MinY = TNumericLimits<int32>::Max(), MaxY = TNumericLimits<int32>::Lowest();
 	};
 
 	// Exclude 상자 안은 세지 않는다 ― 자물쇠의 밝은 고리가 이름 자리 모서리에 걸칠 수 있다
@@ -142,6 +161,8 @@ namespace MenuSheetTileRender
 					++Out.Count;
 					Out.MinX = FMath::Min(Out.MinX, X);
 					Out.MaxX = FMath::Max(Out.MaxX, X);
+					Out.MinY = FMath::Min(Out.MinY, Y);
+					Out.MaxY = FMath::Max(Out.MaxY, Y);
 				}
 			}
 		}
@@ -367,7 +388,7 @@ bool FMenuSheetTileSquareLabelFitsTest::RunTest(const FString& Parameters)
 			*Label.Key, *Label.Value.ToString(), Desired, Usable, *BoxText(LabelBox), Ink.Count, Ink.MinX, Ink.MaxX);
 		TestTrue(FString::Printf(TEXT("%s 라벨 상자 측정"), *Label.Key), HasArea(LabelBox) && Desired > 1.0);
 		TestTrue(FString::Printf(TEXT("%s 라벨 잉크가 보인다 (%d)"), *Label.Key, Ink.Count), Ink.Count >= InkMinPixels);
-		// 정사각 칸에 앉는 9개는 줄이지 않고 그대로 들어가야 한다. 「도전」 2개는 가로 타일 몫이라 여기선 축소 안전망(ScaleBox)이 받는지만 본다
+		// 정사각 칸에 앉는 9개는 줄이지 않고 그대로 들어가야 한다. 「도전」 칸은 가로 타일 몫이라 여기선 축소 안전망(ScaleBox)이 받는지만 본다
 		if (!bWide)
 		{
 			TestTrue(FString::Printf(TEXT("%s desired 폭 %.1f <= 안쪽 폭 − 16 = %.1f"), *Label.Key, Desired, Usable), Desired <= Usable);
@@ -445,10 +466,11 @@ bool FMenuSheetTileAllLockReasonsFitTest::RunTest(const FString& Parameters)
 		Square.Tile->SetLocked(true, Reason);
 		const bool bSquareDrawn = Square.Draw(Image);
 		const double SquareUsable = SquareSize.X - 2.0 * (RimPx + LabelSideBreath);
-		const double SquareDesired = Square.DesiredWidth(TEXT("LockReasonText"));
+		// 자물쇠 + 틈 + 조건 한 줄이 이름 자리 폭 안에 든다
+		const double SquareDesired = Square.DesiredWidth(TEXT("LockReasonRow"));
 		const FWidgetBox SquareReason = Square.Box(TEXT("LockReasonText"));
 		TestTrue(FString::Printf(TEXT("정사각 '%s' 사유 측정"), *Reason.ToString()), bSquareDrawn && HasArea(SquareReason));
-		TestTrue(FString::Printf(TEXT("정사각 '%s' 사유 폭 %.1f <= 이름 자리 %.1f"), *Reason.ToString(), SquareDesired, SquareUsable),
+		TestTrue(FString::Printf(TEXT("정사각 '%s' 자물쇠+사유 폭 %.1f <= 이름 자리 %.1f"), *Reason.ToString(), SquareDesired, SquareUsable),
 			SquareDesired > 1.0 && SquareDesired <= SquareUsable);
 
 		Wide.Tile->SetLocked(true, Reason);
@@ -479,22 +501,31 @@ bool FMenuSheetTileLockedWideLayoutTest::RunTest(const FString& Parameters)
 	{
 		return false;
 	}
-	// 초반 기본 화면 = 가로 두 칸 모두 이 문구로 잠겨 있다 (DT_MenuUnlock Skyline/Fusion)
-	Rig.Tile->SetLocked(true, FText::FromString(TEXT("본사 Lv.2")));
+	// 초반 기본 화면 = 가로 칸이 이 문구로 잠겨 있다 (DT_MenuUnlock SkylineTile). 이름 사본은 라벨을 옮기므로 라벨을 먼저 넣는다
+	Rig.Tile->SetButtonText(FText::FromString(TEXT("스카이라인")));
+	Rig.Tile->SetLocked(true, FText::FromString(TEXT("본사 Lv.5")));
 	FImage Image;
 	TestTrue(TEXT("잠금 가로 타일 렌더"), Rig.Draw(Image));
 	const FWidgetBox Lock = Rig.Box(TEXT("LockIcon"));
 	const FWidgetBox Reason = Rig.Box(TEXT("LockReasonText"));
+	const FWidgetBox Name = Rig.Box(TEXT("LockNameScale"));
 	const FWidgetBox Medallion = Rig.Box(TEXT("MedallionImage"));
 	const FWidgetBox Locked = Rig.Box(TEXT("LockedMedallion"));
-	UE_LOG(LogTemp, Display, TEXT("MenuSheetTile locked wide lock=%s reason=%s medallion=%s locked_medallion=%s"),
-		*BoxText(Lock), *BoxText(Reason), *BoxText(Medallion), *BoxText(Locked));
+	UE_LOG(LogTemp, Display, TEXT("MenuSheetTile locked wide lock=%s reason=%s name=%s medallion=%s locked_medallion=%s"),
+		*BoxText(Lock), *BoxText(Reason), *BoxText(Name), *BoxText(Medallion), *BoxText(Locked));
 	// 크기 0 이면 아래 비겹침 단언이 공허하게 통과한다 ― 먼저 막는다
-	TestTrue(TEXT("자물쇠·사유·받침 상자에 면적이 있다"), HasArea(Lock) && HasArea(Reason) && HasArea(Medallion));
+	TestTrue(TEXT("자물쇠·사유·이름·받침 상자에 면적이 있다"), HasArea(Lock) && HasArea(Reason) && HasArea(Name) && HasArea(Medallion));
 	TestFalse(TEXT("자물쇠 ∩ 사유 = 없음"), Overlaps(Lock, Reason));
 	TestFalse(TEXT("자물쇠 ∩ 받침 = 없음"), Overlaps(Lock, Medallion));
 	TestFalse(TEXT("사유 ∩ 받침 = 없음"), Overlaps(Reason, Medallion));
-	for (const FWidgetBox* Box : { &Lock, &Reason, &Medallion })
+	TestFalse(TEXT("이름 ∩ 받침 = 없음"), Overlaps(Name, Medallion));
+	TestTrue(FString::Printf(TEXT("조건 줄이 이름 위 (사유 위 %.1f < 이름 위 %.1f)"), Reason.Top, Name.Top), Reason.Top < Name.Top);
+	TestTrue(FString::Printf(TEXT("자물쇠와 이름이 같은 왼쪽 줄 (%.1f vs %.1f)"), Lock.Left, Name.Left), FMath::Abs(Lock.Left - Name.Left) <= 1.0);
+	const double StackCenter = 0.5 * (FMath::Min(Lock.Top, Reason.Top) + Name.Bottom());
+	const double MedallionCenter = Medallion.Top + 0.5 * Medallion.Height;
+	TestTrue(FString::Printf(TEXT("두 줄 묶음 세로 가운데 %.1f ≈ 받침 가운데 %.1f (±%.0f)"), StackCenter, MedallionCenter, WideStackCenterTolerance),
+		FMath::Abs(StackCenter - MedallionCenter) <= WideStackCenterTolerance);
+	for (const FWidgetBox* Box : { &Lock, &Reason, &Name, &Medallion })
 	{
 		TestTrue(FString::Printf(TEXT("%s 가 타일 %dx%d 안"), *BoxText(*Box), WideSize.X, WideSize.Y),
 			Box->Left >= -BoxTolerance && Box->Top >= -BoxTolerance
@@ -506,10 +537,11 @@ bool FMenuSheetTileLockedWideLayoutTest::RunTest(const FString& Parameters)
 	return true;
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMenuSheetTileLockHidesLabelTest, "CGR.LiveOps.MenuSheetTile.Layout.LockHidesLabel",
+// 사용자 2026-10-29: 잠겨도 원래 이름은 그대로 두고, 그 위에 「자물쇠 + 조건」 한 줄 (이름 자리를 조건으로 바꾸던 2026-10-21 안 대체)
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMenuSheetTileLockKeepsLabelTest, "CGR.LiveOps.MenuSheetTile.Layout.LockKeepsLabel",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
 
-bool FMenuSheetTileLockHidesLabelTest::RunTest(const FString& Parameters)
+bool FMenuSheetTileLockKeepsLabelTest::RunTest(const FString& Parameters)
 {
 	using namespace MenuSheetTileRender;
 	struct FCase { const TCHAR* ClassPath; FIntPoint Size; const TCHAR* Label; const TCHAR* Prefix; };
@@ -527,42 +559,78 @@ bool FMenuSheetTileLockHidesLabelTest::RunTest(const FString& Parameters)
 		Rig.Tile->SetButtonText(FText::FromString(Case.Label));
 		FImage Open, Closed;
 		const bool bOpen = Rig.Draw(Open);
-		const FWidgetBox NameZone = Inflate(Rig.Box(TEXT("LabelTextScale")), 2.0);
+		const FWidgetBox OpenName = Rig.Box(TEXT("LabelTextScale"));
+		const FInkScan OpenLabel = ScanInk(Open, Inflate(OpenName, 2.0), IsWhiteInk);
 		Rig.Tile->SetLocked(true, FText::FromString(TEXT("본사 Lv.2")));
 		const bool bClosed = Rig.Draw(Closed);
-		const FWidgetBox Lock = Rig.Box(TEXT("LockIcon"));
 		SaveCapture(Open, *FString::Printf(TEXT("%s_normal.png"), Case.Prefix));
 		SaveCapture(Closed, *FString::Printf(TEXT("%s_locked.png"), Case.Prefix));
 
-		const FInkScan OpenLabel = ScanInk(Open, NameZone, IsWhiteInk);
-		const FInkScan ClosedLabel = ScanInk(Closed, NameZone, IsWhiteInk, &Lock);
-		const FInkScan ClosedReason = ScanInk(Closed, NameZone, IsGoldInk, &Lock);
-		UE_LOG(LogTemp, Display, TEXT("MenuSheetTile %s name zone=%s label ink open=%d locked=%d reason ink=%d lock=%s"),
-			Case.Prefix, *BoxText(NameZone), OpenLabel.Count, ClosedLabel.Count, ClosedReason.Count, *BoxText(Lock));
-		TestTrue(FString::Printf(TEXT("%s 렌더 2회"), Case.Prefix), bOpen && bClosed && HasArea(NameZone));
+		const FWidgetBox Lock = Rig.Box(TEXT("LockIcon"));
+		const FWidgetBox ReasonBox = Rig.Box(TEXT("LockReasonText"));
+		const FWidgetBox LockedName = Rig.Box(TEXT("LockNameScale"));
+		const FWidgetBox IconBox = Rig.Box(TEXT("IconImage"));
+		const UCommonTextBlock* NameCopy = Cast<UCommonTextBlock>(Rig.Tile->GetWidgetFromName(TEXT("LockNameText")));
+		// 금빛 조건 칸과 흰 이름 칸은 줄 상자가 살짝 겹친다 ― 잉크 색으로 갈라 잰다(자물쇠 금빛은 뺀다)
+		const FInkScan ClosedName = ScanInk(Closed, Inflate(LockedName, 2.0), IsWhiteInk, &Lock);
+		const FInkScan ClosedReason = ScanInk(Closed, Inflate(ReasonBox, 2.0), IsGoldInk, &Lock);
+		UE_LOG(LogTemp, Display, TEXT("MenuSheetTile %s open name=%s locked name=%s reason=%s lock=%s icon=%s ink open=%d name=%d(y %d..%d) reason=%d(y %d..%d)"),
+			Case.Prefix, *BoxText(OpenName), *BoxText(LockedName), *BoxText(ReasonBox), *BoxText(Lock), *BoxText(IconBox),
+			OpenLabel.Count, ClosedName.Count, ClosedName.MinY, ClosedName.MaxY, ClosedReason.Count, ClosedReason.MinY, ClosedReason.MaxY);
+		TestTrue(FString::Printf(TEXT("%s 렌더 2회 + 상자 면적"), Case.Prefix), bOpen && bClosed && HasArea(OpenName)
+			&& HasArea(LockedName) && HasArea(ReasonBox) && HasArea(Lock) && HasArea(IconBox));
 		TestTrue(FString::Printf(TEXT("%s 평상시 이름 잉크 %d >= %d"), Case.Prefix, OpenLabel.Count, InkMinPixels),
 			OpenLabel.Count >= InkMinPixels);
-		TestTrue(FString::Printf(TEXT("%s 잠금 시 이름 잉크 %d <= %d"), Case.Prefix, ClosedLabel.Count, HiddenInkMaxPixels),
-			ClosedLabel.Count <= HiddenInkMaxPixels);
-		TestTrue(FString::Printf(TEXT("%s 잠금 시 사유 금빛 잉크 %d >= %d"), Case.Prefix, ClosedReason.Count, InkMinPixels),
-			ClosedReason.Count >= InkMinPixels);
 
-		// 자물쇠는 잠금 레이어(아이콘 위)에 있어 아이콘 모서리에 걸쳐도 보인다 ― 타일 안 · 아이콘 가운데는 비우고 · 사유 밖 · 정해진 자리
-		const FWidgetBox IconBox = Rig.Box(TEXT("IconImage"));
-		const FWidgetBox ReasonBox = Rig.Box(TEXT("LockReasonText"));
+		// 이름 = 원래 이름 그대로
+		TestTrue(FString::Printf(TEXT("%s 잠금 이름 사본 = '%s' (실제 '%s')"), Case.Prefix, Case.Label,
+			NameCopy ? *NameCopy->GetText().ToString() : TEXT("null")), NameCopy && NameCopy->GetText().ToString() == Case.Label);
+		TestTrue(FString::Printf(TEXT("%s 잠금 시 이름 흰 잉크 %d >= %d"), Case.Prefix, ClosedName.Count, InkMinPixels),
+			ClosedName.Count >= InkMinPixels);
+		TestTrue(FString::Printf(TEXT("%s 잠금 시 조건 금빛 잉크 %d >= %d"), Case.Prefix, ClosedReason.Count, InkMinPixels),
+			ClosedReason.Count >= InkMinPixels);
+		// 조건 줄은 이름 바로 위 ― 금빛 잉크 아래 끝과 흰 잉크 위 끝 사이에 틈
+		TestTrue(FString::Printf(TEXT("%s 조건 잉크 아래 %d + %.0f <= 이름 잉크 위 %d"), Case.Prefix, ClosedReason.MaxY,
+			ReasonNameInkGapMin, ClosedName.MinY), ClosedReason.Count > 0 && ClosedName.Count > 0
+			&& ClosedReason.MaxY + ReasonNameInkGapMin <= ClosedName.MinY);
+		// 조건 글자는 받침 아래 끝에 걸쳐도 되지만 회색 아이콘 그림은 가리지 않는다 ― 아이콘 상자가 아니라 그림 잉크로 잰다
+		const FInkScan Glyph = ScanInk(Closed, IconBox, IsGreyGlyph);
+		if (Case.ClassPath == SquareClassPath)
+		{
+			TestTrue(FString::Printf(TEXT("%s 조건 잉크 위 %d > 회색 아이콘 잉크 아래 %d"), Case.Prefix, ClosedReason.MinY, Glyph.MaxY),
+				ClosedReason.Count > 0 && Glyph.Count > 0 && ClosedReason.MinY > Glyph.MaxY);
+		}
+		else
+		{
+			TestTrue(FString::Printf(TEXT("%s 조건 잉크 왼쪽 %d > 회색 아이콘 잉크 오른쪽 %d"), Case.Prefix, ClosedReason.MinX, Glyph.MaxX),
+				ClosedReason.Count > 0 && Glyph.Count > 0 && ClosedReason.MinX > Glyph.MaxX);
+		}
+		if (Case.ClassPath == SquareClassPath)
+		{
+			// 정사각은 이름이 잠겨도 제자리 ― 같은 줄 옆 칸 이름과 높이가 맞는다
+			TestTrue(FString::Printf(TEXT("%s 잠금 이름 %s == 평상시 이름 %s (±1)"), Case.Prefix, *BoxText(LockedName), *BoxText(OpenName)),
+				FMath::Abs(LockedName.Top - OpenName.Top) <= 1.0 && FMath::Abs(LockedName.Height - OpenName.Height) <= 1.0
+				&& FMath::Abs((LockedName.Left + 0.5 * LockedName.Width) - (OpenName.Left + 0.5 * OpenName.Width)) <= 1.0);
+		}
+		else
+		{
+			TestTrue(FString::Printf(TEXT("%s 잠금 이름 왼쪽 %.1f == 평상시 이름 왼쪽 %.1f (±1)"), Case.Prefix, LockedName.Left, OpenName.Left),
+				FMath::Abs(LockedName.Left - OpenName.Left) <= 1.0);
+		}
+
+		// 자물쇠 = 조건 글자 앞, 같은 줄 ― 타일 안 · 아이콘 가운데 비움 · 사유와 안 겹침
 		const FVector2D IconCenter(IconBox.Left + 0.5 * IconBox.Width, IconBox.Top + 0.5 * IconBox.Height);
-		const FVector2D ExpectedLock = Case.ClassPath == SquareClassPath ? SquareLockTopLeft : WideLockTopLeft;
-		TestTrue(FString::Printf(TEXT("%s 자물쇠 자리 (%.1f,%.1f) == (%.1f,%.1f) ±1"), Case.Prefix, Lock.Left, Lock.Top,
-			ExpectedLock.X, ExpectedLock.Y), HasArea(Lock) && FMath::Abs(Lock.Left - ExpectedLock.X) <= 1.0
-			&& FMath::Abs(Lock.Top - ExpectedLock.Y) <= 1.0);
 		TestTrue(FString::Printf(TEXT("%s 자물쇠 %s 가 타일 %dx%d 안"), Case.Prefix, *BoxText(Lock), Case.Size.X, Case.Size.Y),
-			HasArea(Lock) && Lock.Left >= -BoxTolerance && Lock.Top >= -BoxTolerance
+			Lock.Left >= RimPx - BoxTolerance && Lock.Top >= -BoxTolerance
 			&& Lock.Right() <= Case.Size.X - RimPx + BoxTolerance && Lock.Bottom() <= Case.Size.Y + BoxTolerance);
 		TestTrue(FString::Printf(TEXT("%s 자물쇠 %s 가 아이콘 가운데 (%.1f,%.1f) 를 가리지 않는다"), Case.Prefix, *BoxText(Lock),
-			IconCenter.X, IconCenter.Y), HasArea(IconBox) && !(IconCenter.X >= Lock.Left && IconCenter.X <= Lock.Right()
+			IconCenter.X, IconCenter.Y), !(IconCenter.X >= Lock.Left && IconCenter.X <= Lock.Right()
 			&& IconCenter.Y >= Lock.Top && IconCenter.Y <= Lock.Bottom()));
-		TestTrue(FString::Printf(TEXT("%s 자물쇠 %s ∩ 사유 %s = 없음"), Case.Prefix, *BoxText(Lock), *BoxText(ReasonBox)),
-			HasArea(ReasonBox) && !Overlaps(Lock, ReasonBox));
+		TestTrue(FString::Printf(TEXT("%s 자물쇠 오른쪽 %.1f + %.0f <= 사유 왼쪽 %.1f"), Case.Prefix, Lock.Right(), LockReasonGap,
+			ReasonBox.Left), Lock.Right() + LockReasonGap <= ReasonBox.Left + BoxTolerance);
+		TestTrue(FString::Printf(TEXT("%s 자물쇠 세로 가운데 %.1f ≈ 사유 세로 가운데 %.1f (±%.0f)"), Case.Prefix,
+			Lock.Top + 0.5 * Lock.Height, ReasonBox.Top + 0.5 * ReasonBox.Height, LockReasonCenterTolerance),
+			FMath::Abs((Lock.Top + 0.5 * Lock.Height) - (ReasonBox.Top + 0.5 * ReasonBox.Height)) <= LockReasonCenterTolerance);
 	}
 	return true;
 }

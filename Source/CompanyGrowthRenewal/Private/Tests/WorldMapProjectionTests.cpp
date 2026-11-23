@@ -9,7 +9,7 @@
 
 namespace
 {
-	// 서수는 세이브에, 이름은 DT RowName 매핑에 쓰인다 — 12행 전부가 계약이다.
+	// 서수는 세이브에, 이름은 DT RowName 매핑에 쓰인다 — 11행 전부가 계약이다.
 	// 양 끝점과 개수만 고정하면 중간 스왑(China<->Japan)이 그대로 통과한다.
 	struct FCountryTypeContractRow
 	{
@@ -30,7 +30,6 @@ namespace
 		{ ECountryType::Canada,      TEXT("Canada")      },
 		{ ECountryType::Brazil,      TEXT("Brazil")      },
 		{ ECountryType::Saudi,       TEXT("Saudi")       },
-		{ ECountryType::Singapore,   TEXT("Singapore")   }
 	};
 
 	constexpr int32 NumContractRows = static_cast<int32>(UE_ARRAY_COUNT(CountryTypeContract));
@@ -45,24 +44,23 @@ namespace
 		EMedallionAnchor LabelSide;
 		// 위경도 투영 대신 판 좌표를 직접 쓰는 국가. (0,0) = 투영값 사용.
 		FVector2D AnchorOverride = FVector2D::ZeroVector;
+		FVector2D MarkerOffset = FVector2D::ZeroVector;
 	};
 
-	// 독일·호주는 2026-09-26 에 뒤집었다 ― 수요 닷이 라벨판 안으로 들어오며 판이 70.5 -> 122.5px 로
-	// 자라 판 가장자리를 9.3px 넘쳤다(2304 실측). 뒤집으니 최소 여유 +12.5px · 판↔판·판↔원반 겹침 0.
 	// 미국·캐나다는 시설 미니어처가 커져 투영 위치에서 서로 겹치므로 판 좌표를 직접 둔다(디오라마 설계 §지도 위치).
+	// 라벨은 모두 아래에 두고, 한국·일본의 모형 오프셋은 지도 위치와 독립적으로 유지한다.
 	const FCountryContract CountryContract[] =
 	{
 		{ TEXT("USA"),         -98.0,  40.0, EMedallionAnchor::Bottom, FVector2D(0.178, 0.37) },
-		{ TEXT("Canada"),     -115.0,  48.0, EMedallionAnchor::Top,    FVector2D(0.07,  0.15) },
+		{ TEXT("Canada"),     -115.0,  48.0, EMedallionAnchor::Bottom, FVector2D(0.07,  0.15) },
 		{ TEXT("Brazil"),      -51.0, -11.0, EMedallionAnchor::Bottom },
 		{ TEXT("Germany"),      10.0,  51.0, EMedallionAnchor::Bottom },
-		{ TEXT("SouthAfrica"),  25.0, -30.0, EMedallionAnchor::Right  },
+		{ TEXT("SouthAfrica"),  25.0, -30.0, EMedallionAnchor::Bottom },
 		{ TEXT("Saudi"),        46.0,  23.0, EMedallionAnchor::Bottom },
 		{ TEXT("China"),       101.0,  35.0, EMedallionAnchor::Bottom },
-		{ TEXT("Singapore"),   104.0,   0.0, EMedallionAnchor::Bottom },
-		{ TEXT("Korea"),       126.0,  39.0, EMedallionAnchor::Top    },
-		{ TEXT("Japan"),       145.0,  34.0, EMedallionAnchor::Bottom },
-		{ TEXT("Australia"),   134.0, -25.0, EMedallionAnchor::Top    }
+		{ TEXT("Korea"),       127.5,  36.0, EMedallionAnchor::Bottom, FVector2D::ZeroVector, FVector2D(0.0, -0.22) },
+		{ TEXT("Japan"),       138.0,  37.0, EMedallionAnchor::Bottom, FVector2D::ZeroVector, FVector2D(0.0, 0.18) },
+		{ TEXT("Australia"),   134.0, -25.0, EMedallionAnchor::Bottom }
 	};
 
 	constexpr int32 NumCountryContract = static_cast<int32>(UE_ARRAY_COUNT(CountryContract));
@@ -109,9 +107,9 @@ bool FWorldMapCountryTypeEnumTest::RunTest(const FString& Parameters)
 	}
 
 	// 계약 표를 줄이면 개수 단언도 같이 줄어 통과하므로 리터럴로 따로 못 박는다
-	TestEqual(TEXT("계약 표가 12행"), NumContractRows, 12);
-	// NumEnums 는 _MAX 를 포함하므로 12 + 1
-	TestEqual(TEXT("11 countries + None"), E->NumEnums() - 1, NumContractRows);
+	TestEqual(TEXT("계약 표가 11행"), NumContractRows, 11);
+	// NumEnums 는 _MAX 를 포함하므로 11 + 1
+	TestEqual(TEXT("10 countries + None"), E->NumEnums() - 1, NumContractRows);
 	if (E->NumEnums() - 1 != NumContractRows)
 	{
 		return false; // 개수가 어긋난 채 인덱스로 훑으면 엉뚱한 행끼리 비교된다
@@ -163,10 +161,10 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWorldMapMedallionSeparationTest,
 bool FWorldMapMedallionSeparationTest::RunTest(const FString& Parameters)
 {
 	// 좌표는 파일 상단 CountryContract 한 벌만 쓴다 ― 여기에 두 번째 사본을 두면 DT 와 어긋나도 아무도 모른다.
-	TestEqual(TEXT("11 countries"), NumCountryContract, 11);
+	TestEqual(TEXT("10 countries"), NumCountryContract, 10);
 
-	// ★ 아래 55쌍 단언은 "충분히 떨어졌는가" 만 보므로 거리를 부풀리는 버그를 못 잡는다.
-	//   그래서 거리 계산 자체를 먼저 못 박는다 ― AspectRatio 나눗셈이 빠지면 세로가 2.459배로 부풀고 55쌍은 전부 통과한다.
+	// ★ 아래 45쌍 단언은 "충분히 떨어졌는가" 만 보므로 거리를 부풀리는 버그를 못 잡는다.
+	//   그래서 거리 계산 자체를 먼저 못 박는다 ― AspectRatio 나눗셈이 빠지면 세로가 2.459배로 부풀고 45쌍은 전부 통과한다.
 	const FVector2D VertTop    = FWorldMapProjection::ToAnchor(100.0, 40.0);
 	const FVector2D VertBottom = FWorldMapProjection::ToAnchor(100.0, 10.0);
 	TestEqual(TEXT("vertical distance is divided by AspectRatio"),
@@ -182,13 +180,13 @@ bool FWorldMapMedallionSeparationTest::RunTest(const FString& Parameters)
 
 	for (int32 i = 0; i < NumCountryContract; ++i)
 	{
-		const FVector2D A = ContractAnchor(CountryContract[i]);
+		const FVector2D A = ContractAnchor(CountryContract[i]) + CountryContract[i].MarkerOffset;
 		TestTrue(FString::Printf(TEXT("%s in board"), CountryContract[i].RowName),
 				 A.X >= 0.0 && A.X <= 1.0 && A.Y >= 0.0 && A.Y <= 1.0);
 
 		for (int32 j = i + 1; j < NumCountryContract; ++j)
 		{
-			const FVector2D B = ContractAnchor(CountryContract[j]);
+			const FVector2D B = ContractAnchor(CountryContract[j]) + CountryContract[j].MarkerOffset;
 			const double D = FWorldMapProjection::AnchorDistance(A, B);
 			TestTrue(FString::Printf(TEXT("%s<->%s sep %.4f >= %.4f"),
 						CountryContract[i].RowName, CountryContract[j].RowName, D, FWorldMapProjection::MinSeparation),
@@ -218,7 +216,7 @@ bool FWorldMapUnsetAnchorTest::RunTest(const FString& Parameters)
 	return true;
 }
 
-// ★ 런타임이 읽는 것은 DT 의 MapAnchor 뿐이다. 위 55쌍 테스트는 계약 표의 위경도만 보므로
+// ★ 런타임이 읽는 것은 DT 의 MapAnchor 뿐이다. 위 45쌍 테스트는 계약 표의 위경도만 보므로
 //    DT 에 한 자리 오타(0.886667 -> 0.88667)가 들어가도 초록이고 화면에서만 겹친다.
 //    그래서 여기서는 "떨어졌는가"가 아니라 "계약값과 같은가"를 RowName 키로 대조한다 ―
 //    판 범위(0~1) 검사로는 0.05 든 0.95 든 똑같이 통과해 두 국가가 통째로 맞바뀐 것도 못 본다.
@@ -295,6 +293,10 @@ bool FWorldMapDataTableAnchorTest::RunTest(const FString& Parameters)
 		TestTrue(*FString::Printf(TEXT("%s LabelSide (실측 %s / 기대 %s)"),
 					*RowLabel, MedallionAnchorName(InfoRow->LabelSide), MedallionAnchorName(Spec.LabelSide)),
 				 InfoRow->LabelSide == Spec.LabelSide);
+		TestTrue(*FString::Printf(TEXT("%s LabelOffset는 원점"), *RowLabel),
+			InfoRow->LabelOffset.Equals(FVector2D::ZeroVector, 1e-6));
+		TestTrue(*FString::Printf(TEXT("%s 모형 오프셋 유지"), *RowLabel),
+			InfoRow->MapMarkerOffset.Equals(Spec.MarkerOffset, 1e-6));
 
 		// (4) 영역 마스크 ― 텍스처가 아직 없어 null 이 정상이므로 로드가 아니라 경로 문자열을 본다
 		const FString MaskPath = InfoRow->RegionMask.ToSoftObjectPath().ToString();
@@ -313,7 +315,7 @@ bool FWorldMapDataTableAnchorTest::RunTest(const FString& Parameters)
 
 		FAnchorEntry Collected;
 		Collected.Country = RowLabel;
-		Collected.Anchor = InfoRow->MapAnchor;
+		Collected.Anchor = InfoRow->MapAnchor + InfoRow->MapMarkerOffset;
 		AnchorEntries.Add(Collected);
 	}
 
@@ -332,9 +334,9 @@ bool FWorldMapDataTableAnchorTest::RunTest(const FString& Parameters)
 	}
 
 	const int32 NumAnchorRows = AnchorEntries.Num();
-	TestEqual(TEXT("DT_CountryInfo 유효 행 11개"), NumAnchorRows, 11);
+	TestEqual(TEXT("DT_CountryInfo 유효 행 10개"), NumAnchorRows, 10);
 	// 중복이면 TMap 으로 접힐 때 한 국가가 통째로 사라진다 (행 수는 11 그대로라 개수만으로는 안 잡힌다)
-	TestEqual(TEXT("CountryType 이 서로 다른 None 아닌 값 11개"), SeenTypes.Num(), 11);
+	TestEqual(TEXT("CountryType 이 서로 다른 None 아닌 값 10개"), SeenTypes.Num(), 10);
 
 	for (int32 FirstIdx = 0; FirstIdx < NumAnchorRows; ++FirstIdx)
 	{

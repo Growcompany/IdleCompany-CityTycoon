@@ -54,20 +54,22 @@ bool FCGROfficeRecruitSeatCardPoseTest::RunTest(const FString& Parameters)
 			const FVector2D DeskB(Viewport.X * 0.60f, Viewport.Y * 0.80f);
 			const FCardPose A = SeatCardPose(Viewport, DeskA, true, CanvasScale);
 			const FCardPose B = SeatCardPose(Viewport, DeskB, true, CanvasScale);
-			const FVector2D Size(CardW * A.Scale / CanvasScale.X, CardH * A.Scale / CanvasScale.Y);
+			const float Angle = FMath::DegreesToRadians(SeatCardMaxRockDegrees);
+			const FVector2D RockSize((CardW * FMath::Cos(Angle) + CardH * FMath::Sin(Angle)) * A.Scale / CanvasScale.X,
+				(CardH * FMath::Cos(Angle) + CardW * FMath::Sin(Angle)) * A.Scale / CanvasScale.Y);
 			TestTrue(TEXT("원본 사원증 배율은 양의 유한값"), FMath::IsFinite(A.Scale) && A.Scale > 0.f);
-			TestTrue(TEXT("카드 높이는 화면 28% 이하"), Size.Y <= Viewport.Y * 0.28f + 0.01f);
-			TestTrue(TEXT("카드 폭은 화면 20% 이하"), Size.X <= Viewport.X * 0.20f + 0.01f);
+			TestTrue(TEXT("회전한 카드 높이는 화면 28% 이하"), RockSize.Y <= Viewport.Y * 0.28f + 0.01f);
+			TestTrue(TEXT("회전한 카드 폭은 화면 20% 이하"), RockSize.X <= Viewport.X * 0.20f + 0.01f);
 			TestTrue(TEXT("좌석을 바꾸면 카드 X도 동일하게 이동"), FMath::IsNearlyEqual(B.Center.X - A.Center.X, DeskB.X - DeskA.X, 0.01f));
-			TestTrue(TEXT("책상 위 8px에 카드 아랫변"), FMath::IsNearlyEqual(A.Center.Y + Size.Y * 0.5f, DeskA.Y - 8.f, 0.01f));
+			TestTrue(TEXT("최대 회전의 아랫변이 책상 위 8px"), FMath::IsNearlyEqual(A.Center.Y + RockSize.Y * 0.5f, DeskA.Y - 8.f, 0.01f));
 			for (const FVector2D Seat : { FVector2D(-100.f, -100.f), FVector2D(Viewport.X + 100.f, Viewport.Y + 100.f),
 				FVector2D(0.f, Viewport.Y), FVector2D(Viewport.X, 0.f) })
 			{
 				const FCardPose Edge = SeatCardPose(Viewport, Seat, true, CanvasScale);
-				TestTrue(TEXT("좌석이 화면 밖이어도 카드 왼쪽/오른쪽 안"), Edge.Center.X - Size.X * 0.5f >= Margin - 0.01f
-					&& Edge.Center.X + Size.X * 0.5f <= Viewport.X - Margin + 0.01f);
-				TestTrue(TEXT("좌석이 화면 밖이어도 카드 위/아래 안"), Edge.Center.Y - Size.Y * 0.5f >= Margin - 0.01f
-					&& Edge.Center.Y + Size.Y * 0.5f <= Viewport.Y - Margin + 0.01f);
+				TestTrue(TEXT("좌석이 화면 밖이어도 회전 카드 왼쪽/오른쪽 안"), Edge.Center.X - RockSize.X * 0.5f >= Margin - 0.01f
+					&& Edge.Center.X + RockSize.X * 0.5f <= Viewport.X - Margin + 0.01f);
+				TestTrue(TEXT("좌석이 화면 밖이어도 회전 카드 위/아래 안"), Edge.Center.Y - RockSize.Y * 0.5f >= Margin - 0.01f
+					&& Edge.Center.Y + RockSize.Y * 0.5f <= Viewport.Y - Margin + 0.01f);
 			}
 			const FCardPose Fallback = SeatCardPose(Viewport, FVector2D(-99999.f, 99999.f), false, CanvasScale);
 			TestTrue(TEXT("투영 실패는 화면 중앙"), Fallback.Center.Equals(Viewport * 0.5f, 0.01f));
@@ -178,10 +180,10 @@ bool FCGROfficeRecruitSeatRevealTest::RunTest(const FString& Parameters)
 	TestFalse(TEXT("앞 카드와 0.30초 간격"), CanRevealCard(true, false, 0.29f));
 	TestTrue(TEXT("0.30초가 되면 다음 카드 공개"), CanRevealCard(true, false, 0.30f));
 	TestEqual(TEXT("공개 순간 얼굴은 불투명"), SeatCardOpacity(0.f), 1.f);
-	TestEqual(TEXT("2초가 지나도 불투명"), SeatCardOpacity(2.5f), 1.f);
-	TestEqual(TEXT("3초까지 읽을 수 있음"), SeatCardOpacity(3.f), 1.f);
-	TestTrue(TEXT("읽기 뒤 페이드 진행"), SeatCardOpacity(3.15f) > 0.f && SeatCardOpacity(3.15f) < 1.f);
-	TestEqual(TEXT("3.3초에 사라짐"), SeatCardOpacity(3.3f), 0.f);
+	TestEqual(TEXT("읽기 중에는 불투명"), SeatCardOpacity(1.5f), 1.f);
+	TestEqual(TEXT("2초까지 읽을 수 있음"), SeatCardOpacity(2.f), 1.f);
+	TestTrue(TEXT("읽기 뒤 페이드 진행"), SeatCardOpacity(2.2f) > 0.f && SeatCardOpacity(2.2f) < 1.f);
+	TestEqual(TEXT("2.4초에 사라짐"), SeatCardOpacity(2.4f), 0.f);
 	TestEqual(TEXT("더 지난 뒤에도 사라짐"), SeatCardOpacity(4.f), 0.f);
 	TestTrue(TEXT("공개 배율은 원 크기에 단조 접근"), RevealScale(0.f) < RevealScale(0.5f)
 		&& RevealScale(0.5f) < RevealScale(1.f) && RevealScale(1.f) == 1.f);
@@ -195,16 +197,19 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 
 bool FCGROfficeRecruitSeatRockTest::RunTest(const FString& Parameters)
 {
-	TestTrue(TEXT("좌우 흔들림은 양 방향"), SeatCardRockAt(0.6f, false).Shear.X > 0.f
-		&& SeatCardRockAt(1.8f, false).Shear.X < 0.f);
-	TestTrue(TEXT("정면 텍스트는 뒤집히지 않음"), SeatCardRockAt(0.6f, false).Scale.X > 0.85f
-		&& SeatCardRockAt(1.8f, false).Scale.X > 0.85f);
-	TestTrue(TEXT("종료 시 변환은 정면"), SeatCardRockAt(SeatCardReadDuration + SeatCardFadeDuration, false).IsIdentity());
-	for (int32 Sample = 0; Sample <= 66; ++Sample)
+	TestTrue(TEXT("짧은 좌우 회전 탭"), SeatCardRockAt(0.10f, false).Angle < 0.f
+		&& SeatCardRockAt(0.22f, false).Angle > 0.f
+		&& SeatCardRockAt(0.34f, false).Angle < 0.f);
+	TestTrue(TEXT("첫 동작 뒤 읽기 동안 정면 고정"), SeatCardRockAt(0.62f, false).IsIdentity()
+		&& SeatCardRockAt(1.8f, false).IsIdentity()
+		&& SeatCardRockAt(SeatCardReadDuration, false).IsIdentity());
+	for (int32 Sample = 0; Sample <= 68; ++Sample)
 	{
 		const float Age = Sample * 0.05f;
 		const FWidgetTransform Rock = SeatCardRockAt(Age, false);
-		TestTrue(TEXT("흔들림은 카드 중심에서만 발생"), Rock.Translation.IsNearlyZero() && Rock.Angle == 0.f);
+		TestTrue(TEXT("중심 회전만 하고 전단·비균등 배율 없음"), Rock.Translation.IsNearlyZero()
+			&& Rock.Shear.IsNearlyZero() && Rock.Scale.Equals(FVector2D(1.f, 1.f), 0.0001f));
+		TestTrue(TEXT("최대 회전 6도 이내"), FMath::Abs(Rock.Angle) <= SeatCardMaxRockDegrees + 0.001f);
 		TestTrue(TEXT("모션 줄이기는 흔들림만 끔"), SeatCardRockAt(Age, true).IsIdentity());
 		for (const FVector2D CanvasScale : { FVector2D(1.f, 1.f), FVector2D(0.75f, 1.f), FVector2D(2.f, 0.5f) })
 		{
@@ -229,6 +234,33 @@ bool FCGROfficeRecruitSeatRockTest::RunTest(const FString& Parameters)
 			}
 		}
 	}
+	const FVector2D CardCenter(400.f, 300.f);
+	const FVector2D AssignedSeat(900.f, 500.f);
+	float PreviousProgress = -1.f;
+	float PreviousOpacity = 1.f;
+	float PreviousScale = 1.f;
+	for (int32 Sample = 0; Sample <= 8; ++Sample)
+	{
+		const float Age = SeatCardReadDuration + Sample * SeatCardFadeDuration / 8.f;
+		const float Progress = SeatCardExitProgress(Age);
+		const FVector2D Position = FMath::Lerp(CardCenter, AssignedSeat, Progress);
+		const float Opacity = SeatCardOpacity(Age);
+		const float Scale = FMath::Lerp(1.f, 0.06f, Progress);
+		TestTrue(TEXT("좌석 퇴장은 역주행하지 않음"), Progress >= PreviousProgress
+			&& Position.X >= CardCenter.X && Position.X <= AssignedSeat.X
+			&& Position.Y >= CardCenter.Y && Position.Y <= AssignedSeat.Y);
+		TestTrue(TEXT("축소와 투명도도 단조"), Scale <= PreviousScale + 0.0001f && Scale >= 0.06f - 0.0001f
+			&& Opacity <= PreviousOpacity && Opacity >= 0.f);
+		PreviousProgress = Progress;
+		PreviousOpacity = Opacity;
+		PreviousScale = Scale;
+	}
+	TestTrue(TEXT("읽기 종료에는 원 위치"), FMath::IsNearlyZero(SeatCardExitProgress(SeatCardReadDuration)));
+	TestTrue(TEXT("퇴장 끝은 실제 좌석이며 작은 정배율"),
+		FMath::Lerp(CardCenter, AssignedSeat, SeatCardExitProgress(SeatCardReadDuration + SeatCardFadeDuration)).Equals(AssignedSeat, 0.001f));
+	TestTrue(TEXT("모션 줄이기는 퇴장 중에도 정지·정배율이고 같은 시간에 페이드"),
+		SeatCardRockAt(2.2f, true).IsIdentity() && SeatCardOpacity(2.2f) > 0.f
+		&& SeatCardOpacity(SeatCardReadDuration + SeatCardFadeDuration) == 0.f);
 	return true;
 }
 

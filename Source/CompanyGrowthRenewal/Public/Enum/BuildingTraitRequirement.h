@@ -7,8 +7,8 @@
 
 // 건물 특성 장착 제한
 // None = 모든 건물 장착 가능 (공통)
-// Manufacturing = 제조업 빌딩에만 장착 (Mfg_Conveyor 등 고정값 효과)
-// Project = Operation 페이즈 있는 빌딩에만 장착 (Proj_Plan 등 시간 가산)
+// Manufacturing = 제조업 빌딩에만 장착 (생산 준비 효율)
+// Project = Operation 페이즈 있는 빌딩에만 장착 (운영 수익, 오프라인 수익 등)
 UENUM(BlueprintType)
 enum class EBuildingTraitRequirement : uint8
 {

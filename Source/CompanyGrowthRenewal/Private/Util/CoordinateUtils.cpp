@@ -8,12 +8,25 @@
 #include "Entity/Plot/CityPlotActor.h"
 #include "Table/BuildingData.h"
 
-AMainMapPlayerController* CoordinateUtils::PlayerController = nullptr;
+TWeakObjectPtr<AMainMapPlayerController> CoordinateUtils::PlayerController;
 FVector2D CoordinateUtils::LastTouchEventPosition = FVector2D::ZeroVector;
 
 AMainMapPlayerController* CoordinateUtils::GetPlayerController()
 {
-	return PlayerController;
+	return PlayerController.Get();
+}
+
+void CoordinateUtils::SetPlayerController(AMainMapPlayerController* Controller)
+{
+	PlayerController = Controller;
+}
+
+void CoordinateUtils::ClearPlayerController(const AMainMapPlayerController* Controller)
+{
+	if (!PlayerController.IsValid() || PlayerController.Get() == Controller)
+	{
+		PlayerController.Reset();
+	}
 }
 
 namespace
@@ -113,9 +126,10 @@ namespace
 
 FVector2D CoordinateUtils::GetViewportCenter()
 {
-	auto playerController = GetPlayerController();
+	auto* playerController = GetPlayerController();
+	if (!playerController) return FVector2D::ZeroVector;
 
-	int32 viewportSizeX, viewportSizeY;
+	int32 viewportSizeX = 0, viewportSizeY = 0;
 	playerController->GetViewportSize(viewportSizeX, viewportSizeY);
 
 	FVector2D screenPos;
@@ -216,7 +230,7 @@ bool CoordinateUtils::ProjectTouchToGroundPlane(FVector2D& ScreenPos, FVector& I
 	// 카메라에서 시작해서 매우 먼 거리까지 뻗은 직선 생성
 	FVector end = worldLocation + (worldDirection * 100000.0f);
 
-	// 평면(0,0,0)위의 점과 법선벡터를 등록해서 교차점 계산
+	// 평면(0,0,0)위의 점과 법선벡터를 등록해서 교차점 계산 
 	FVector intersectionLoc = FMath::LinePlaneIntersection(
 		worldLocation, end, FVector(0.f, 0.f, GroundPlaneZ(GetPlayerController())), FVector::UpVector);
 
@@ -231,9 +245,12 @@ bool CoordinateUtils::ProjectTouchToGroundPlane(FVector2D& ScreenPos, FVector& I
 
 bool CoordinateUtils::SingleTouchCheck()
 {
-	float locX, locY;
+	const AMainMapPlayerController* playerController = GetPlayerController();
+	if (!playerController) return true;
+
+	float locX = 0.f, locY = 0.f;
 	bool isCurrentlyTouching = false;
-	GetPlayerController()->GetInputTouchState(ETouchIndex::Touch2, locX, locY, isCurrentlyTouching);
+	playerController->GetInputTouchState(ETouchIndex::Touch2, locX, locY, isCurrentlyTouching);
 
 	return !isCurrentlyTouching;
 }

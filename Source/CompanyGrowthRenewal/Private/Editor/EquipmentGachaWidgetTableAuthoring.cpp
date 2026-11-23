@@ -1,7 +1,7 @@
-// 장비 뽑기 전용 창 행을 DT_WidgetClass 에 넣고 구 채용 패널 행을 뺀다 (에디터 전용 콘솔 명령).
+// 장비 뽑기 전용 창 행을 DT_WidgetClass 에 넣는다 (에디터 전용 콘솔 명령).
 //
 // 왜 파이썬이 아닌가: 이 표의 JSON 왕복은 전체 교체라 이름이 폐기된 raw enum 행이 0 으로 정규화돼 죽는다.
-// 대상 두 행만 AddRow/RemoveRow 하고 나머지는 구조체 비교로 불변을 증명한다 (TripWidgetTableAuthoring 과 같은 계약).
+// 대상 행만 AddRow 하고 나머지는 구조체 비교로 불변을 증명한다 (TripWidgetTableAuthoring 과 같은 계약).
 //
 //   CGR.EquipmentGacha.RegisterWidgets
 //
@@ -32,8 +32,6 @@ namespace CGREquipmentGachaWidgetTableAuthoring
 	static const TCHAR* PanelRowName = TEXT("EquipmentGachaPanelWidget");
 	static const TCHAR* PanelClassPath =
 		TEXT("/Game/CompanyGrowth/UI/Panels/OfficeMap/UI_EquipmentGachaPanel.UI_EquipmentGachaPanel_C");
-	static const TCHAR* RetiredRowName = TEXT("OfficeRecruitmentPanelWidget");
-	static const TCHAR* RetiredClassMarker = TEXT("UI_OfficeRecuritmentLayer");
 
 	static bool WriteReport(const TSharedRef<FJsonObject>& Report, const FString& Filename)
 	{
@@ -72,6 +70,12 @@ namespace CGREquipmentGachaWidgetTableAuthoring
 			Report->SetStringField(TEXT("error"), TEXT("table_not_found"));
 			return;
 		}
+		// 이 에디터에 남은 미저장 편집(다른 세션의 JSON 채우기 등)까지 비교 기준이 되어 같이 저장되지 않게 한다
+		if (Table->GetOutermost()->IsDirty())
+		{
+			Report->SetStringField(TEXT("error"), TEXT("table_has_unsaved_edits"));
+			return;
+		}
 		UClass* PanelClass = LoadObject<UClass>(nullptr, PanelClassPath);
 		if (!PanelClass)
 		{
@@ -87,21 +91,6 @@ namespace CGREquipmentGachaWidgetTableAuthoring
 		}
 		Report->SetNumberField(TEXT("before_count"), Before.Num());
 
-		const FName RetiredKey(RetiredRowName);
-		if (const FWidgetDataTable* Retired = Before.Find(RetiredKey))
-		{
-			// 이름만 같은 남의 행을 지우지 않게 실제 가리키는 WBP 까지 확인한다
-			const FString RetiredPath = Retired->WidgetClass ? Retired->WidgetClass->GetPathName() : FString();
-			Report->SetStringField(TEXT("retired_row_class"), RetiredPath);
-			if (!RetiredPath.Contains(RetiredClassMarker))
-			{
-				Report->SetStringField(TEXT("error"), TEXT("retired_row_points_elsewhere"));
-				return;
-			}
-			Table->RemoveRow(RetiredKey);
-		}
-		Report->SetBoolField(TEXT("retired_row_removed"), !Table->GetRowMap().Contains(RetiredKey));
-
 		const FName PanelKey(PanelRowName);
 		FWidgetDataTable Row = Before.Contains(PanelKey) ? Before[PanelKey] : FWidgetDataTable();
 		Row.WidgetType = EWidgetType::EquipmentGachaPanel;
@@ -112,7 +101,7 @@ namespace CGREquipmentGachaWidgetTableAuthoring
 		bool bOthersPreserved = true;
 		for (const TPair<FName, FWidgetDataTable>& Pair : Before)
 		{
-			if (Pair.Key == PanelKey || Pair.Key == RetiredKey) continue;
+			if (Pair.Key == PanelKey) continue;
 			const FWidgetDataTable* Now = Table->FindRow<FWidgetDataTable>(Pair.Key, TEXT("EquipmentGachaRegister"), false);
 			if (!Now || !RowsEqual(*Now, Pair.Value)) { bOthersPreserved = false; break; }
 		}
@@ -128,6 +117,8 @@ namespace CGREquipmentGachaWidgetTableAuthoring
 		Package->MarkPackageDirty();
 		FSavePackageArgs SaveArgs;
 		SaveArgs.TopLevelFlags = RF_Public | RF_Standalone;
+		// 기본값 GError 는 저장 실패(파일 잠김·읽기 전용)에서 에디터를 죽인다 ― 경고로 받고 false 를 보고한다
+		SaveArgs.Error = GWarn;
 		const FString FileName = FPackageName::LongPackageNameToFilename(
 			Package->GetName(), FPackageName::GetAssetPackageExtension());
 		const bool bSaved = UPackage::SavePackage(Package, nullptr, *FileName, SaveArgs);
@@ -139,7 +130,7 @@ namespace CGREquipmentGachaWidgetTableAuthoring
 
 	static FAutoConsoleCommand RegisterWidgetsCommand(
 		TEXT("CGR.EquipmentGacha.RegisterWidgets"),
-		TEXT("Swap the retired OfficeRecruitmentPanel row for the EquipmentGachaPanel row in DT_WidgetClass; other rows are proven unchanged before saving."),
+		TEXT("Add or update the EquipmentGachaPanel row in DT_WidgetClass; other rows are proven unchanged before saving."),
 		FConsoleCommandWithArgsDelegate::CreateStatic(&RegisterWidgets));
 }
 

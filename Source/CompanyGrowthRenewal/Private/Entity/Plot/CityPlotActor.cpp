@@ -258,9 +258,47 @@ void ACityPlotActor::EndPlay(const EEndPlayReason::Type EndPlayReason)
 
 FVector2D ACityPlotActor::GetAuthoredHalfExtent() const
 {
+	if (PlotSizeCmOverride.X > 0.0 && PlotSizeCmOverride.Y > 0.0
+		&& !PlotSizeCmOverride.ContainsNaN())
+	{
+		return PlotSizeCmOverride * 0.5;
+	}
 	const FIntPoint Cells = GetAuthoredCells();
 	const double Cell = FPlotPlacementRules::GetPlotCellSize(ResolvePlotBaseCellSize(GetWorld()));
 	return FVector2D(Cells.X * Cell * 0.5, Cells.Y * Cell * 0.5);
+}
+
+void ACityPlotActor::GetBuildableRectangles(TArray<FBox2D>& OutRectangles) const
+{
+	OutRectangles.Reset();
+	const FVector2D Half = bAuthoredBounds ? GetAuthoredHalfExtent() : CachedExtent;
+	if (Half.GetMin() <= 0.0) { return; }
+	const FVector2D Center(GetActorLocation().X, GetActorLocation().Y);
+	if (!bAuthoredBounds || ExcludedCells.IsEmpty())
+	{
+		OutRectangles.Emplace(Center - Half, Center + Half);
+		return;
+	}
+	const FIntPoint Cells = GetAuthoredCells();
+	const FVector2D CellSize(Half.X * 2.0 / Cells.X, Half.Y * 2.0 / Cells.Y);
+	const FVector2D Origin = Center - Half;
+	for (int32 CellY = 0; CellY < Cells.Y; ++CellY)
+	{
+		int32 RunStart = INDEX_NONE;
+		for (int32 CellX = 0; CellX <= Cells.X; ++CellX)
+		{
+			if (CellX < Cells.X && IsCellOccupied(CellX, CellY))
+			{
+				if (RunStart == INDEX_NONE) { RunStart = CellX; }
+			}
+			else if (RunStart != INDEX_NONE)
+			{
+				OutRectangles.Emplace(Origin + FVector2D(RunStart * CellSize.X, CellY * CellSize.Y),
+					Origin + FVector2D(CellX * CellSize.X, (CellY + 1) * CellSize.Y));
+				RunStart = INDEX_NONE;
+			}
+		}
+	}
 }
 
 void ACityPlotActor::OnConstruction(const FTransform& Transform)
@@ -508,9 +546,10 @@ void ACityPlotActor::GetBoundarySegments(TArray<FCityPlotBoundarySegment>& OutSe
 	}
 
 	const FIntPoint Cells = GetAuthoredCells();
-	const double Cell = FPlotPlacementRules::GetPlotCellSize(ResolvePlotBaseCellSize(GetWorld()));
+	const FVector2D Half = GetAuthoredHalfExtent();
+	const FVector2D CellSize(Half.X * 2.0 / Cells.X, Half.Y * 2.0 / Cells.Y);
 	const FVector2D Center(GetActorLocation().X, GetActorLocation().Y);
-	const FVector2D Origin = Center - FVector2D(Cells.X * Cell * 0.5, Cells.Y * Cell * 0.5);
+	const FVector2D Origin = Center - Half;
 	for (int32 CellY = 0; CellY <= Cells.Y; ++CellY)
 	{
 		int32 RunStart = -1;
@@ -524,8 +563,8 @@ void ACityPlotActor::GetBoundarySegments(TArray<FCityPlotBoundarySegment>& OutSe
 			{
 				if (RunDir != 0 && RunStart >= 0)
 				{
-					const FVector2D Left(Origin.X + RunStart * Cell, Origin.Y + CellY * Cell);
-					const FVector2D Right(Origin.X + CellX * Cell, Origin.Y + CellY * Cell);
+					const FVector2D Left(Origin.X + RunStart * CellSize.X, Origin.Y + CellY * CellSize.Y);
+					const FVector2D Right(Origin.X + CellX * CellSize.X, Origin.Y + CellY * CellSize.Y);
 					OutSegments.Add(RunDir > 0
 						? FCityPlotBoundarySegment{ Left, Right, FVector2D(0, 1) }
 						: FCityPlotBoundarySegment{ Right, Left, FVector2D(0, -1) });
@@ -548,8 +587,8 @@ void ACityPlotActor::GetBoundarySegments(TArray<FCityPlotBoundarySegment>& OutSe
 			{
 				if (RunDir != 0 && RunStart >= 0)
 				{
-					const FVector2D Bottom(Origin.X + CellX * Cell, Origin.Y + RunStart * Cell);
-					const FVector2D Top(Origin.X + CellX * Cell, Origin.Y + CellY * Cell);
+					const FVector2D Bottom(Origin.X + CellX * CellSize.X, Origin.Y + RunStart * CellSize.Y);
+					const FVector2D Top(Origin.X + CellX * CellSize.X, Origin.Y + CellY * CellSize.Y);
 					OutSegments.Add(RunDir > 0
 						? FCityPlotBoundarySegment{ Bottom, Top, FVector2D(-1, 0) }
 						: FCityPlotBoundarySegment{ Top, Bottom, FVector2D(1, 0) });
@@ -830,10 +869,10 @@ void ACityPlotActor::SetBuildModeOutlineVisible(bool bVisible)
 	// 건설 테두리는 소유 부지에만 사용한다. 미소유 선택선은 인수 다이얼로그 수명을 따른다.
 	const bool bShow = bVisible && bOwned && bAuthoredBounds;
 
-	// 이 함수는 드래그 중 매 프레임 불린다(UpdatePlotFootprintPreview -> SetOwnedPlotOutlines).
-	// 아래 조립은 복합 라인트레이스 + 머티리얼 로드 + 조각 전원 트랜스폼/MID 재기록이라 프레임당
+	// 이 함수는 드래그 중 미리보기 위치가 바뀔 때마다 불린다(UpdatePlotFootprintPreview -> SetOwnedPlotOutlines).
+	// 아래 조립은 복합 라인트레이스 + 머티리얼 로드 + 조각 전원 트랜스폼/MID 재기록이라 호출마다
 	// 반복할 비용이 아니고, 세션 중에는 입력(칸수/제외칸/위치/바닥)이 하나도 안 바뀐다.
-	// bShow 가 bOwned 를 포함하므로 세션 중 인수한 부지는 다음 프레임에 전환으로 잡힌다.
+	// bShow 가 bOwned 를 포함하므로 세션 중 인수한 부지는 다음 호출에서 전환으로 잡힌다.
 	if (bShow == bOutlineShown)
 	{
 		return;
@@ -878,7 +917,6 @@ void ACityPlotActor::SetBuildModeOutlineVisible(bool bVisible)
 
 	// 시각 치수는 도시 지면 규격에 비례하며, 건물 점유 간격과 독립적이다.
 	const double PlotBaseCell = ResolvePlotBaseCellSize(GetWorld());
-	const double Cell = FPlotPlacementRules::GetPlotCellSize(PlotBaseCell);
 	const double FenceHeight = FMath::Max(60.0, PlotBaseCell * 0.045);
 	const double RailThickness = FMath::Max(12.0, PlotBaseCell * 0.0075);
 	const double PostDiameter = RailThickness * 2.0;
@@ -890,11 +928,14 @@ void ACityPlotActor::SetBuildModeOutlineVisible(bool bVisible)
 	const FVector Center = GetActorLocation();
 	const double GroundZ = TraceGroundZ() + OutlineLiftCm;
 	const double FenceZ = GroundZ + FenceHeight * 0.5;
-	const int32 CellsX = GetAuthoredCells().X;
-	const int32 CellsY = GetAuthoredCells().Y;
+	const FIntPoint Cells = GetAuthoredCells();
+	const int32 CellsX = Cells.X;
+	const int32 CellsY = Cells.Y;
+	const FVector2D Half = GetAuthoredHalfExtent();
+	const FVector2D CellSize(Half.X * 2.0 / CellsX, Half.Y * 2.0 / CellsY);
 	// 칸 격자의 (0,0) 모서리가 놓이는 월드 좌표. 액터는 부지 중심에 있다.
-	const double OriginX = Center.X - CellsX * Cell * 0.5;
-	const double OriginY = Center.Y - CellsY * Cell * 0.5;
+	const double OriginX = Center.X - Half.X;
+	const double OriginY = Center.Y - Half.Y;
 
 	// The same logical perimeter drives both construction rails and dressing's default boundary.
 	TArray<FCityPlotBoundarySegment> Rails;
@@ -902,10 +943,10 @@ void ACityPlotActor::SetBuildModeOutlineVisible(bool bVisible)
 	TSet<FIntPoint> PostVerts;
 	for (const FCityPlotBoundarySegment& Run : Rails)
 	{
-		PostVerts.Add(FIntPoint(FMath::RoundToInt((Run.Start.X - OriginX) / Cell),
-			FMath::RoundToInt((Run.Start.Y - OriginY) / Cell)));
-		PostVerts.Add(FIntPoint(FMath::RoundToInt((Run.End.X - OriginX) / Cell),
-			FMath::RoundToInt((Run.End.Y - OriginY) / Cell)));
+		PostVerts.Add(FIntPoint(FMath::RoundToInt((Run.Start.X - OriginX) / CellSize.X),
+			FMath::RoundToInt((Run.Start.Y - OriginY) / CellSize.Y)));
+		PostVerts.Add(FIntPoint(FMath::RoundToInt((Run.End.X - OriginX) / CellSize.X),
+			FMath::RoundToInt((Run.End.Y - OriginY) / CellSize.Y)));
 	}
 
 	// === 레일 배치 ===
@@ -949,7 +990,7 @@ void ACityPlotActor::SetBuildModeOutlineVisible(bool bVisible)
 		UStaticMeshComponent* Piece = AcquireOutlinePiece(OutlinePostSMCs, OutlinePostMIDs, PostIndex, PostMesh, EdgeMat);
 		if (!Piece) { break; }
 
-		Piece->SetWorldLocation(FVector(OriginX + Vert.X * Cell, OriginY + Vert.Y * Cell, FenceZ));
+		Piece->SetWorldLocation(FVector(OriginX + Vert.X * CellSize.X, OriginY + Vert.Y * CellSize.Y, FenceZ));
 		Piece->SetWorldRotation(FRotator::ZeroRotator);
 		Piece->SetWorldScale3D(FVector(PostDiameter / PostBaseXY, PostDiameter / PostBaseXY, FenceHeight / PostBaseZ));
 		Piece->SetVisibility(true);
@@ -972,10 +1013,10 @@ void ACityPlotActor::SetBuildModeOutlineVisible(bool bVisible)
 		if (OutlinePostSMCs[i]) { OutlinePostSMCs[i]->SetVisibility(false); }
 	}
 
-	BuildFloorGlowMesh(GlowMat, Cell, CellsX, CellsY, Center, OriginX, OriginY);
+	BuildFloorGlowMesh(GlowMat, CellSize, CellsX, CellsY, Center, OriginX, OriginY);
 }
 
-void ACityPlotActor::BuildFloorGlowMesh(UMaterialInterface* GlowMat, double Cell, int32 CellsX, int32 CellsY,
+void ACityPlotActor::BuildFloorGlowMesh(UMaterialInterface* GlowMat, const FVector2D& CellSize, int32 CellsX, int32 CellsY,
 	const FVector& Center, double OriginX, double OriginY)
 {
 	if (!GlowMat)
@@ -1004,8 +1045,8 @@ void ACityPlotActor::BuildFloorGlowMesh(UMaterialInterface* GlowMat, double Cell
 	}
 	PlotFloorGlowMID->SetVectorParameterValue(TEXT("Center"),
 		FLinearColor(static_cast<float>(Center.X), static_cast<float>(Center.Y), 0.f, 0.f));
-	PlotFloorGlowMID->SetScalarParameterValue(TEXT("HalfX"), static_cast<float>(CellsX * Cell * 0.5));
-	PlotFloorGlowMID->SetScalarParameterValue(TEXT("HalfY"), static_cast<float>(CellsY * Cell * 0.5));
+	PlotFloorGlowMID->SetScalarParameterValue(TEXT("HalfX"), static_cast<float>(CellsX * CellSize.X * 0.5));
+	PlotFloorGlowMID->SetScalarParameterValue(TEXT("HalfY"), static_cast<float>(CellsY * CellSize.Y * 0.5));
 
 	FCityPlotGroundSurface Surface;
 	auto Trace = [this](const FVector2D& XY, float& OutZ) { return TryTraceGroundZ(XY, OutZ); };
@@ -1014,9 +1055,9 @@ void ACityPlotActor::BuildFloorGlowMesh(UMaterialInterface* GlowMat, double Cell
 		for (int32 CellX = 0; CellX < CellsX; ++CellX)
 		{
 			if (!IsCellOccupied(CellX, CellY)) { continue; }
-			Surface.AppendPatch({OriginX + CellX * Cell, OriginY + CellY * Cell},
-				{OriginX + (CellX + 1) * Cell, OriginY + (CellY + 1) * Cell},
-				Center, Cell / 32.0, 0.f, Trace);
+			Surface.AppendPatch({OriginX + CellX * CellSize.X, OriginY + CellY * CellSize.Y},
+				{OriginX + (CellX + 1) * CellSize.X, OriginY + (CellY + 1) * CellSize.Y},
+				Center, FMath::Min(CellSize.X, CellSize.Y) / 32.0, 0.f, Trace);
 		}
 	}
 	if (Surface.Vertices.IsEmpty())
@@ -1047,7 +1088,8 @@ void ACityPlotActor::BuildUnownedBoundaryMesh()
 
 	const float BaseCell = ResolvePlotBaseCellSize(CityWorld);
 	const double Inset = BaseCell * 0.10;
-	const double RimWidth = BaseCell * 0.012;
+	const double RimBackingWidth = BaseCell * 0.009;
+	const double RimWidth = BaseCell * 0.024;
 	const FVector MeshOrigin = GetActorLocation();
 	auto TraceBoundaryGroundZ = [&](const FVector2D& XY, float& OutGroundZ) -> bool
 	{
@@ -1115,10 +1157,11 @@ void ACityPlotActor::BuildUnownedBoundaryMesh()
 			: (FirstNormal + SecondNormal) * (Offset / Denominator));
 	};
 
-	TArray<FCityPlotBoundarySegment> InsetEdges[2];
+	const double LayerOffsets[] = {Inset, Inset + RimBackingWidth, Inset + RimBackingWidth + RimWidth};
+	TArray<FCityPlotBoundarySegment> InsetEdges[3];
 	TArray<double> XBreaks;
 	TArray<double> YBreaks;
-	for (int32 Layer = 0; Layer < 2; ++Layer)
+	for (int32 Layer = 0; Layer < UE_ARRAY_COUNT(LayerOffsets); ++Layer)
 	{
 		for (int32 Index = 0; Index < Boundary.Num(); ++Index)
 		{
@@ -1128,8 +1171,8 @@ void ACityPlotActor::BuildUnownedBoundaryMesh()
 			const FVector2D NextNormal = NextEdges[Index] == INDEX_NONE
 				? Edge.InwardNormal : Boundary[NextEdges[Index]].InwardNormal;
 			FCityPlotBoundarySegment InsetEdge = Edge;
-			InsetEdge.Start = MiterPoint(Edge.Start, PreviousNormal, Edge.InwardNormal, Inset + Layer * RimWidth);
-			InsetEdge.End = MiterPoint(Edge.End, Edge.InwardNormal, NextNormal, Inset + Layer * RimWidth);
+			InsetEdge.Start = MiterPoint(Edge.Start, PreviousNormal, Edge.InwardNormal, LayerOffsets[Layer]);
+			InsetEdge.End = MiterPoint(Edge.End, Edge.InwardNormal, NextNormal, LayerOffsets[Layer]);
 			InsetEdges[Layer].Add(InsetEdge);
 			XBreaks.AddUnique(InsetEdge.Start.X);
 			XBreaks.AddUnique(InsetEdge.End.X);
@@ -1166,7 +1209,7 @@ void ACityPlotActor::BuildUnownedBoundaryMesh()
 			if (Max.X - Min.X < 0.1 || Max.Y - Min.Y < 0.1) { continue; }
 			const FVector2D Mid = (Min + Max) * 0.5;
 			if (!IsInside(Mid, InsetEdges[0])) { continue; }
-			const float Rim = IsInside(Mid, InsetEdges[1]) ? 0.f : 1.f;
+			const float Rim = !IsInside(Mid, InsetEdges[1]) ? 0.5f : (IsInside(Mid, InsetEdges[2]) ? 0.f : 1.f);
 			Surface.AppendPatch(Min, Max, MeshOrigin, BaseCell / 32.0, Rim, TraceBoundaryGroundZ);
 		}
 	}
@@ -1525,11 +1568,6 @@ bool ACityPlotActor::IsPurchaseDialogOpen() const
 	return Panel && Panel->IsActivated();
 }
 
-UWidget* ACityPlotActor::GetPurchaseDialogCloseButtonWidget() const
-{
-	return IsPurchaseDialogOpen() ? PurchasePanel->GetCloseButtonWidget() : nullptr;
-}
-
 UWidget* ACityPlotActor::GetPurchaseDialogConfirmButtonWidget() const
 {
 	return IsPurchaseDialogOpen() ? PurchasePanel->GetConfirmButtonWidget() : nullptr;
@@ -1547,7 +1585,7 @@ void ACityPlotActor::HoldSelectionHighlight()
 		SetPurchaseHighlight(true);
 		return;
 	}
-	// 설명 중에는 「이 땅」이 한눈에 보이게 색면·선을 진하게 한다 ― 일반 선택의 연한 값(0.14/0.82)은 그대로
+	// 튜토리얼 중에는 「이 땅」이 한눈에 보이게 색면·선을 진하게 한다 ― 일반 선택의 연한 값(0.14/0.82)은 그대로
 	if (!bTutorialHoldEmphasis && UnownedBoundarySelectedMID)
 	{
 		UnownedBoundarySelectedMID->SetScalarParameterValue(TEXT("FillOpacity"), 0.34f);
@@ -1755,7 +1793,7 @@ void ACityPlotActor::HandlePurchasePanelClosed()
 
 void ACityPlotActor::SetPurchaseHighlight(bool bVisible)
 {
-	// 튜토리얼 설명용으로 진하게 한 값은 일반 선택(확정된 연한 색면)으로 넘기지 않는다
+	// 튜토리얼용으로 진하게 한 값은 일반 선택(확정된 연한 색면)으로 넘기지 않는다
 	if (bTutorialHoldEmphasis && UnownedBoundarySelectedMID)
 	{
 		UnownedBoundarySelectedMID->ClearParameterValues();
@@ -1878,7 +1916,7 @@ void ACityPlotActor::HandlePurchaseConfirmed()
 	// 미션판 G11 — 결제가 실제로 끝난 이 지점에서만 신호(모달 확인 시점은 취소 여지가 남는다)
 	if (UMissionManagerSubsystem* MissionMgr = GI->GetSubsystem<UMissionManagerSubsystem>())
 	{
-		MissionMgr->NotifyPlotAcquired();
+		MissionMgr->NotifyPlotAcquired(PlotId);
 	}
 
 	// 인수 성공 → 가격 배지 즉시 재평가(방금 산 부지 배지 제거 + 새로 인접해진 미소유 부지에 배지 — 바깥으로 번짐).

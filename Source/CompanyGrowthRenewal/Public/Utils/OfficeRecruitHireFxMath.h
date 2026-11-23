@@ -8,6 +8,7 @@ namespace OfficeRecruitHireFx
 {
 	constexpr float CardW = 560.f;
 	constexpr float CardH = 773.f;
+	constexpr float SeatCardMaxRockDegrees = 6.f;
 	constexpr float DimTarget = 0.62f;
 	constexpr float DimInDuration = 0.20f;
 	constexpr float DimOutDuration = 0.16f;
@@ -36,10 +37,13 @@ namespace OfficeRecruitHireFx
 		const float AvailableWidth = FMath::Max(0.f, Width - 2.f * Margin);
 		const float AvailableHeight = FMath::Max(0.f, Height - 2.f * Margin);
 		FCardPose Pose;
-		Pose.Scale = FMath::Min(FMath::Min(Width * 0.20f, AvailableWidth) * CanvasX / CardW,
-			FMath::Min(Height * 0.28f, AvailableHeight) * CanvasY / CardH);
-		const float HalfW = CardW * Pose.Scale / CanvasX * 0.5f;
-		const float HalfH = CardH * Pose.Scale / CanvasY * 0.5f;
+		const float Angle = FMath::DegreesToRadians(SeatCardMaxRockDegrees);
+		const float RockW = CardW * FMath::Cos(Angle) + CardH * FMath::Sin(Angle);
+		const float RockH = CardH * FMath::Cos(Angle) + CardW * FMath::Sin(Angle);
+		Pose.Scale = FMath::Min(FMath::Min(Width * 0.20f, AvailableWidth) * CanvasX / RockW,
+			FMath::Min(Height * 0.28f, AvailableHeight) * CanvasY / RockH);
+		const float HalfW = RockW * Pose.Scale / CanvasX * 0.5f;
+		const float HalfH = RockH * Pose.Scale / CanvasY * 0.5f;
 		const float SeatX = bProjected && FMath::IsFinite(SeatPoint.X) ? static_cast<float>(SeatPoint.X) : Width * 0.5f;
 		const float SeatY = bProjected && FMath::IsFinite(SeatPoint.Y) ? static_cast<float>(SeatPoint.Y) : Height * 0.5f;
 		Pose.Center.X = FMath::Clamp(SeatX, Margin + HalfW, Width - Margin - HalfW);
@@ -101,39 +105,45 @@ namespace OfficeRecruitHireFx
 
 	// 좌석 배정 완료 카드들을 순서대로 공개한다. SincePreviousReveal 음수는 앞 카드 미공개.
 	constexpr float CardRevealGap = 0.30f;
-	constexpr float SeatCardReadDuration = 3.f;
-	constexpr float SeatCardFadeDuration = 0.30f;
+	constexpr float SeatCardReadDuration = 2.f;
+	constexpr float SeatCardFadeDuration = 0.40f;
 	inline bool CanRevealCard(bool bRequested, bool bFirst, float SincePreviousReveal)
 	{
 		return bRequested && (bFirst || SincePreviousReveal >= CardRevealGap);
 	}
-	// 공개 직후에는 온전히 읽히고, 읽기 시간이 지난 뒤에만 자연스럽게 사라진다.
+	inline float SeatCardExitProgress(float Age)
+	{
+		const float T = FMath::Clamp((Age - SeatCardReadDuration) / SeatCardFadeDuration, 0.f, 1.f);
+		return T * T * T;
+	}
+	// 공개 직후에는 온전히 읽히고, 읽기 시간이 지난 뒤 좌석으로 빨려들며 사라진다.
 	inline float SeatCardOpacity(float Age)
 	{
-		if (Age >= SeatCardReadDuration + SeatCardFadeDuration) return 0.f;
-		return Age <= SeatCardReadDuration ? 1.f
-			: 1.f - FMath::Clamp((Age - SeatCardReadDuration) / SeatCardFadeDuration, 0.f, 1.f);
+		return 1.f - SeatCardExitProgress(Age);
 	}
 	// 실제 카드는 불투명한 채 0.94배에서 자리 잡는다.
 	constexpr float RevealStartScale = 0.94f;
 	inline float RevealScale(float RevealAlpha) { return FMath::Lerp(RevealStartScale, 1.f, EaseOutCubic(RevealAlpha)); }
 
-	// UE 5.4 FWidgetTransform applies scale, then angle-based shear; keep its transformed corners inside SeatCardPose.
+	// 짧은 중심 회전만 적용한다. 읽는 동안 카드의 폭과 높이는 고정한다.
 	inline FWidgetTransform SeatCardRockAt(float Age, bool bReduceMotion)
 	{
-		if (bReduceMotion || Age <= 0.f || Age >= SeatCardReadDuration + SeatCardFadeDuration)
+		if (bReduceMotion || Age <= 0.f || Age >= 0.62f)
 		{
 			return FWidgetTransform();
 		}
-		const float FadeOut = FMath::Clamp((SeatCardReadDuration + SeatCardFadeDuration - Age) / SeatCardFadeDuration, 0.f, 1.f);
-		const float Envelope = EaseOutCubic(Age / 0.20f) * FadeOut * FadeOut * (3.f - 2.f * FadeOut);
-		const float Yaw = 22.f * FMath::Sin(2.f * PI * Age / 2.4f) * Envelope;
-		const float ShearAngle = 2.5f * Yaw / 22.f;
-		const float WidthScale = FMath::Cos(FMath::DegreesToRadians(Yaw));
-		const float ShearSlope = FMath::Tan(FMath::DegreesToRadians(ShearAngle));
-		const float WidthExtent = WidthScale * CardW + FMath::Abs(ShearSlope) * CardH;
-		const float BoundsScale = FMath::Min(1.f, CardW / WidthExtent);
-		return FWidgetTransform(FVector2D::ZeroVector, FVector2D(WidthScale, 1.f) * BoundsScale,
-			FVector2D(ShearAngle, 0.f), 0.f);
+		static constexpr float Times[] = { 0.f, 0.10f, 0.22f, 0.34f, 0.46f, 0.62f };
+		static constexpr float Angles[] = { 0.f, -6.f, 5.f, -3.f, 1.5f, 0.f };
+		for (int32 Index = 0; Index < static_cast<int32>(UE_ARRAY_COUNT(Times)) - 1; ++Index)
+		{
+			if (Age <= Times[Index + 1])
+			{
+				const float T = FMath::Clamp((Age - Times[Index]) / (Times[Index + 1] - Times[Index]), 0.f, 1.f);
+				const float Eased = T * T * (3.f - 2.f * T);
+				return FWidgetTransform(FVector2D::ZeroVector, FVector2D(1.f, 1.f),
+					FVector2D::ZeroVector, FMath::Lerp(Angles[Index], Angles[Index + 1], Eased));
+			}
+		}
+		return FWidgetTransform();
 	}
 }

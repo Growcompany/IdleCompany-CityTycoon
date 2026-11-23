@@ -56,6 +56,9 @@ COMPANYGROWTHRENEWAL_API TArray<EWorkstationEquipItem> GetWorkstationEquipItems(
 /** DT 행의 장비 구성 표시. 품목 순서와 같은 품목 2대 묶기는 변화 문구와 공유한다. */
 COMPANYGROWTHRENEWAL_API FText BuildWorkstationEquipSummary(const FComputerSetupLevelData& Row);
 
+/** 행의 모니터만 묶은 표시(같은 모니터 2대 묶기 포함). 모니터만 바뀌는 최대 등급 외형 변경 안내에 쓴다. */
+COMPANYGROWTHRENEWAL_API FText BuildWorkstationMonitorSummary(const FComputerSetupLevelData& Row);
+
 /** 현재 행 → 다음 행 비교. NextRow 가 nullptr 이면 최대 레벨(Kind=None). */
 COMPANYGROWTHRENEWAL_API FWorkstationEquipDelta BuildWorkstationEquipDelta(
 	const FComputerSetupLevelData& CurrentRow, const FComputerSetupLevelData* NextRow);

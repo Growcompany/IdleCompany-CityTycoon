@@ -31,7 +31,7 @@ namespace GachaRevealCardDetail
 	// EGachaCardSize 순서. 여백·꼬리표 상자 = bake/out/plate/slices.json _content (apply_pending.py check 가 대조한다)
 	const FCardClassSpec ClassSpecs[] = {
 		{ 460.f, 460.f, TEXT("Single"), 126.f, FVector2D(16.047, 16.391), FVector2D(102.953, 46.0), FVector2D(16.203, 16.391), FVector2D(59.797, 55.188) },
-		{ 290.f, 348.f, TEXT("Ten"), 82.f, FVector2D(11.594, 11.594), FVector2D(64.906, 29.0), FVector2D(11.812, 11.594), FVector2D(37.688, 34.797) },
+		{ 290.f, 290.f, TEXT("Ten"), 82.f, FVector2D(11.594, 11.594), FVector2D(64.906, 29.0), FVector2D(11.812, 11.594), FVector2D(37.688, 34.797) },
 		{ 224.f, 224.f, TEXT("Thirty"), 65.f, FVector2D(9.672, 9.953), FVector2D(50.141, 22.406), FVector2D(9.703, 9.953), FVector2D(29.109, 26.875) },
 		{ 378.f, 378.f, TEXT("Best"), 105.f, FVector2D(14.5, 14.109), FVector2D(84.609, 37.797), FVector2D(14.984, 14.109), FVector2D(49.125, 45.359) },
 		{ 560.f, 560.f, TEXT("Spot"), 152.f, FVector2D(19.672, 19.391), FVector2D(125.328, 56.0), FVector2D(19.203, 19.391), FVector2D(72.797, 67.188) },
@@ -183,23 +183,25 @@ namespace GachaRevealCardLayout
 		return Part == ECardPart::Up ? S.UpSize : S.NewSize;
 	}
 
-	FGachaRevealRect IconBox(EGachaCardSize Size)
+	FGachaRevealRect IconBox(EGachaCardSize Size, EGachaRevealKind Kind)
 	{
 		const GachaRevealCardDetail::FCardClassSpec& S = GachaRevealCardDetail::SpecOf(Size);
 		// CSS %: left·width = 카드 폭 기준, top·height = 카드 높이 기준
-		if (Size == EGachaCardSize::Single)
-		{
-			return { 0.22f * S.W, 0.22f * S.H, 0.56f * S.W, 0.56f * S.H };
-		}
 		if (UsesSingleRules(Size))
 		{
-			return { 0.10f * S.W, 0.10f * S.H, 0.80f * S.W, 0.80f * S.H };
+			const float Ratio = Kind == EGachaRevealKind::Skin ? 0.78f : Kind == EGachaRevealKind::Trait ? 0.76f : 0.80f;
+			const float Inset = (1.f - Ratio) * 0.5f;
+			return { Inset * S.W, Inset * S.H, Ratio * S.W, Ratio * S.H };
 		}
-		if (Size == EGachaCardSize::Ten)
+		if (Kind == EGachaRevealKind::Skin)
 		{
-			return { 0.18f * S.W, 0.06f * S.H, 0.64f * S.W, 0.58f * S.H };
+			return { 0.11f * S.W, 0.09f * S.H, 0.78f * S.W, 0.68f * S.H };
 		}
-		return { 0.14f * S.W, 0.08f * S.H, 0.72f * S.W, 0.72f * S.H };
+		if (Kind == EGachaRevealKind::Trait)
+		{
+			return { 0.13f * S.W, 0.09f * S.H, 0.74f * S.W, 0.56f * S.H };
+		}
+		return { 0.20f * S.W, 0.12f * S.H, 0.60f * S.W, 0.53f * S.H };
 	}
 
 	FGachaRevealRect FitContain(const FGachaRevealRect& Box, const FVector2D& Texture)
@@ -347,7 +349,7 @@ void UGachaRevealCardWidget::ApplyIcon()
         UV.Max.X <= UV.Min.X || UV.Max.Y <= UV.Min.Y) return;
     const FVector2D SourceSize = TextureSize(Icon);
     const FVector2D CroppedSize((UV.Max.X - UV.Min.X) * SourceSize.X, (UV.Max.Y - UV.Min.Y) * SourceSize.Y);
-    const FGachaRevealRect IconBox = GachaRevealCardLayout::IconBox(CardSize);
+    const FGachaRevealRect IconBox = GachaRevealCardLayout::IconBox(CardSize, Data.Kind);
     const float SquareSide = FMath::Min(IconBox.W, IconBox.H);
     const FGachaRevealRect SquareBox{
         IconBox.X + (IconBox.W - SquareSide) * 0.5f,

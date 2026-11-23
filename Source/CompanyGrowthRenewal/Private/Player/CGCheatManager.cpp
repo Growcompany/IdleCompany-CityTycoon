@@ -12,6 +12,7 @@
 #include "Manager/ResourceItemManager.h"
 #include "Manager/ProductionOrderManager.h"
 #include "Manager/WorldFactoryManager.h"
+#include "Manager/OverseasActions.h"
 #include "Table/CountryInfoTable.h"
 #include "Table/ProductRecipeTable.h"
 #include "Manager/OfficeStageProgressManager.h"
@@ -23,6 +24,7 @@
 #include "Manager/SideContentSubsystem.h"
 #include "Manager/TableManagerSubsystem.h"
 #include "Table/LoadingTipTable.h"
+#include "Table/SkylineTowerTable.h"
 #include "UI/Element/Effects/ScoreOrbContainerWidget.h"
 #include "Blueprint/UserWidget.h"
 #include "Engine/GameViewportClient.h"
@@ -37,6 +39,7 @@
 #include "Manager/BuildingTraitManagerSubsystem.h"
 #include "Table/BuildingTraitTable.h"
 #include "Manager/CityAcquisitionManager.h"
+#include "Manager/CityMapSubsystem.h"
 #include "Manager/SpawnManager.h"
 #include "Manager/EntityManager.h"
 #include "Entity/Building/BuildingBaseActor.h"
@@ -73,6 +76,7 @@
 #include "Table/BuildingSkinData.h"
 #include "Kismet/GameplayStatics.h"
 #include "Manager/GameClockSubsystem.h"
+#include "Manager/PlayerSessionSubsystem.h"
 #include "Manager/QuestSubsystem.h"
 #include "Manager/AttendanceSubsystem.h"
 #include "Manager/MailboxSubsystem.h"
@@ -89,6 +93,20 @@
 #include "Camera/CameraComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
+// AuthGoogleProbe (Google ID 토큰 스파이크) · AuthStatus · AuthForgetToken 용
+#include "Manager/FirebaseAuthSubsystem.h"
+#include "Manager/CloudSaveSubsystem.h"
+#include "Platform/GoogleSignInBridge.h"
+#include "Utils/CloudHttp.h"
+#include "Utils/CF1CaptureSavePolicy.h"
+#include "Dom/JsonObject.h"
+#include "GenericPlatform/GenericPlatformHttp.h"
+#include "Misc/Base64.h"
+#include "Misc/CommandLine.h"
+#include "Misc/ConfigCacheIni.h"
+#include "Serialization/JsonReader.h"
+#include "Serialization/JsonSerializer.h"
+#include "Serialization/JsonWriter.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogCGCheat, Log, All);
 
@@ -1049,67 +1067,103 @@ void UCGCheatManager::SideSetTraining(int32 BuildingIndex, int32 CourseBest, int
 
 void UCGCheatManager::SideOpenSkyline()
 {
-	UUIManagerSubsystem* UIMgr = nullptr;
-	UTableManagerSubsystem* TableMgr = nullptr;
-	USaveLoadManager* SaveMgr = nullptr;
-	if (!GetSideContentUIHosts(TEXT("SideOpenSkyline"), UIMgr, TableMgr, SaveMgr)) return;
-
-	TSubclassOf<UUserWidget> WidgetClass = TableMgr->GetWidgetClass(EWidgetType::SkylineScreen);
-	if (!WidgetClass)
+	UCGGameInstance* GI = UCGGameInstance::GetInstance();
+	if (!GI)
 	{
-		UE_LOG(LogTemp, Warning, TEXT("[Cheat:SideOpenSkyline] DT_WidgetClass 에 SkylineScreen 행이 없음"));
+		UE_LOG(LogTemp, Warning, TEXT("[Cheat:SideOpenSkyline] GameInstance 없음"));
 		return;
 	}
-
-	// 프롬프트가 아니라 메뉴 스택이다 — HUD 를 덮는 전용 화면이라 MenuPanelWidget 의 분기와 같은 경로로 띄운다
-	UIMgr->GetUIBase()->PushMenuClass(TSubclassOf<UCommonActivatableWidget>(WidgetClass));
+	// 메뉴 타일과 같은 전환 — 해금(본사 Lv.2)은 거치지 않는다
+	GI->TransitionToLevel(TEXT("SkylineMap"));
 }
 
-void UCGCheatManager::SideOpenFusion()
-{
-	UUIManagerSubsystem* UIMgr = nullptr;
-	UTableManagerSubsystem* TableMgr = nullptr;
-	USaveLoadManager* SaveMgr = nullptr;
-	if (!GetSideContentUIHosts(TEXT("SideOpenFusion"), UIMgr, TableMgr, SaveMgr)) return;
-	const TSubclassOf<UUserWidget> WidgetClass = TableMgr->GetWidgetClass(EWidgetType::FusionProjectPanel);
-	if (!WidgetClass)
-	{
-		UE_LOG(LogTemp, Warning, TEXT("[Cheat:SideOpenFusion] DT_WidgetClass FusionProjectPanel row is missing"));
-		return;
-	}
-	UIMgr->GetUIBase()->PushPromptClass(TSubclassOf<UCommonActivatableWidget>(WidgetClass));
-}
-
-void UCGCheatManager::SideSetFusion(FName FusionKey, int32 Level, int32 RemainingSeconds)
+void UCGCheatManager::SideSetSkyline(const FString& Tower, int32 BestFloor, int32 Entries)
 {
 	UCGGameInstance* GI = UCGGameInstance::GetInstance();
 	USideContentSubsystem* Side = GI ? GI->GetSubsystem<USideContentSubsystem>() : nullptr;
-	if (!Side)
-	{
-		UE_LOG(LogTemp, Warning, TEXT("[Cheat:SideSetFusion] SideContentSubsystem is unavailable"));
-		return;
-	}
-	Side->DebugSetFusion(FusionKey, Level, RemainingSeconds);
-	UE_LOG(LogTemp, Log, TEXT("[Cheat:SideSetFusion] %s level=%d active=%s remaining=%d claimable=%d"),
-		*FusionKey.ToString(), Side->GetFusionLevel(FusionKey), *Side->GetSideContentData().FusionActiveKey.ToString(),
-		Side->GetFusionRemainingSeconds(), Side->IsFusionClaimable());
-}
-
-void UCGCheatManager::SideSetSkyline(int32 BestFloor, int32 Entries)
-{
-	UCGGameInstance* GI = UCGGameInstance::GetInstance();
-	USideContentSubsystem* Side = GI ? GI->GetSubsystem<USideContentSubsystem>() : nullptr;
-	if (!Side)
+	UTableManagerSubsystem* TableMgr = GI ? GI->GetSubsystem<UTableManagerSubsystem>() : nullptr;
+	if (!Side || !TableMgr)
 	{
 		UE_LOG(LogTemp, Warning, TEXT("[Cheat:SideSetSkyline] 매니저 없음"));
 		return;
 	}
 
-	// 상한은 GetSkylineMaxFloor 가 잡는 게 아니라 DT 가 잡는다 — 여기서 자르면 「100 을 넣었는데 99」 가 된다
-	Side->DebugSetSkyline(BestFloor, Entries);
+	const FName TowerKey(*Tower);
+	if (!TableMgr->GetSkylineTower(TowerKey))
+	{
+		TArray<FString> Keys;
+		for (const FName& Key : TableMgr->GetSkylineTowerKeys()) Keys.Add(Key.ToString());
+		UE_LOG(LogTemp, Warning, TEXT("[Cheat:SideSetSkyline] 탑 '%s' 없음 — 가능한 탑: %s"), *Tower, *FString::Join(Keys, TEXT(", ")));
+		return;
+	}
 
-	UE_LOG(LogTemp, Log, TEXT("[Cheat:SideSetSkyline] 최고 %d층 · 입장권 %d · 수익 배율 x%.2f"),
-		Side->GetBestFloor(), Side->GetSkylineEntries(), Side->GetSkylineRevenueMultiplier());
+	// 상한은 GetSkylineMaxFloor 가 잡는 게 아니라 DT 가 잡는다 — 여기서 자르면 「100 을 넣었는데 99」 가 된다
+	Side->DebugSetSkyline(TowerKey, BestFloor, Entries);
+
+	UE_LOG(LogTemp, Log, TEXT("[Cheat:SideSetSkyline] %s 탑 최고 %d층 · 입장권 %d"),
+		*Tower, Side->GetSkylineBestFloor(TowerKey), Side->GetSkylineEntries());
+}
+
+void UCGCheatManager::SideSkylineWeeklyReset()
+{
+	UCGGameInstance* GI = UCGGameInstance::GetInstance();
+	USideContentSubsystem* Side = GI ? GI->GetSubsystem<USideContentSubsystem>() : nullptr;
+	if (!Side)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[Cheat:SideSkylineWeeklyReset] 매니저 없음"));
+		return;
+	}
+	Side->DebugResetSkylineWeek();
+	UE_LOG(LogTemp, Display, TEXT("[Cheat:SideSkylineWeeklyReset] 모든 탑 기록·첫 돌파 수령 기록 초기화 (입장권 %d 유지)"), Side->GetSkylineEntries());
+}
+
+void UCGCheatManager::SideSkylineStressAce(const FString& Tower, int32 Slot, const FString& Name, int32 Points)
+{
+	UCGGameInstance* GI = UCGGameInstance::GetInstance();
+	USideContentSubsystem* Side = GI ? GI->GetSubsystem<USideContentSubsystem>() : nullptr;
+	UEmployeeManager* EmployeeMgr = GI ? GI->GetSubsystem<UEmployeeManager>() : nullptr;
+	if (!Side || !EmployeeMgr)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[Cheat:SideSkylineStressAce] 매니저 없음"));
+		return;
+	}
+
+	const FName TowerKey(*Tower);
+	// 콜라보 타워 칸은 빌딩이라 Slot 이 분야가 아니라 업종 순번이다 — 분야 점수를 쓰면 엉뚱한 칸이 바뀐다
+	const UTableManagerSubsystem* Tables = GI->GetSubsystem<UTableManagerSubsystem>();
+	const FSkylineTowerRow* TowerRow = Tables ? Tables->GetSkylineTower(TowerKey) : nullptr;
+	if (TowerRow && TowerRow->bAllStar)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[Cheat:SideSkylineStressAce] %s 는 빌딩 칸 탑이라 쓸 수 없음 — 업종 탑(Game 등)에 쓰면 콜라보 타워 빌딩 합산도 따라 바뀐다"), *Tower);
+		return;
+	}
+	const FSkylineAce* Target = nullptr;
+	const TArray<FSkylineAce> Aces = Side->GetSkylineAces(TowerKey);
+	for (const FSkylineAce& Ace : Aces)
+	{
+		if (Ace.Slot == Slot && !Ace.IsEmpty()) { Target = &Ace; break; }
+	}
+	FEmployeeInstance* Employee = Target ? EmployeeMgr->FindEmployee(Target->EmployeeID) : nullptr;
+	if (!Employee)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[Cheat:SideSkylineStressAce] %s 탑 %d번 슬롯에 에이스 없음 (슬롯 %d개)"), *Tower, Slot, Aces.Num());
+		return;
+	}
+
+	if (Name != TEXT("-")) Employee->EmployeeName = Name;
+	if (Points > 0)
+	{
+		if (!Employee->DisciplinePoints.IsValidIndex(Slot)) Employee->DisciplinePoints.SetNumZeroed(Slot + 1);
+		Employee->DisciplinePoints[Slot] = Points;
+	}
+	else
+	{
+		for (int32& Value : Employee->DisciplinePoints) Value = 0;
+	}
+	Side->OnSideContentChanged.Broadcast();
+
+	UE_LOG(LogTemp, Log, TEXT("[Cheat:SideSkylineStressAce] %s 탑 슬롯 %d = 직원 %d '%s' 점수 %d → 팀 파워 %.0f"),
+		*Tower, Slot, Employee->EmployeeID, *Employee->EmployeeName, Points, Side->GetSkylineTeamPower(TowerKey));
 }
 
 void UCGCheatManager::ShowOfflineReport(int32 OfflineHours, int32 bZeroGain, int32 FakeRows)
@@ -1229,6 +1283,17 @@ void UCGCheatManager::Ticket(int32 Amount, int32 TierValue)
 		*TierName, OldCount, NewCount, Amount);
 }
 
+void UCGCheatManager::RerunTicket(int32 Amount)
+{
+	UCGGameInstance* GI = UCGGameInstance::GetInstance();
+	UItemInventoryManager* ItemMgr = GI ? GI->GetSubsystem<UItemInventoryManager>() : nullptr;
+	if (!ItemMgr || Amount <= 0) return;
+	const int32 OldCount = ItemMgr->GetItemCount(EItemType::RerunTicket);
+	ItemMgr->AddItem(EItemType::RerunTicket, Amount);
+	UE_LOG(LogTemp, Warning, TEXT("[Cheat:RerunTicket] %d -> %d (+%d)"),
+		OldCount, ItemMgr->GetItemCount(EItemType::RerunTicket), Amount);
+}
+
 void UCGCheatManager::TraitTicket(int32 Amount, int32 TierValue)
 {
 	UCGGameInstance* GI = UCGGameInstance::GetInstance();
@@ -1346,7 +1411,7 @@ void UCGCheatManager::LootRoll(FString TableKey, int32 Tier, int32 Count)
 
 	for (int32 i = 0; i < Count; ++i)
 	{
-		Loot->RollAndGrant(FName(*TableKey), Tier, /*ScaleBasis=*/100000, /*ExtraRolls=*/0, /*bGrant=*/false);
+		Loot->RollLoot(FName(*TableKey), Tier, /*ScaleBasis=*/100000);
 	}
 	UE_LOG(LogTemp, Warning, TEXT("[Cheat:LootRoll] %s Tier=%d x%d 시뮬 완료 (로그 위 참조)"), *TableKey, Tier, Count);
 }
@@ -2386,53 +2451,29 @@ void UCGCheatManager::TimeResume()
 	}
 }
 
-// ========== 백로그 수학 검증 ==========
-
-void UCGCheatManager::CG_TestBacklogMath()
+void UCGCheatManager::CityMapParity()
 {
-	UWorld* W = GetWorld(); if (!W) return;
-	UProjectOperationManager* Mgr = W->GetGameInstance() ? W->GetGameInstance()->GetSubsystem<UProjectOperationManager>() : nullptr;
-	if (!Mgr) { UE_LOG(LogTemp, Warning, TEXT("[BacklogMath] no manager")); return; }
-	FBacklogProductEntry E; E.BasePeakRevenuePerSec = 100.0; E.OperatingCostPerSec = 10.0; E.LaunchWallClock = FDateTime::UtcNow();
-	const FDateTime L = E.LaunchWallClock;
-	UE_LOG(LogTemp, Warning, TEXT("[BacklogMath] peak100 cost10 halflife600: net@0=%.3f @60=%.3f @600=%.3f @3600=%.3f (expect ~90 / ~78.8 / ~40 / 0)"),
-		Mgr->ComputeProductNetPerSec(E, L),
-		Mgr->ComputeProductNetPerSec(E, L + FTimespan::FromSeconds(60)),
-		Mgr->ComputeProductNetPerSec(E, L + FTimespan::FromSeconds(600)),
-		Mgr->ComputeProductNetPerSec(E, L + FTimespan::FromSeconds(3600)));
-}
-
-void UCGCheatManager::CG_DumpBacklog()
-{
-	UWorld* W = GetWorld(); if (!W) return;
-	UProjectOperationManager* Mgr = W->GetGameInstance() ? W->GetGameInstance()->GetSubsystem<UProjectOperationManager>() : nullptr;
-	if (!Mgr) { UE_LOG(LogTemp, Warning, TEXT("[DumpBacklog] no manager")); return; }
-	UCGGameInstance* GI = UCGGameInstance::GetInstance();
-	if (!GI) { UE_LOG(LogTemp, Warning, TEXT("[DumpBacklog] no GI")); return; }
-	const int32 BID = GI->GetCurrentManagedBuildingIndex();
-	if (BID < 0) { UE_LOG(LogTemp, Warning, TEXT("[DumpBacklog] 관리 중 빌딩 없음")); return; }
-
-	const FDateTime Now = FDateTime::UtcNow();
-	USaveLoadManager* SaveMgr = GI->GetSubsystem<USaveLoadManager>();
-	USaveGame_GameData* SD = SaveMgr ? SaveMgr->GetCurrentSaveData() : nullptr;
-	if (!SD) { UE_LOG(LogTemp, Warning, TEXT("[DumpBacklog] 세이브 없음")); return; }
-
-	FOfficeSaveData* Office = SD->GameData.OfficeDataMap.Find(BID);
-	if (!Office || Office->BacklogProducts.Num() == 0)
+	UWorld* CurrentWorld = GetWorld();
+	UCityMapSubsystem* CityMap = CurrentWorld ? CurrentWorld->GetSubsystem<UCityMapSubsystem>() : nullptr;
+	if (!CityMap || !CityMap->IsActive())
 	{
-		UE_LOG(LogTemp, Warning, TEXT("[DumpBacklog] BID=%d 백로그 비어있음"), BID);
+		UE_LOG(LogCGCheat, Warning, TEXT("[CityMapParity] 도시 지도가 활성 상태가 아닙니다"));
 		return;
 	}
 
-	UE_LOG(LogTemp, Warning, TEXT("[DumpBacklog] BID=%d 백로그 %d개:"), BID, Office->BacklogProducts.Num());
-	for (const FBacklogProductEntry& E : Office->BacklogProducts)
+	TArray<FString> Mismatches;
+	CityMap->DebugVerifyParity(Mismatches);
+	for (const FString& Mismatch : Mismatches)
 	{
-		const double Elapsed = (Now - E.LaunchWallClock).GetTotalSeconds();
-		const double Net = Mgr->ComputeProductNetPerSec(E, Now);
-		UE_LOG(LogTemp, Warning, TEXT("  PID=%d Num=%d elapsed=%.0fs peak=%.2f cost=%.2f net=%.2f/s"),
-			E.ProjectID, E.ProjectNumber, Elapsed, E.BasePeakRevenuePerSec, E.OperatingCostPerSec, Net);
+		UE_LOG(LogCGCheat, Error, TEXT("[CityMapParity] %s"), *Mismatch);
 	}
-	UE_LOG(LogTemp, Warning, TEXT("[DumpBacklog] 빌딩 합산 순익: %.2f/s"), Mgr->ComputeBuildingNetPerSec(BID, Now));
+	UE_LOG(LogCGCheat, Warning, TEXT("[CityMapParity] 불일치 %d건"), Mismatches.Num());
+	if (GEngine)
+	{
+		GEngine->AddOnScreenDebugMessage(-1, 5.0f,
+			Mismatches.IsEmpty() ? FColor::Green : FColor::Red,
+			FString::Printf(TEXT("[CityMapParity] 불일치 %d건"), Mismatches.Num()));
+	}
 }
 
 // ========== 도시 회사 인수 (UCityAcquisitionManager) ==========
@@ -2449,6 +2490,13 @@ void UCGCheatManager::Acq_State(int32 Key)
 	if (UWorld* W = GetWorld())
 		if (UCityAcquisitionManager* M = W->GetSubsystem<UCityAcquisitionManager>())
 		{ UE_LOG(LogTemp, Warning, TEXT("[Acq] State %d = %d"), Key, (int32)M->GetState(Key)); }
+}
+
+void UCGCheatManager::Acq_Show(int32 Key)
+{
+	if (UWorld* W = GetWorld())
+		if (UCityAcquisitionManager* M = W->GetSubsystem<UCityAcquisitionManager>())
+		{ M->OnCompanyClicked(Key); UE_LOG(LogTemp, Warning, TEXT("[Acq] Show %d (state %d)"), Key, (int32)M->GetState(Key)); }
 }
 
 void UCGCheatManager::Acq_Demolish(int32 Key)
@@ -2624,7 +2672,7 @@ void UCGCheatManager::UnlockFactoryAuto()
 		Factory->UnlockAutoCollection();
 		++UnlockedCount;
 
-		UE_LOG(LogCGCheat, Warning, TEXT("[Cheat:UnlockFactoryAuto] %s -> 자동 수집 해금 (간격 %.3fs / 용량 %.0f)"),
+		UE_LOG(LogCGCheat, Warning, TEXT("[Cheat:UnlockFactoryAuto] %s -> 자동 수집 해금 (인부 %.0f명 / 누적 %.0f분)"),
 			*Factory->GetName(),
 			Factory->GetUpgradeValue(EFactoryUpgradeType::LaborerCount),
 			Factory->GetUpgradeValue(EFactoryUpgradeType::AutoCollectionCapacity));
@@ -3473,7 +3521,7 @@ void UCGCheatManager::Prod_MatSet(const FString& ResourceName, int64 Amount)
 	if (V == INDEX_NONE)
 	{
 		UE_LOG(LogCGCheat, Warning,
-			TEXT("[Cheat:Prod_MatSet] Resource not found: %s (IronOre/Copper/Silicon/Lithium/Oil/RareEarth/Aluminum/Wood/Gold/DiamondOre)"),
+			TEXT("[Cheat:Prod_MatSet] Resource not found: %s (IronOre/Copper/Silicon/Lithium/Oil/RareEarth/Aluminum/Gold/DiamondOre)"),
 			*ResourceName);
 		return;
 	}
@@ -3565,18 +3613,23 @@ void UCGCheatManager::Fac_ClearLines(const FString& CountryName)
 	ECountryType Country;
 	if (!CGProdCheat::ResolveCountry(CountryName, TEXT("Fac_ClearLines"), Country)) return;
 
-	// 수령은 라인을 남기므로(계속 생산) 실제 라인만 수령해 완제품을 받고, 슬롯은 RemoveLine 으로 비운다.
-	// RemoveLine 이 원본 배열을 줄이므로 사본으로 돈다.
+	// 실제 라인만 즉시 완료시켜 완제품을 받고, 남은 슬롯(더미·수령 보류)은 RemoveLine 으로 비운다.
+	// 수령·RemoveLine 이 원본 배열을 줄이므로 사본으로 돈다.
 	const TArray<FWorldFactoryLineState> Lines = FactoryMgr->GetActiveLines(Country);
-
-	int32 Cleared = 0;
 	for (const FWorldFactoryLineState& Line : Lines)
 	{
 		if (Line.CompanyType != ECompanyType::None)
 		{
 			FactoryMgr->InstantFinishLine(Country, Line.LineId);
-			FactoryMgr->ClaimLine(Country, Line.LineId);
 		}
+	}
+
+	// 일괄 수령 경로 — 라인마다 저장하지 않고 끝에서 한 번만 저장한다
+	OverseasActions::ClaimCountryFactory(GI, Country);
+
+	int32 Cleared = 0;
+	for (const FWorldFactoryLineState& Line : Lines)
+	{
 		if (FactoryMgr->RemoveLine(Country, Line.LineId)) ++Cleared;
 	}
 
@@ -4006,13 +4059,7 @@ void UCGCheatManager::BalvGatePoll()
 		return;
 	}
 
-	// 모달 대기 자동 해소. 이게 없으면 개발 ~40% 지점의 부스트 도박에서 타이머가 영구 정지한다
-	// (SimultaneousTimerTick 이 bBoostGamblePending / IsEventPaused 에서 카운트다운을 건너뜀).
-	// 도박은 항상 안전(false), 이벤트는 항상 첫 선택지 — 무탭 기준선을 흔들지 않기 위한 고정 정책.
-	if (StageMgr->IsBoostGamblePending())
-	{
-		StageMgr->ResolveBoostGamble(false);
-	}
+	// 이벤트는 첫 선택지로 자동 해소해 무탭 측정의 기준선을 유지한다.
 	if (StageMgr->IsEventPaused())
 	{
 		StageMgr->HandleEventChoice(0);
@@ -4137,6 +4184,293 @@ void UCGCheatManager::ClockStatus()
 		*Clock->GetDayKey(), *Clock->GetWeekKey(),
 		*FGameClockRules::FormatCountdown(Clock->GetSecondsUntilDayRoll()), *FGameClockRules::FormatCountdown(Clock->GetSecondsUntilWeekRoll()),
 		Clock->GetDebugOffsetSeconds());
+	// 채택하지 않은 샘플도 찍는다 ― 단조 규칙이 뒤로 간 샘플을 버렸는지 출처와 함께 본다
+	UE_LOG(LogCGCheat, Log, TEXT("[Cheat:ClockStatus] lastSample=%lld src=%s"),
+		Clock->GetLastSampleUnix(), Clock->GetLastSampleSource().IsEmpty() ? TEXT("none") : *Clock->GetLastSampleSource());
+}
+
+void UCGCheatManager::SessionStatus()
+{
+	UCGGameInstance* GI = UCGGameInstance::GetInstance();
+	const UPlayerSessionSubsystem* Session = GI ? GI->GetSubsystem<UPlayerSessionSubsystem>() : nullptr;
+	if (!Session)
+	{
+		UE_LOG(LogCGCheat, Warning, TEXT("[Cheat:SessionStatus] PlayerSessionSubsystem not found"));
+		return;
+	}
+	UE_LOG(LogCGCheat, Log, TEXT("[Cheat:SessionStatus] %s"), *Session->DescribeStateForDebug());
+}
+
+#if !UE_BUILD_SHIPPING
+namespace CGRGoogleProbe
+{
+	const TCHAR* const ProbeAuthIniSection = TEXT("/Script/CompanyGrowthRenewal.FirebaseAuthSubsystem");
+
+	FString SerializeProbeJson(const TSharedRef<FJsonObject>& JsonObject)
+	{
+		FString Serialized;
+		const TSharedRef<TJsonWriter<>> Writer = TJsonWriterFactory<>::Create(&Serialized);
+		FJsonSerializer::Serialize(JsonObject, Writer);
+		return Serialized;
+	}
+
+	// 설정 오류의 1순위 원인을 같은 줄에 적는다 ― 실기기 logcat 만 보고 바로 고칠 수 있게
+	const TCHAR* DescribeIdpFailure(const FString& Message)
+	{
+		if (Message.StartsWith(TEXT("INVALID_IDP_RESPONSE")))
+		{
+			return TEXT("Google 토큰의 aud 가 이 Firebase 프로젝트의 웹 클라이언트 ID 와 다르다 ― GoogleServerClientId 확인");
+		}
+		if (Message.StartsWith(TEXT("OPERATION_NOT_ALLOWED")))
+		{
+			return TEXT("Firebase 콘솔 Authentication 에서 Google 제공자가 꺼져 있다");
+		}
+		if (Message.StartsWith(TEXT("API_KEY")) || Message.Contains(TEXT("API key")))
+		{
+			return TEXT("WebApiKey 가 거부됐다 ― 키 제한(Android 앱 제한 등) 확인");
+		}
+		return TEXT("-");
+	}
+
+	// 삭제 여부를 가르는 판정이라 읽지 못하면 admin 으로 본다
+	bool MayCarryAdminClaim(const FString& FirebaseIdToken)
+	{
+		TArray<FString> Parts;
+		FirebaseIdToken.ParseIntoArray(Parts, TEXT("."), /*bCullEmpty=*/false);
+		if (Parts.Num() != 3)
+		{
+			return true;
+		}
+
+		TArray<uint8> PayloadBytes;
+		if (!FBase64::Decode(Parts[1], PayloadBytes, EBase64Mode::UrlSafe) || PayloadBytes.Num() == 0)
+		{
+			return true;
+		}
+
+		const FUTF8ToTCHAR PayloadText(reinterpret_cast<const ANSICHAR*>(PayloadBytes.GetData()), PayloadBytes.Num());
+		const FString PayloadJson(PayloadText.Length(), PayloadText.Get());
+
+		TSharedPtr<FJsonObject> Payload;
+		const TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(PayloadJson);
+		if (!FJsonSerializer::Deserialize(Reader, Payload) || !Payload.IsValid())
+		{
+			return true;
+		}
+
+		return Payload->HasField(TEXT("admin"));
+	}
+
+	void DeleteProbeUser(const FString& WebApiKey, const FString& FirebaseIdToken, const FString& LocalIdShort)
+	{
+		const TSharedRef<FJsonObject> JsonBody = MakeShared<FJsonObject>();
+		JsonBody->SetStringField(TEXT("idToken"), FirebaseIdToken);
+
+		FCloudRequest Request;
+		Request.Verb = TEXT("POST");
+		Request.AbsoluteUrl = FString::Printf(TEXT("https://identitytoolkit.googleapis.com/v1/accounts:delete?key=%s"), *WebApiKey);
+		Request.Body = SerializeProbeJson(JsonBody);
+		Request.Tag = TEXT("GoogleProbe");
+		Request.Action = TEXT("accounts:delete");
+
+		FCloudHttp::Send(Request, [LocalIdShort](const FCloudResponse& Response)
+		{
+			if (Response.bOk)
+			{
+				UE_LOG(LogCGCheat, Log, TEXT("[GoogleProbe] cleanup ok — 이번 호출로 생긴 Firebase 사용자 삭제 localId=%s…"), *LocalIdShort);
+				return;
+			}
+			UE_LOG(LogCGCheat, Error,
+				TEXT("[GoogleProbe] cleanup FAIL http=%d msg=%s — Firebase 콘솔 Authentication 에서 localId=%s… (방금 만든 Google 사용자)를 직접 지울 것"),
+				Response.HttpStatus, *Response.Message, *LocalIdShort);
+		});
+	}
+
+	void SignInWithIdp(const FString& WebApiKey, const FString& GoogleIdToken)
+	{
+		const TSharedRef<FJsonObject> JsonBody = MakeShared<FJsonObject>();
+		JsonBody->SetStringField(TEXT("postBody"),
+			FString::Printf(TEXT("id_token=%s&providerId=google.com"), *FGenericPlatformHttp::UrlEncode(GoogleIdToken)));
+		JsonBody->SetStringField(TEXT("requestUri"), TEXT("http://localhost"));
+		JsonBody->SetBoolField(TEXT("returnSecureToken"), true);
+		JsonBody->SetBoolField(TEXT("returnIdpCredential"), true);
+
+		FCloudRequest Request;
+		Request.Verb = TEXT("POST");
+		Request.AbsoluteUrl = FString::Printf(TEXT("https://identitytoolkit.googleapis.com/v1/accounts:signInWithIdp?key=%s"), *WebApiKey);
+		Request.Body = SerializeProbeJson(JsonBody);
+		Request.Tag = TEXT("GoogleProbe");
+		Request.Action = TEXT("signInWithIdp");
+
+		FCloudHttp::Send(Request, [WebApiKey](const FCloudResponse& Response)
+		{
+			if (!Response.bOk || !Response.Root.IsValid())
+			{
+				UE_LOG(LogCGCheat, Error, TEXT("[GoogleProbe] FAIL signInWithIdp http=%d msg=%s hint=%s"),
+					Response.HttpStatus, *Response.Message, DescribeIdpFailure(Response.Message));
+				return;
+			}
+
+			// 연결 충돌 등은 200 + errorMessage 로도 온다(설계서 §3.4) ― 성공으로 읽지 않는다
+			FString ErrorMessage;
+			if (Response.Root->TryGetStringField(TEXT("errorMessage"), ErrorMessage) && !ErrorMessage.IsEmpty())
+			{
+				UE_LOG(LogCGCheat, Error, TEXT("[GoogleProbe] FAIL signInWithIdp http=200 errorMessage=%s"), *ErrorMessage);
+				return;
+			}
+
+			FString LocalId;
+			FString FirebaseIdToken;
+			FString ProviderId;
+			bool bIsNewUser = false;
+			Response.Root->TryGetStringField(TEXT("localId"), LocalId);
+			Response.Root->TryGetStringField(TEXT("idToken"), FirebaseIdToken);
+			Response.Root->TryGetStringField(TEXT("providerId"), ProviderId);
+			Response.Root->TryGetBoolField(TEXT("isNewUser"), bIsNewUser);
+
+			if (LocalId.IsEmpty())
+			{
+				UE_LOG(LogCGCheat, Error, TEXT("[GoogleProbe] FAIL signInWithIdp — 200 인데 localId 가 없다"));
+				return;
+			}
+
+			const FString LocalIdShort = LocalId.Left(8);
+			UE_LOG(LogCGCheat, Log, TEXT("[GoogleProbe] OK signInWithIdp localId=%s… isNewUser=%d provider=%s"),
+				*LocalIdShort, bIsNewUser ? 1 : 0, ProviderId.IsEmpty() ? TEXT("-") : *ProviderId);
+
+			// 이미 있던 사용자는 실플레이어·운영자 계정일 수 있다 ― 프로브가 만든 것만 치운다
+			if (!bIsNewUser)
+			{
+				UE_LOG(LogCGCheat, Warning, TEXT("[GoogleProbe] 기존 Firebase 사용자 — 삭제하지 않음 localId=%s… (다음 확인은 처음 쓰는 Google 계정으로)"),
+					*LocalIdShort);
+				return;
+			}
+			if (FirebaseIdToken.IsEmpty())
+			{
+				UE_LOG(LogCGCheat, Error, TEXT("[GoogleProbe] cleanup 불가 — idToken 이 없다. Firebase 콘솔에서 localId=%s… 를 직접 지울 것"),
+					*LocalIdShort);
+				return;
+			}
+			if (MayCarryAdminClaim(FirebaseIdToken))
+			{
+				UE_LOG(LogCGCheat, Warning, TEXT("[GoogleProbe] admin 클레임(또는 판독 실패) — 삭제하지 않음 localId=%s…"), *LocalIdShort);
+				return;
+			}
+
+			DeleteProbeUser(WebApiKey, FirebaseIdToken, LocalIdShort);
+		});
+	}
+}
+#endif
+
+void UCGCheatManager::AuthGoogleProbe()
+{
+#if !UE_BUILD_SHIPPING
+	// 실제 로그인 경로와 같은 차단 조건을 지킨다(설계서 §2 Identity Toolkit 호출)
+	if (UCGDevSettings::IsOfflineMode())
+	{
+		UE_LOG(LogCGCheat, Warning, TEXT("[GoogleProbe] skipped — CG Dev 로컬 모드라 온라인 요청을 보내지 않는다"));
+		return;
+	}
+	if (CGR::CF1CaptureSavePolicy::ShouldSuppressOnlineRequests(FCommandLine::Get(), FPaths::ProjectSavedDir()))
+	{
+		UE_LOG(LogCGCheat, Warning, TEXT("[GoogleProbe] skipped — CF1 캡처 격리 중"));
+		return;
+	}
+
+	FString ServerClientId;
+	FString WebApiKey;
+	if (GConfig)
+	{
+		GConfig->GetString(CGRGoogleProbe::ProbeAuthIniSection, TEXT("GoogleServerClientId"), ServerClientId, GGameIni);
+		GConfig->GetString(CGRGoogleProbe::ProbeAuthIniSection, TEXT("WebApiKey"), WebApiKey, GGameIni);
+	}
+	if (ServerClientId.IsEmpty())
+	{
+		UE_LOG(LogCGCheat, Error, TEXT("[GoogleProbe] GoogleServerClientId 미설정 — DefaultGame.ini [%s] GoogleServerClientId=\"<웹 클라이언트 ID>\""),
+			CGRGoogleProbe::ProbeAuthIniSection);
+		return;
+	}
+	if (WebApiKey.IsEmpty())
+	{
+		UE_LOG(LogCGCheat, Error, TEXT("[GoogleProbe] WebApiKey 미설정 — DefaultGame.ini [%s] WebApiKey"), CGRGoogleProbe::ProbeAuthIniSection);
+		return;
+	}
+	if (FGoogleSignInBridge::IsRequestInFlight())
+	{
+		UE_LOG(LogCGCheat, Warning, TEXT("[GoogleProbe] skipped — 이전 계정 선택 창이 아직 열려 있다"));
+		return;
+	}
+
+	UE_LOG(LogCGCheat, Log, TEXT("[GoogleProbe] start — 계정 선택 창 요청 (serverClientId len=%d)"), ServerClientId.Len());
+
+	// 창이 떠 있는 동안 맵이 바뀌어 치트 매니저가 사라질 수 있다 ― this 를 잡지 않는다
+	FGoogleSignInBridge::RequestIdToken(ServerClientId, [WebApiKey](const FGoogleIdTokenResult& Result)
+	{
+		if (!Result.bOk)
+		{
+			UE_LOG(LogCGCheat, Error, TEXT("[GoogleProbe] FAIL id token kind=%s msg=%s"), LexToString(Result.ErrorKind), *Result.Message);
+			return;
+		}
+		UE_LOG(LogCGCheat, Log, TEXT("[GoogleProbe] OK id token len=%d"), Result.IdToken.Len());
+		CGRGoogleProbe::SignInWithIdp(WebApiKey, Result.IdToken);
+	});
+#endif
+}
+
+void UCGCheatManager::AuthStatus()
+{
+	UCGGameInstance* GI = UCGGameInstance::GetInstance();
+	const UFirebaseAuthSubsystem* AuthMgr = GI ? GI->GetSubsystem<UFirebaseAuthSubsystem>() : nullptr;
+	if (!AuthMgr)
+	{
+		UE_LOG(LogCGCheat, Warning, TEXT("[Cheat:AuthStatus] FirebaseAuthSubsystem not found"));
+		return;
+	}
+	const USaveLoadManager* SaveMgr = GI->GetSubsystem<USaveLoadManager>();
+	UE_LOG(LogCGCheat, Log, TEXT("[Cheat:AuthStatus] %s"), *AuthMgr->DescribeStatusForDebug());
+	if (SaveMgr)
+	{
+		const FString& Owner = SaveMgr->GetConfirmedOwnerPid();
+		UE_LOG(LogCGCheat, Log, TEXT("[Cheat:AuthStatus] save owner=%s held=%d switchFrozen=%d slotReadBlocked=%d"),
+			Owner.IsEmpty() ? TEXT("-") : *Owner.Left(8),
+			SaveMgr->IsOwnershipHeld() ? 1 : 0, SaveMgr->IsAccountSwitchFrozen() ? 1 : 0, SaveMgr->IsSlotReadBlocked() ? 1 : 0);
+	}
+	if (const UCloudSaveSubsystem* CloudSave = GI->GetSubsystem<UCloudSaveSubsystem>())
+	{
+		UE_LOG(LogCGCheat, Log, TEXT("[Cheat:AuthStatus] cloud %s"), *CloudSave->DescribeStatusForDebug());
+	}
+}
+
+void UCGCheatManager::AuthForgetToken()
+{
+#if !UE_BUILD_SHIPPING
+	UCGGameInstance* GI = UCGGameInstance::GetInstance();
+	if (UFirebaseAuthSubsystem* AuthMgr = GI ? GI->GetSubsystem<UFirebaseAuthSubsystem>() : nullptr)
+	{
+		AuthMgr->DevForgetStoredToken();
+	}
+	else
+	{
+		UE_LOG(LogCGCheat, Warning, TEXT("[Cheat:AuthForgetToken] FirebaseAuthSubsystem not found"));
+	}
+#endif
+}
+
+void UCGCheatManager::CloudSaveNow()
+{
+#if !UE_BUILD_SHIPPING
+	UCGGameInstance* GI = UCGGameInstance::GetInstance();
+	UCloudSaveSubsystem* CloudSave = GI ? GI->GetSubsystem<UCloudSaveSubsystem>() : nullptr;
+	if (!CloudSave)
+	{
+		UE_LOG(LogCGCheat, Warning, TEXT("[Cheat:CloudSaveNow] CloudSaveSubsystem not found"));
+		return;
+	}
+	UE_LOG(LogCGCheat, Log, TEXT("[Cheat:CloudSaveNow] %s"), *CloudSave->DescribeStatusForDebug());
+	const bool bSent = CloudSave->RequestUploadNow(TEXT("cheat"));
+	UE_LOG(LogCGCheat, Log, TEXT("[Cheat:CloudSaveNow] sent=%d ― 결과는 [CloudSave] upload ok|skip|fail 줄"), bSent ? 1 : 0);
+#endif
 }
 
 void UCGCheatManager::QuestReport(const FString& CounterName, int64 Amount)

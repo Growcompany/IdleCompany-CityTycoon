@@ -7,16 +7,17 @@
 #include "Enum/CountryType.h"
 #include "MapActionBubbleWidget.generated.h"
 
-class UImage;
+class UBubbleElementWidget;
 class UCommonTextBlock;
 class UTexture2D;
-class UCommonButtonStyle;
 
 UENUM()
 enum class EMapActionBubbleKind : uint8
 {
 	Claim,
 	Sell,
+	// 광산 창고가 가득 ― 받기가 아니라 서랍을 연다
+	MineFull,
 };
 
 DECLARE_DELEGATE_TwoParams(FOnMapActionBubbleClicked, EMapActionBubbleKind /*Kind*/, ECountryType /*Country*/);
@@ -39,23 +40,37 @@ namespace MapBubbles
 	COMPANYGROWTHRENEWAL_API FText ClaimAllCountLabel(int32 Pending);
 	// 서랍이 열려 있으면 지도 아래 모두 받기는 서랍 뒤에 묻히므로 접는다.
 	COMPANYGROWTHRENEWAL_API bool ShouldShowClaimAll(int32 AllPending, bool bDrawerOpen);
+	COMPANYGROWTHRENEWAL_API FText MineFullLabel();
+	// 기본 지도에서 광산 나라는 자원 하나라도 가득일 때만 작은 「가득」을 띄운다. 공장 받기가 있으면 받기가 우선.
+	COMPANYGROWTHRENEWAL_API bool ShowsMineFull(int32 FactoryPending, bool bAnyMineFull, bool bDrawerOpen);
+	COMPANYGROWTHRENEWAL_API float FindBodyOffsetX(const FSlateRect& Body, const TArray<FSlateRect>& Obstacles,
+		const FSlateRect& Viewport, float Gap, float MaxOffset = TNumericLimits<float>::Max());
 }
 
 /**
- * 지도 미니어처 위 할 일 말풍선 버튼. 금빛 = 그 나라 받기, 초록 = 가장 비싸게 사는 무역항에서 전부 팔기.
- * 면·림·눌림은 WBP 가 고른 공용 CTA 스타일(ClaimStyle/SellStyle)이 그리고, 코드는 종류·글자만 바꾼다.
+ * 메인맵 공용 버블 비주얼을 포함하는 지도 행동 버튼.
+ * WBP가 셸·정렬·상태 스타일을 소유하고 코드는 국가 행동과 DT 아이콘을 주입한다.
  */
-UCLASS()
+UCLASS(meta=(DisableNativeTick))
 class COMPANYGROWTHRENEWAL_API UMapActionBubbleWidget : public UCommonButtonBase
 {
 	GENERATED_BODY()
 
 public:
-	void SetBubble(EMapActionBubbleKind InKind, ECountryType InCountry, const FText& Label);
+	void SetBubble(EMapActionBubbleKind InKind, ECountryType InCountry, const FText& Label, UTexture2D* InClaimIcon = nullptr);
+	void SetBodyOffsetX(float InOffset);
+	void UpdateFloatMotion(float DeltaSeconds);
+	float GetBodyOffsetX() const { return BodyOffsetX; }
+	float GetFloatDistance() const { return FloatDistance; }
+	float GetFloatOffsetY() const { return FloatOffsetY; }
+	UBubbleElementWidget* GetBubbleVisual() const { return BubbleVisual; }
 
 	EMapActionBubbleKind GetKind() const { return Kind; }
 	ECountryType GetCountry() const { return Country; }
 	FText GetLabel() const;
+	float GetTailBottomOverhang() const;
+	FMargin GetDecorationOverflow() const;
+	float GetMaxAttachedBodyOffset() const;
 
 	FOnMapActionBubbleClicked OnBubbleClicked;
 
@@ -64,42 +79,33 @@ protected:
 	virtual void NativeOnClicked() override;
 
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
-	TObjectPtr<UImage> IconImage;
+	TObjectPtr<UBubbleElementWidget> BubbleVisual;
 
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
 	TObjectPtr<UCommonTextBlock> LabelText;
 
 	UPROPERTY(EditAnywhere, Category = "Bubble")
-	TSubclassOf<UCommonButtonStyle> ClaimStyle;
+	FSlateBrush ClaimIconBrush;
 
 	UPROPERTY(EditAnywhere, Category = "Bubble")
-	TSubclassOf<UCommonButtonStyle> SellStyle;
+	FSlateBrush SellIconBrush;
 
-	UPROPERTY(EditAnywhere, Category = "Bubble")
-	TObjectPtr<UTexture2D> ClaimIcon;
+	UPROPERTY(EditDefaultsOnly, Category = "Bubble|Motion", meta = (ClampMin = "0"))
+	float FloatDistance = 0.0f;
 
-	UPROPERTY(EditAnywhere, Category = "Bubble")
-	TObjectPtr<UTexture2D> SellIcon;
-
-	// 골드·그린 면 위 잉크(시안 #3A2A00 / #0E2A08). 라벨 외곽선은 쓰지 않는다(카탈로그 §6).
-	UPROPERTY(EditAnywhere, Category = "Bubble")
-	FLinearColor ClaimInk = FLinearColor::FromSRGBColor(FColor(0x3A, 0x2A, 0x00));
-
-	UPROPERTY(EditAnywhere, Category = "Bubble")
-	FLinearColor SellInk = FLinearColor::FromSRGBColor(FColor(0x0E, 0x2A, 0x08));
-
-	// 상자 아이콘은 흰 면 + 검은 테라 원색 그대로, 배 아이콘은 흰 실루엣이라 잉크로 칠한다. 알파 0 = 원색.
-	UPROPERTY(EditAnywhere, Category = "Bubble")
-	FLinearColor ClaimIconTint = FLinearColor::Transparent;
-
-	UPROPERTY(EditAnywhere, Category = "Bubble")
-	FLinearColor SellIconTint = FLinearColor::FromSRGBColor(FColor(0x0E, 0x2A, 0x08));
+	UPROPERTY(EditDefaultsOnly, Category = "Bubble|Motion", meta = (ClampMin = "0.01"))
+	float FloatHalfPeriod = 1.0f;
 
 private:
-	void ApplyKindLook();
+	void ApplyIcon();
+	void ApplyTranslation();
+
+	UPROPERTY(Transient)
+	TObjectPtr<UTexture2D> PendingClaimIcon;
+	float FloatElapsed = 0.0f;
+	float BodyOffsetX = 0.0f;
+	float FloatOffsetY = 0.0f;
 
 	EMapActionBubbleKind Kind = EMapActionBubbleKind::Claim;
 	ECountryType Country = ECountryType::None;
-	bool bLookApplied = false;
-	EMapActionBubbleKind AppliedKind = EMapActionBubbleKind::Claim;
 };

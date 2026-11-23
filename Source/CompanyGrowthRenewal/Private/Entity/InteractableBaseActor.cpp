@@ -92,14 +92,6 @@ AInteractableBaseActor::AInteractableBaseActor()
 	{
 		Wooble_Curve = Wooble_CurveObj.Object;
 	}
-
-	static ConstructorHelpers::FObjectFinder<UMaterial> ShapeDrawMatObj(
-		TEXT("/Game/CompanyGrowth/Environment/Materials/M_ShapeDraw.M_ShapeDraw")
-	);
-	if (ShapeDrawMatObj.Succeeded())
-	{
-		ShapeDrawMaterial = ShapeDrawMatObj.Object;
-	}
 }
 
 void AInteractableBaseActor::SetInteractableInfo(const FInteractableInfo& InInfo)
@@ -286,11 +278,6 @@ void AInteractableBaseActor::ReCalcBoxExtent() const
 	{
 		ReCalcBoxExtentDelegate->Broadcast();
 	}
-}
-
-void AInteractableBaseActor::CalcTemporaryDistanceFromLocation(FVector InLocation)
-{
-	DistSquared = FVector::DistSquared(GetActorLocation(), InLocation);
 }
 
 void AInteractableBaseActor::UpdateNavBlockerState()

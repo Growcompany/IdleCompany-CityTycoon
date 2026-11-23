@@ -1,4 +1,4 @@
-// 국가 서랍 줄 부품(월드맵 UI 정돈 Task 6)의 에디터 전용 콘솔 명령 두 개.
+﻿// 국가 서랍 줄 부품(월드맵 UI 정돈 Task 6)의 에디터 전용 콘솔 명령 두 개.
 //
 //   CGR.WorldMapUI.RegisterGoodsTile  ― DT_WidgetClass 에 DrawerGoodsTile 한 행만 네이티브 AddRow
 //   CGR.WorldMapUI.RenderRows         ― 줄 WBP 를 상태별 픽스처로 그려 PNG + 지오메트리 JSON
@@ -48,6 +48,7 @@
 #include "Components/TextBlock.h"
 #include "UI/Element/Buttons/CostActionButtonWidget.h"
 #include "UI/Panel/CountryDrawerModel.h"
+#include "UI/Panel/InstantFinishConfirmWidget.h"
 #include "UObject/Package.h"
 #include "UObject/SavePackage.h"
 #include "UObject/StrongObjectPtr.h"
@@ -76,6 +77,94 @@ namespace CGRDrawerRowsAuthoring
 	{
 		return static_cast<uint8>(A.WidgetType) == static_cast<uint8>(B.WidgetType)
 			&& FWidgetDataTable::StaticStruct()->CompareScriptStruct(&A, &B, 0);
+	}
+
+	static void RegisterInstantFinishConfirm(const TArray<FString>&)
+	{
+		const FString Dir = FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir() / TEXT("WorldMapUIOverhaul/Task8/8c"));
+		IFileManager::Get().MakeDirectory(*Dir, true);
+		TSharedRef<FJsonObject> Report = MakeShared<FJsonObject>();
+		Report->SetBoolField(TEXT("success"), false);
+		Report->SetStringField(TEXT("error"), TEXT("operation_not_completed"));
+		ON_SCOPE_EXIT { WriteJson(Report, Dir / TEXT("dt_instant_finish.json")); };
+		if (!GEditor || GEditor->PlayWorld)
+		{
+			Report->SetStringField(TEXT("error"), TEXT("editor_only_pie_stopped"));
+			return;
+		}
+		UDataTable* Table = LoadObject<UDataTable>(nullptr, TableAssetPath);
+		if (!Table || Table->GetRowStruct() != FWidgetDataTable::StaticStruct() || Table->GetOutermost()->IsDirty())
+		{
+			Report->SetStringField(TEXT("error"), TEXT("table_missing_wrong_struct_or_dirty"));
+			return;
+		}
+		UClass* WidgetClass = LoadObject<UClass>(nullptr,
+			TEXT("/Game/CompanyGrowth/UI/Panels/WorldMap/UI_InstantFinishConfirm.UI_InstantFinishConfirm_C"));
+		if (!WidgetClass || !WidgetClass->IsChildOf(UInstantFinishConfirmWidget::StaticClass()))
+		{
+			Report->SetStringField(TEXT("error"), TEXT("widget_missing_or_wrong_parent"));
+			return;
+		}
+		const FName RowKey(TEXT("InstantFinishConfirm"));
+		TMap<FName, FWidgetDataTable> Before;
+		for (const TPair<FName, uint8*>& Pair : Table->GetRowMap())
+		{
+			Before.Add(Pair.Key, *reinterpret_cast<const FWidgetDataTable*>(Pair.Value));
+		}
+		Report->SetNumberField(TEXT("before_count"), Before.Num());
+		for (const TPair<FName, FWidgetDataTable>& Pair : Before)
+		{
+			if (Pair.Key != RowKey && Pair.Value.WidgetType == EWidgetType::InstantFinishConfirm)
+			{
+				Report->SetStringField(TEXT("error"), TEXT("widget_type_already_used_by:") + Pair.Key.ToString());
+				return;
+			}
+		}
+		FWidgetDataTable NewRow;
+		NewRow.WidgetType = EWidgetType::InstantFinishConfirm;
+		NewRow.WidgetClass = WidgetClass;
+		if (const FWidgetDataTable* Existing = Before.Find(RowKey))
+		{
+			const bool bSame = RowsEqual(*Existing, NewRow);
+			Report->SetBoolField(TEXT("success"), bSame);
+			Report->SetBoolField(TEXT("already_registered"), bSame);
+			Report->SetBoolField(TEXT("other_rows_preserved"), bSame);
+			Report->SetNumberField(TEXT("after_count"), Before.Num());
+			Report->SetStringField(TEXT("error"), bSame ? TEXT("") : TEXT("row_exists_with_other_values"));
+			return;
+		}
+		Table->AddRow(RowKey, NewRow);
+		bool bPreserved = Table->GetRowMap().Num() == Before.Num() + 1;
+		for (const TPair<FName, FWidgetDataTable>& Pair : Before)
+		{
+			const FWidgetDataTable* Now = Table->FindRow<FWidgetDataTable>(Pair.Key, TEXT("InstantFinishRegister"), false);
+			bPreserved &= Now && RowsEqual(*Now, Pair.Value);
+		}
+		const FWidgetDataTable* Added = Table->FindRow<FWidgetDataTable>(RowKey, TEXT("InstantFinishRegister"), false);
+		bPreserved &= Added && RowsEqual(*Added, NewRow);
+		Report->SetBoolField(TEXT("other_rows_preserved"), bPreserved);
+		Report->SetNumberField(TEXT("after_count"), Table->GetRowMap().Num());
+		if (!bPreserved)
+		{
+			Table->RemoveRow(RowKey);
+			Report->SetStringField(TEXT("error"), TEXT("rows_not_preserved"));
+			return;
+		}
+		UPackage* Package = Table->GetOutermost();
+		Package->MarkPackageDirty();
+		FSavePackageArgs SaveArgs;
+		SaveArgs.TopLevelFlags = RF_Public | RF_Standalone;
+		SaveArgs.Error = GWarn;
+		const FString Filename = FPackageName::LongPackageNameToFilename(Package->GetName(), FPackageName::GetAssetPackageExtension());
+		const bool bSaved = UPackage::SavePackage(Package, nullptr, *Filename, SaveArgs);
+		if (!bSaved)
+		{
+			Table->RemoveRow(RowKey);
+			Package->SetDirtyFlag(false);
+		}
+		Report->SetBoolField(TEXT("saved"), bSaved);
+		Report->SetBoolField(TEXT("success"), bSaved);
+		Report->SetStringField(TEXT("error"), bSaved ? TEXT("") : TEXT("save_failed_restored"));
 	}
 
 	static void RegisterGoodsTile(const TArray<FString>&)
@@ -373,7 +462,7 @@ namespace CGRDrawerRowsAuthoring
 			{
 				Row->SetRow(nullptr, FText::AsNumber(3), FText::FromString(TEXT("빈 라인")), false,
 					FText::FromString(TEXT("제품을 고르면 생산을 시작합니다")), FText::GetEmpty(), EDrawerRowTone::Normal);
-				Row->SetAction(FText::FromString(TEXT("생산 시작")));
+				Row->SetAction(CountryDrawer::StartLineLabel());
 				Row->SetLocked(false);
 				Row->SetEmptyPlate(true);
 			}
@@ -383,7 +472,7 @@ namespace CGRDrawerRowsAuthoring
 			if (UDrawerInfoRowWidget* Row = Cast<UDrawerInfoRowWidget>(W))
 			{
 				Row->SetRow(nullptr, FText::GetEmpty(), FText::FromString(TEXT("4번 라인")), false,
-					FText::FromString(TEXT("강화의 라인 증설로 열립니다")), FText::GetEmpty(), EDrawerRowTone::Normal);
+					CountryDrawer::LockedLineDetail(), FText::GetEmpty(), EDrawerRowTone::Normal);
 				Row->SetAction(FText::GetEmpty());
 				Row->SetLocked(true);
 			}
@@ -419,7 +508,7 @@ namespace CGRDrawerRowsAuthoring
 		{
 			if (UDrawerHeroRowWidget* Hero = Cast<UDrawerHeroRowWidget>(W))
 			{
-				Hero->SetSummary(FText::FromString(TEXT("싱가포르 무역항")), FText::FromString(TEXT("시세 ×1.2 · 주문을 먼저 채웁니다")));
+				Hero->SetSummary(FText::FromString(TEXT("미국 무역항")), FText::FromString(TEXT("시세 ×1.2 · 주문을 먼저 채웁니다")));
 				Hero->SetAction(FText::FromString(TEXT("모두 판매")), EResourceType::Money, 175000);
 				Hero->SetFacilityTile(Box, FLinearColor(FColor(0x17, 0x84, 0x78)));
 			}
@@ -498,7 +587,7 @@ namespace CGRDrawerRowsAuthoring
 		R.World = World;
 		TStrongObjectPtr<UUserWidget> Panel(NewObject<UUserWidget>(World, DrawerClass, NAME_None, RF_Transient));
 		Panel->SetDesignerFlags(R.Flags);
-		if (!Panel->Initialize()) { return false; }
+		if (!Panel->Initialize() || !Panel->GetRootWidget()) { return false; }
 		auto FindNamed = [&Panel](const TCHAR* Name) { return Panel->GetWidgetFromName(FName(Name)); };
 		UTexture2D* Box = Tex(TEXT("/Game/CompanyGrowth/UI/Textures/UIIcon/box.box"));
 		UTexture2D* Glyph = Tex(TEXT("/Game/CompanyGrowth/UI/Textures/Industry/T_IndustryGlyph_Electronics.T_IndustryGlyph_Electronics"));
@@ -659,11 +748,11 @@ namespace CGRDrawerRowsAuthoring
 				const int32 NextNumber = FactoryLines.Num() + 1;
 				InfoRows[0]->SetRow(nullptr, FText::AsNumber(NextNumber), FText::FromString(TEXT("빈 라인")), false,
 					FText::FromString(TEXT("제품을 고르면 생산을 시작합니다")), FText::GetEmpty(), EDrawerRowTone::Normal);
-				InfoRows[0]->SetAction(FText::FromString(TEXT("생산 시작")));
+				InfoRows[0]->SetAction(CountryDrawer::StartLineLabel());
 				InfoRows[0]->SetLocked(false);
 				InfoRows[0]->SetEmptyPlate(true);
 				InfoRows[1]->SetRow(nullptr, FText::GetEmpty(), FText::FromString(FString::Printf(TEXT("%d번 라인"), NextNumber + 1)), true,
-					FText::FromString(TEXT("강화의 라인 증설로 열립니다")), FText::GetEmpty(), EDrawerRowTone::Normal);
+					CountryDrawer::LockedLineDetail(), FText::GetEmpty(), EDrawerRowTone::Normal);
 				InfoRows[1]->SetAction(FText::GetEmpty());
 				InfoRows[1]->SetEmptyPlate(false);
 				InfoRows[1]->SetLocked(true);
@@ -698,8 +787,8 @@ namespace CGRDrawerRowsAuthoring
 		{
 			if (UDrawerHeroRowWidget* HeroRow = Cast<UDrawerHeroRowWidget>(FindNamed(TEXT("MineHero"))))
 			{
-				HeroRow->SetSummary(FText::FromString(TEXT("구리 광산")), FText::FromString(TEXT("라인 1개 · 가득 참 1")));
-				HeroRow->SetAction(FText::FromString(TEXT("모두 받기")), EResourceType::Box, 5);
+				HeroRow->SetSummary(FText::FromString(TEXT("구리 광산")), CountryDrawer::MineIntakeSummary(2.f));
+				HeroRow->SetAutoStatus(CountryDrawer::MineIntakeTitle());
 				HeroRow->SetFacilityTile(nullptr, FLinearColor(FColor(0x8F, 0x60, 0x40)));
 			}
 			if (MineLine)
@@ -713,7 +802,7 @@ namespace CGRDrawerRowsAuthoring
 			if (InfoRows.Num() >= 1)
 			{
 				InfoRows[0]->SetRow(nullptr, FText::GetEmpty(), FText::FromString(TEXT("2번 라인")), true,
-					FText::FromString(TEXT("강화의 라인 증설로 열립니다")), FText::GetEmpty(), EDrawerRowTone::Normal);
+					CountryDrawer::LockedLineDetail(), FText::GetEmpty(), EDrawerRowTone::Normal);
 				InfoRows[0]->SetAction(FText::GetEmpty());
 				InfoRows[0]->SetEmptyPlate(false);
 				InfoRows[0]->SetLocked(true);
@@ -723,7 +812,7 @@ namespace CGRDrawerRowsAuthoring
 		{
 			if (UDrawerHeroRowWidget* HeroRow = Cast<UDrawerHeroRowWidget>(FindNamed(TEXT("PortHero"))))
 			{
-				HeroRow->SetSummary(FText::FromString(TEXT("싱가포르 무역항")), FText::FromString(TEXT("시세 ×1.2 · 주문을 먼저 채웁니다")));
+				HeroRow->SetSummary(FText::FromString(TEXT("미국 무역항")), FText::FromString(TEXT("시세 ×1.2 · 주문을 먼저 채웁니다")));
 				HeroRow->SetAction(FText::FromString(TEXT("모두 판매")), EResourceType::Money, Scene == EDrawerScene::Port ? 175000 : 0);
 				HeroRow->SetFacilityTile(Box, FLinearColor(FColor(0x17, 0x84, 0x78)));
 			}
@@ -974,6 +1063,11 @@ namespace CGRDrawerRowsAuthoring
 		TEXT("CGR.WorldMapUI.RegisterGoodsTile"),
 		TEXT("Add the DrawerGoodsTile row to DT_WidgetClass natively; other rows are proven unchanged before saving."),
 		FConsoleCommandWithArgsDelegate::CreateStatic(&RegisterGoodsTile));
+
+	static FAutoConsoleCommand RegisterInstantFinishConfirmCommand(
+		TEXT("CGR.WorldMapUI.RegisterInstantFinishConfirm"),
+		TEXT("Register one InstantFinishConfirm row while preserving every other raw row."),
+		FConsoleCommandWithArgsDelegate::CreateStatic(&RegisterInstantFinishConfirm));
 
 	static FAutoConsoleCommand RenderRowsCommand(
 		TEXT("CGR.WorldMapUI.RenderRows"),

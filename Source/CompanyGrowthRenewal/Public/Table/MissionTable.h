@@ -103,4 +103,8 @@ struct FMissionTable : public FTableRowBase
 	// 인수 체험 미션의 회수율(%) 고정값. 0 = 회사 표대로 굴린다 ― 강제 체험의 첫인상이 손해·대박으로 갈리지 않게
 	UPROPERTY(EditAnywhere, BlueprintReadOnly)
 	int32 FixedAcquireYieldPct = 0;
+
+	// 인수·회수·철거·부지 구매 체험이 짚을 도시 회사 키(DT_CityCompany). 0 = 지정 없음 ― 그 회사를 못 쓰면 규칙대로 다른 회사로 넘어간다
+	UPROPERTY(EditAnywhere, BlueprintReadOnly)
+	int32 TutorialAcquireCompanyKey = 0;
 };

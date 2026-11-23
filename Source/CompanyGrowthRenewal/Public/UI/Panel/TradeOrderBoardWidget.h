@@ -139,6 +139,4 @@ private:
 
 	// 카드 생성 헬퍼
 	UWidget* CreateOrderCard(const FTradeOrder& Order);
-
-	FString FormatDuration(const FTimespan& Duration) const;
 };

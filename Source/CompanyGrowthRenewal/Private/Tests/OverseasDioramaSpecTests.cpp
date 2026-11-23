@@ -46,7 +46,6 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOverseasSpecMineKindTest, "CGR.Overseas.Spec.M
 bool FOverseasSpecMineKindTest::RunTest(const FString& Parameters)
 {
 	TestTrue(TEXT("oil"), OverseasDiorama::MineKindFor(EResourceType::Oil) == EDioramaMineKind::Pump);
-	TestTrue(TEXT("wood"), OverseasDiorama::MineKindFor(EResourceType::Wood) == EDioramaMineKind::Lumber);
 	TestTrue(TEXT("iron"), OverseasDiorama::MineKindFor(EResourceType::IronOre) == EDioramaMineKind::Pit);
 	return true;
 }
@@ -104,7 +103,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOverseasSpecHubOnlyTest, "CGR.Overseas.Spec.Hu
 bool FOverseasSpecHubOnlyTest::RunTest(const FString& Parameters)
 {
 	FDioramaSpecInputs In;
-	In.Country = ECountryType::Singapore;
+	In.Country = ECountryType::USA;
 	In.bPort = true;
 	const FOverseasDioramaSpec Spec = OverseasDiorama::AssembleSpec(In);
 	TestTrue(TEXT("port"), Spec.Port.bPresent);
@@ -127,6 +126,35 @@ bool FOverseasSpecMultiCraneTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOverseasSpecPortCargoTest, "CGR.Overseas.Spec.PortCargo",
+	EAutomationTestFlags::ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+bool FOverseasSpecPortCargoTest::RunTest(const FString& Parameters)
+{
+	TestEqual(TEXT("empty"), OverseasDiorama::PortCargoCount(0), 0);
+	TestEqual(TEXT("negative"), OverseasDiorama::PortCargoCount(-10), 0);
+	TestEqual(TEXT("one item"), OverseasDiorama::PortCargoCount(1), 1);
+	TestEqual(TEXT("nine items"), OverseasDiorama::PortCargoCount(9), 3);
+	TestEqual(TEXT("ten items"), OverseasDiorama::PortCargoCount(10), 4);
+	TestEqual(TEXT("below a decimal boundary"), OverseasDiorama::PortCargoCount(999), 9);
+	TestEqual(TEXT("exact decimal boundary"), OverseasDiorama::PortCargoCount(1000), 10);
+	TestTrue(TEXT("monotonic"), OverseasDiorama::PortCargoCount(999) <= OverseasDiorama::PortCargoCount(1000));
+	TestEqual(TEXT("cap"), OverseasDiorama::PortCargoCount(MAX_int64), 18);
+
+	FDioramaSpecInputs In;
+	In.Country = ECountryType::USA;
+	In.bPort = true;
+	In.WarehouseQuantity = 10;
+	const FOverseasDioramaSpec Ten = OverseasDiorama::AssembleSpec(In);
+	TestEqual(TEXT("stock copied"), Ten.Port.WarehouseQuantity, static_cast<int64>(10));
+	In.WarehouseQuantity = 11;
+	TestEqual(TEXT("same appearance bucket"), OverseasDiorama::AssembleSpec(In).GetLookHash(), Ten.GetLookHash());
+	In.WarehouseQuantity = 100;
+	TestNotEqual(TEXT("new appearance bucket"), OverseasDiorama::AssembleSpec(In).GetLookHash(), Ten.GetLookHash());
+	In.WarehouseQuantity = -1;
+	TestEqual(TEXT("negative stock clamped"), OverseasDiorama::AssembleSpec(In).Port.WarehouseQuantity, static_cast<int64>(0));
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOverseasSpecMineNoResourcesTest, "CGR.Overseas.Spec.MineNoResources",
 	EAutomationTestFlags::ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 bool FOverseasSpecMineNoResourcesTest::RunTest(const FString& Parameters)
@@ -138,6 +166,32 @@ bool FOverseasSpecMineNoResourcesTest::RunTest(const FString& Parameters)
 	const FOverseasDioramaSpec Spec = OverseasDiorama::AssembleSpec(In);
 	TestFalse(TEXT("no mine"), Spec.Mine.bPresent);
 	TestFalse(TEXT("nothing"), Spec.HasAny());
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOverseasSpecMineNineUnitsTest, "CGR.Overseas.Spec.MineNineUnits",
+	EAutomationTestFlags::ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+bool FOverseasSpecMineNineUnitsTest::RunTest(const FString& Parameters)
+{
+	FDioramaSpecInputs In;
+	In.Country = ECountryType::Australia;
+	In.bMine = true;
+	In.MinableResources = { EResourceType::IronOre };
+	In.MineMaxLines = 10;
+	for (int32 Index = 0; Index < 9; ++Index)
+	{
+		In.MineActiveLines.Add(DioSpecMineUnit(EResourceType::IronOre,
+			Index == 8 ? EDioramaSlotState::Completed : EDioramaSlotState::Running, Index * 0.1f));
+	}
+	const FOverseasDioramaSpec Spec = OverseasDiorama::AssembleSpec(In);
+	TestEqual(TEXT("nine visible units despite a larger input limit"), Spec.Mine.Units.Num(), 9);
+	for (int32 Index = 0; Index < Spec.Mine.Units.Num(); ++Index)
+	{
+		TestEqual(*FString::Printf(TEXT("duplicate resource line %d retains state"), Index),
+			Spec.Mine.Units[Index].State, In.MineActiveLines[Index].State);
+		TestEqual(*FString::Printf(TEXT("duplicate resource line %d retains fill"), Index),
+			Spec.Mine.Units[Index].Fill01, In.MineActiveLines[Index].Fill01);
+	}
 	return true;
 }
 
@@ -167,8 +221,8 @@ bool FOverseasSpecAllOilTest::RunTest(const FString& Parameters)
 	FDioramaMineSpec Mine;
 	Mine.Units = { DioSpecMineUnit(EResourceType::Oil, EDioramaSlotState::Empty, 0.f), DioSpecMineUnit(EResourceType::Oil, EDioramaSlotState::Running, 0.f) };
 	TestTrue(TEXT("all oil"), Mine.IsAllOil());
-	Mine.Units.Add(DioSpecMineUnit(EResourceType::Wood, EDioramaSlotState::Empty, 0.f));
-	TestFalse(TEXT("oil + wood"), Mine.IsAllOil());
+	Mine.Units.Add(DioSpecMineUnit(EResourceType::Copper, EDioramaSlotState::Empty, 0.f));
+	TestFalse(TEXT("oil + copper"), Mine.IsAllOil());
 	return true;
 }
 

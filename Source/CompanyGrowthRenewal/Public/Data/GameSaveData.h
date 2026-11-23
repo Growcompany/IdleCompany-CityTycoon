@@ -35,6 +35,13 @@
 #include "Data/SideContentSaveData.h"
 #include "Data/ManufacturingDevelopmentLedger.h"
 #include "Data/FacilityInstantFinishTransaction.h"
+#include "Data/RewardClaimTransaction.h"
+#include "Data/OperationAccelerationTransaction.h"
+#include "Data/OperationRerunTransaction.h"
+#include "Data/ShopPurchaseTransaction.h"
+#include "Data/CloudUnresolvedOp.h"
+#include "Data/RankingReportTransaction.h"
+#include "Data/PlayerSessionRules.h"
 #include "GameSaveData.generated.h"
 
 USTRUCT(BlueprintType)
@@ -42,8 +49,15 @@ struct FGameSaveData
 {
     GENERATED_BODY()
 
+    // ===== 계정 귀속 (Firebase 3단계 §6.1) =====
+
+    // 이 진행의 주인 pid. 비어 있으면 표시 없음 ― 첫 세션 응답이 그 pid 로 표시한다. 온라인 슬롯만 쓴다
     UPROPERTY(SaveGame)
-    TArray<FEmployeeInstance> EmployeeList;
+    FString OwnerPid;
+
+    // 이 세이브가 이어받은 클라우드 백업 세대(설계 §6.2 세대 검사). 새 게임 = 0
+    UPROPERTY(SaveGame)
+    int64 CloudBaseGeneration = 0;
 
     UPROPERTY(SaveGame)
     int32 NextEmployeeID = 1;
@@ -154,11 +168,7 @@ struct FGameSaveData
     UPROPERTY(SaveGame)
     bool bCurrentMissionReadyToClaim = false;
 
-    // 수익 설명 도중 실제 지급된 첫 회사 수익. 안내 완료와 별도로 보존한다.
-    UPROPERTY(SaveGame)
-    bool bCurrentMissionRevenueReceived = false;
-
-    // 도출형 미션(M8~M31)의 래치 걸음이 속한 미션 ID. 같은 미션으로 복원될 때만 아래 래치를 되살린다.
+    // 도출형 튜토리얼 미션의 래치 걸음이 속한 미션 ID. 같은 미션으로 복원될 때만 아래 래치를 되살린다.
     UPROPERTY(SaveGame)
     FName DerivedMissionLatchID;
 
@@ -292,33 +302,7 @@ struct FGameSaveData
 
     // ===== 월드맵 생산 시스템 =====
 
-    // 원자재 인벤토리 (WorldMapManager 소유)
-    UPROPERTY(SaveGame)
-    TMap<ERawMaterialType, int64> WorldMap_RawMaterialInventory;
-
-    UPROPERTY(SaveGame)
-    int64 WorldMap_EnergyCount = 0;
-
-    UPROPERTY(SaveGame)
-    int64 WorldMap_RefinedOilCount = 0;
-
-    // 나라별 채광소 상태
-    UPROPERTY(SaveGame)
-    TArray<FMiningFacility> WorldMap_Mines;
-
-    // 공장 라인 상태
-    UPROPERTY(SaveGame)
-    TArray<FFactoryLine> WorldMap_Lines;
-
-    // 나라별 자동 배정 설정
-    UPROPERTY(SaveGame)
-    TMap<ECountryType, bool> WorldMap_AutoAssign;
-
-    // 공장 라인 대기 중인 생산 주문서 큐
-    UPROPERTY(SaveGame)
-    TArray<FProductionOrder> WorldMap_PendingQueue;
-
-    // 완성품 창고 (Key = FIntPoint(CompanyType, ProjectIndex))
+    // 완성품 창고 (WorldMapManager 소유, Key = FIntPoint(CompanyType, ProjectIndex))
     UPROPERTY(SaveGame)
     TMap<FIntPoint, int64> WorldMap_ProductInventory;
 
@@ -326,28 +310,74 @@ struct FGameSaveData
     UPROPERTY(SaveGame)
     TMap<FIntPoint, uint8> WorldMap_ProductGrades;
 
-    // 마지막 저장 시각 (오프라인 catchup용)
+    // 저장 시점의 경제 시각(UGameClockSubsystem::GetEconomyNowUtc). 채광·공장 라인 시각과 주문 만료 시각이 이 축 위에 있다.
+    // 다음 실행의 첫 로드가 이 값에서 경제 시계를 이어 가고, 서버 시각과의 공백은 오프라인 상한까지만 흐른 것으로 친다.
     UPROPERTY(SaveGame)
-    FDateTime WorldMap_LastSaveUtc;
+    FDateTime EconomyClockUtc;
 
     // 나라 × 산업 시장 수요 게이지 상태 (CountryMarketManager 소유)
     UPROPERTY(SaveGame)
     TArray<FCountryMarketState> WorldMap_CountryMarketStates;
 
-    // ===== 채광 시스템 (UMineManager 신규) =====
-    // 위 WorldMap_Mines (TArray<FMiningFacility>) 는 레거시 시스템. 이 필드가 새 시스템.
-    // 오프라인 catchup 은 PlayFab OnOfflineGainsRequested 시퀀스가 권위 (12h 캡, 1.0x 효율 + Storage 자연 캡).
+    // ===== 채광 시스템 (UMineManager) =====
+    // 오프라인 catchup 은 세션 서브시스템 OnOfflineGainsRequested(서버 경과 초)가 권위 (12h 캡, 1.0x 효율 + Storage 자연 캡).
     UPROPERTY(SaveGame)
     TMap<ECountryType, FCountryMineData> WorldMap_MineData;
 
     // ===== 월드 공장 시스템 (UWorldFactoryManager) =====
     // 국가별 라인 진행/완성 상태 + 강화 레벨. LineElapsedSec 누적 모델 → 자체 LastTick 불필요.
-    // 오프라인 catchup 은 PlayFab OnOfflineGainsRequested 시퀀스가 권위 (12h 캡, 0.2x 효율).
+    // 오프라인 catchup 은 세션 서브시스템 OnOfflineGainsRequested(서버 경과 초)가 권위 (12h 캡, 0.2x 효율).
     UPROPERTY(SaveGame)
     TMap<ECountryType, FCountryFactoryData> WorldMap_FactoryData;
 
     UPROPERTY(SaveGame)
     TArray<FFacilityInstantFinishTransaction> PendingFacilityInstantFinishes;
+
+    // 서버 경제 모드의 보상 수령·운영 가속 저널 ― 서버가 확정할 때까지 같은 opId 로 재전송한다
+    UPROPERTY(SaveGame)
+    TArray<FRewardClaimTransaction> PendingRewardClaims;
+
+    UPROPERTY(SaveGame)
+    TArray<FOperationAccelerationTransaction> PendingOperationAccelerations;
+
+    // 서버 재출시권 소모가 확정될 때까지 같은 opId 로 재전송한다.
+    UPROPERTY(SaveGame)
+    TArray<FOperationRerunTransaction> PendingOperationReruns;
+
+    // 자동 재출시 전체 스위치 ― 건물별 스위치(FOfficeSaveData::bRerunAuto)와 함께 켜져 있어야 쓴다
+    UPROPERTY(SaveGame)
+    bool bRerunAutoEnabled = false;
+
+    // 자리를 비운 동안 자동 재출시로 돌렸지만 아직 차감하지 못한 재출시권 수
+    UPROPERTY(SaveGame)
+    int32 PendingOfflineRerunTickets = 0;
+
+    // 서버 경제 상점 구매 저널 ― Money 행은 응답 spent 로 기기 Money 를 opId 당 정확히 1회 뺀다(저널 제거와 같은 스냅샷)
+    UPROPERTY(SaveGame)
+    TArray<FShopPurchaseTransaction> PendingShopPurchases;
+
+    // 처리 여부를 아직 모르는 직접 지출·아이템 소모의 opId 기억 ― 같은 행동을 다시 요청하면 이 opId 로 보내 이중 차감을 막는다.
+    // 보내기 전에 남기고 확정 응답이 지운다(디스크 사본 = 별도 슬롯 UCloudUnresolvedOpsSave, 로드 때 합친다). 같은 행동이라도 수량이 다르면 따로 남고,
+    // 오래되면 서버에 그 결제 상태를 묻는다(차감됐으면 문의 코드 안내 ― 되돌려 주기는 운영자). 서버 영수증 보존 기간이 지나면 버린다. 소유 = UCloudEconomySubsystem
+    UPROPERTY(SaveGame)
+    TArray<FCloudUnresolvedOp> UnresolvedEconomyOps;
+
+    // 랭킹 보고 저널(동시에 1건) ― 미확정이면 같은 opId·같은 바디로 다시 보낸다
+    UPROPERTY(SaveGame)
+    FRankingReportTransaction PendingRankingReport;
+
+    // 주간매출 중 아직 보고 저널에 싣지 않은 사업 매출 누산분. 저널을 만들면 전액이 저널로 옮겨 가고(여기는 0),
+    // 보류·거절된 저널의 몫은 여기로 돌아온다 ― 미보고 합계 = 이 값 + 대기 저널의 WeeklyDelta. 소유 = URankingManagerSubsystem
+    UPROPERTY(SaveGame)
+    int64 UnreportedWeeklyRevenue = 0;
+
+    // 세션 열기 저널(동시에 1건) ― 응답 적용 전에 앱이 죽어도 다음 실행이 같은 opId 로 리플레이를 받는다. 소유 = UPlayerSessionSubsystem
+    UPROPERTY(SaveGame)
+    FPlayerSessionOpenJournal PendingSessionOpen;
+
+    // 서버 기준점 이후 이 기기에서 실제로 게임이 돈 초 ― 다음 열기가 오프라인 구간에서 뺀다(크래시 뒤에도). 소유 = UPlayerSessionSubsystem
+    UPROPERTY(SaveGame)
+    double UnsyncedOnlineSeconds = 0.0;
 
     // ===== 무역 주문서 시스템 =====
 
@@ -360,7 +390,7 @@ struct FGameSaveData
     UPROPERTY(SaveGame)
     int32 TradeOrders_ComboCount = 0;
 
-    // ===== 사이드 컨텐츠 (연수원·스카이라인·산업 융합·출장) =====
+    // ===== 사이드 컨텐츠 (연수원·스카이라인·출장) =====
     UPROPERTY(SaveGame)
     FSideContentSaveData SideContentSaveData;
 

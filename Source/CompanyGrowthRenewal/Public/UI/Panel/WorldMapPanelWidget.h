@@ -20,6 +20,7 @@
 #include "WorldMapPanelWidget.generated.h"
 
 class UResourceWidget;
+class UMineStockTrayWidget;
 class UCanvasPanel;
 class UImage;
 class UCountryNameWidget;
@@ -30,9 +31,13 @@ class UCommonActivatableWidgetStack;
 class UMaterialInstanceDynamic;
 class UMaterialInterface;
 class UOverseasDioramaSubsystem;
-class UButtonWidget;
+class UCostActionButtonWidget;
 class UCloseButtonWidget;
 class UHorizontalBox;
+class UCommonTextBlock;
+class IInputProcessor;
+class FWorldMapHoldInputProcessor;
+class UFactoryBoostWidget;
 
 /**
  * 국가 진입 디오라마 화면의 들어가기·나가기 진행 상태. 패널 없이 시험할 수 있게 위젯 밖에 둔다.
@@ -121,6 +126,8 @@ public:
 
 	bool IsDrawerOpen() const;
 	UCommonActivatableWidget* GetActiveDrawerWidget() const;
+	UWidget* GetCloseButtonWidget() const;
+	UWidget* GetProductionHoldGuideWidget() const;
 
 	ECountryType GetSelectedCountry() const { return SelectedCountry; }
 
@@ -150,7 +157,7 @@ public:
 
 	/**
 	 * 진출 판정 규칙의 유일한 출처. 공장·채광을 하나도 못 짓는 국가는 시설 수로 판정하면
-	 * 영원히 0 이라 진출에 도달하지 못한다(싱가포르). 그 국가만 해금 규칙으로 간다.
+	 * 영원히 0 이라 진출에 도달하지 못한다. 그런 국가는 해금 규칙으로 간다.
 	 */
 	static ECountryOwnershipRule ResolveOwnershipRule(const FCountryInfoTable& Row);
 
@@ -197,6 +204,14 @@ protected:
 	virtual void NativeOnActivated() override;
 	virtual void NativeOnDeactivated() override;
 	virtual void NativeTick(const FGeometry& MyGeometry, float InDeltaTime) override;
+	virtual FReply NativeOnMouseButtonDown(const FGeometry& InGeometry, const FPointerEvent& InMouseEvent) override;
+	virtual FReply NativeOnTouchStarted(const FGeometry& InGeometry, const FPointerEvent& InTouchEvent) override;
+	virtual FReply NativeOnMouseButtonUp(const FGeometry& InGeometry, const FPointerEvent& InMouseEvent) override;
+	virtual FReply NativeOnTouchEnded(const FGeometry& InGeometry, const FPointerEvent& InTouchEvent) override;
+	virtual FReply NativeOnMouseMove(const FGeometry& InGeometry, const FPointerEvent& InMouseEvent) override;
+	virtual FReply NativeOnTouchMoved(const FGeometry& InGeometry, const FPointerEvent& InTouchEvent) override;
+	virtual void NativeOnMouseLeave(const FPointerEvent& InMouseEvent) override;
+	virtual void NativeOnMouseCaptureLost(const FCaptureLostEvent& CaptureLostEvent) override;
 
 
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
@@ -223,6 +238,10 @@ protected:
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
 	TObjectPtr<UResourceWidget> UIE_Resource_Diamond;
 
+	// 재화 줄 아래 원자재 줄(라인 있는 자원의 창고 보유 / 한도). 칸을 누르면 그 자원을 캐는 나라 서랍.
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
+	TObjectPtr<UMineStockTrayWidget> MineStockTray;
+
 	// 시총은 메달리온 해금의 유일한 통화다 ― 판 위에서 잠긴 이유를 읽으려면 상단에 있어야 한다. 그래서 required.
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
 	TObjectPtr<UResourceWidget> UIE_Resource_MarketCap;
@@ -231,6 +250,12 @@ protected:
 	// 월드맵이 통째로 사라진다 ― 그래서 패널이 자기 스택을 갖는다.
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
 	TObjectPtr<UCommonActivatableWidgetStack> DrawerStack;
+
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
+	TObjectPtr<UWidget> PanelHeader;
+
+	ESlateVisibility HeaderVisibilityBeforeDrawer = ESlateVisibility::Visible;
+	bool bHeaderHiddenForDrawer = false;
 
 	// 비었을 때 접어 둘 껍데기. 스택만 접으면 드로어 배경 판이 클릭을 계속 먹는다.
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
@@ -255,9 +280,15 @@ protected:
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
 	TObjectPtr<UCanvasPanel> BubbleCanvas;
 
-	// 받을 것이 있을 때만 보이는 「모두 받기 N」(왼쪽 아래 바다).
+	// 버튼·접지 그림자·국가 수 배지를 함께 접는 왼쪽 아래 수령 영역.
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
-	TObjectPtr<UButtonWidget> ClaimAllButton;
+	TObjectPtr<UWidget> ClaimAllHost;
+
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
+	TObjectPtr<UCommonTextBlock> ClaimAllCountText;
+
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
+	TObjectPtr<UCostActionButtonWidget> ClaimAllButton;
 
 	// 도크 홈이 빠진 뒤 화면에 남는 유일한 닫기 수단(오른쪽 위).
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
@@ -268,6 +299,11 @@ protected:
 	FLinearColor RegionShadeTint = FLinearColor(FColor(0x2B, 0x34, 0x44, 0xFF));
 
 private:
+	friend class FWorldMapHoldInputProcessor;
+	void ObserveHoldPointerDown(const FPointerEvent& Event);
+	void ObserveHoldPointerMove(const FPointerEvent& Event);
+	void ObserveHoldPointerUp(const FPointerEvent& Event);
+	void RegisterHoldInputProcessor();
 	void BuildMedallions();
 	void RefreshCountry(ECountryType Country);
 	void RefreshAll();
@@ -294,6 +330,16 @@ private:
 	void StartFocusTween(const FVector2D& InTargetTranslation, float InTargetScale, bool bAnimate);
 
 	void HandleCountryFlagClicked(ECountryType CountryType);
+	void HandleCountryFlagPressed(ECountryType CountryType);
+	void HandleCountryFlagReleased(ECountryType CountryType);
+	void HandleCountryFlagCanceled(ECountryType CountryType);
+	void BeginHoldCandidate(ECountryType Country, bool bFromDiorama);
+	void ActivateHoldCandidate();
+	void CancelHoldCandidate(bool bSuppressTap = true);
+	void ShowHoldBoostBadge();
+	bool HasRunningProduction(ECountryType Country) const;
+	bool IsInDioramaImage(const FVector2D& AbsolutePosition) const;
+	void HandleAppInterrupted();
 	void HandleCountryFlagRejected(ECountryType CountryType);
 	void HandleResourceChanged(EResourceType Type, int64 NewValue);
 
@@ -304,6 +350,9 @@ private:
 	void HandleCloseClicked();
 
 	void SetSelectedCountry(ECountryType Country);
+	void ApplyMineTagStatus(ECountryType Country, TArray<struct FMapIndustryTagSpec>& Specs) const;
+	FReply ClearMapSelectionAt(const FVector2D& ScreenPosition);
+	bool UpdateMedallionPlacement();
 	bool MeasureFocusLayout(FSlateRect& OutVisibleRect, FSlateRect& OutSelectionBounds) const;
 	void RefreshFocusLayout(bool bAnimate);
 
@@ -326,13 +375,19 @@ private:
 	void HandleMineLineCreated(ECountryType Country, FMineLineState LineState);
 
 	UFUNCTION()
+	void HandleMineLineStorageChanged(ECountryType Country, EResourceType Resource, int64 NewQty);
+
+	UFUNCTION()
 	void HandleMineLineRemoved(ECountryType Country, EResourceType Resource);
 
 	UFUNCTION()
-	void HandleMineLineSaturated(ECountryType Country, EResourceType Resource, bool bIsSaturated);
+	void HandleMineIntakeFullChanged(ECountryType Country, EResourceType Resource, bool bFull);
 
 	UFUNCTION()
 	void HandleFactoryLineStarted(ECountryType Country, FWorldFactoryLineState LineState);
+
+	UFUNCTION()
+	void HandleFactoryLineProgressed(ECountryType Country, int32 LineId, int64 CurrentQty);
 
 	UFUNCTION()
 	void HandleFactoryLineCompleted(ECountryType Country, int32 LineId);
@@ -347,9 +402,6 @@ private:
 	void HandleFactoryUpgradeChanged(ECountryType Country, EWorldFactoryUpgradeType UpgradeType, int32 NewLevel);
 
 	UFUNCTION()
-	void HandleMineResourceClaimed(ECountryType Country, EResourceType Resource, int64 ClaimedQty);
-
-	UFUNCTION()
 	void HandleMineUpgradeChanged(ECountryType Country, EMineUpgradeType UpgradeType, int32 NewLevel);
 
 	UFUNCTION()
@@ -362,8 +414,12 @@ private:
 	// 받기·팔기 판정은 전부 OverseasActions 가 한다. 여기서는 보이기·자리·누름만 맡는다.
 	void RefreshActionBubbles();
 	void PlaceBubbleRow(ECountryType Country);
+	void UpdateBubblePlacement();
 	UMapActionBubbleWidget* EnsureBubble(ECountryType Country, EMapActionBubbleKind Kind);
 	void HandleBubbleClicked(EMapActionBubbleKind Kind, ECountryType Country);
+	// 「가득」 말풍선·원자재 줄 칸이 그 나라 서랍을 바로 연다.
+	void OpenCountryDrawer(ECountryType Country);
+	UTexture2D* FirstFullMineIcon(ECountryType Country) const;
 	void HandleClaimAllClicked();
 	// 수령 중 매니저 방송을 받아 도크와 같은 「[나라] 이름 N개 수집완료」 요약을 모은다.
 	void RunClaimWithSummary(TFunctionRef<int64()> Claim);
@@ -371,6 +427,16 @@ private:
 	void ScheduleBubbleEtaRefresh();
 	// 여러 방송을 한 번에 일으키는 행동(모두 받기·판매) 동안은 갱신을 미뤘다가 끝에 한 번만 한다.
 	void RequestBubbleRefresh();
+	void RefreshCountryProduction(ECountryType Country);
+	void RefreshProductionProgress();
+	float ProductionRefreshElapsed = 0.0f;
+	// 0.1초 진행도 갱신이 국가마다 DT 행 복사·위젯 이름 검색을 하지 않도록 메달리온을 만들 때 한 번 정해 둔다
+	struct FCountryProductionCache
+	{
+		bool bHasProductionSite = false;
+		TWeakObjectPtr<UWidget> ProgressHost;
+	};
+	TMap<ECountryType, FCountryProductionCache> ProductionCache;
 	FVector2D MeasureBoardOrigin() const;
 	FVector2D GetSeaCoverScale() const;
 
@@ -390,8 +456,29 @@ private:
 	TMap<ECountryType, TObjectPtr<UMapActionBubbleWidget>> SellBubbles;
 
 	FTimerHandle BubbleEtaHandle;
+	FTimerHandle HoldActivationHandle;
+	FDelegateHandle AppDeactivateHandle;
+	FDelegateHandle AppBackgroundHandle;
+	TSharedPtr<IInputProcessor> HoldInputProcessor;
+	TWeakObjectPtr<UCountryNameWidget> HoldPin;
+	ECountryType HoldCandidateCountry = ECountryType::None;
+	ECountryType HoldActiveCountry = ECountryType::None;
+	FVector2D HoldStartPosition = FVector2D::ZeroVector;
+	int32 HoldPointerIndex = INDEX_NONE;
+	int32 HoldUserIndex = INDEX_NONE;
+	bool bHoldPointerDown = false;
+	bool bHoldFromDiorama = false;
+	bool bHoldIsTouch = false;
+	bool bHoldPointerArmed = false;
+
+	// 도시 공장 홀드와 같은 화살표·×2. 이 패널이 InGameLayer 를 덮으므로 패널 루트 캔버스에 따로 둔다.
+	UPROPERTY(Transient)
+	TObjectPtr<UFactoryBoostWidget> HoldBoostBadge;
+
 	bool bBatchAction = false;
 	bool bBubbleRefreshPending = false;
+	bool bBubblePlacementPending = true;
+	FVector2D LastBubbleViewportSize = FVector2D::ZeroVector;
 	TArray<FString> ClaimSummaryLines;
 	bool bBubbleWidgetsWarned = false;
 

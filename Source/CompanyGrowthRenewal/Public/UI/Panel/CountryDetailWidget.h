@@ -12,6 +12,7 @@
 #include "Manager/WorldFactoryManager.h"
 #include "Manager/MineManager.h"
 #include "UI/Panel/CountryDrawerModel.h"
+#include "Utils/FWidgetAnimationUtils.h"
 #include "CountryDetailWidget.generated.h"
 
 class UButton;
@@ -46,11 +47,11 @@ struct FCountryInfoTable;
  * WorldMap에서 국가 클릭 시 여는 오른쪽 서랍.
  *
  * 공장·광산 = 헤더 아래 생산/강화 토글 + 판 안 페이지 스위처(0 = 요약 줄 고정 + 라인 목록 스크롤, 1 = 강화 목록).
- * 무역항 = 토글 없이 요약 줄 + 주문 줄 + 완제품 4열 칸 격자.
+ * 무역항 = 토글 없이 상단 요약 줄 고정 + 주문 줄·완제품 4열 칸 격자 스크롤.
  * 시설 탭(공장/광산(유전)/항구)은 시설이 2개 이상일 때만 보인다. 시설 = DT_CountryInfo(bSupportsFactory/MinableResources/bIsTradeHub).
  * 탭 번호는 시설에 고정(TAB_INDEX_*) — OnTabChanged/GetCurrentTabIndex 로 월드맵이 무대 모듈을 고른다.
  */
-UCLASS(meta=(DisableNativeTick))
+UCLASS()
 class COMPANYGROWTHRENEWAL_API UCountryDetailWidget : public UCommonActivatableWidget
 {
 	GENERATED_BODY()
@@ -88,12 +89,20 @@ public:
 	EDioramaModule GetCurrentFacility() const { return CurrentFacility; }
 	bool HasFacility() const { return bHasFacility; }
 	bool IsProductionStartPopupOpen() const;
+	// 성장 안내가 「카드」 대신 누를 버튼을 짚는다 ― 받기·판매·빈 라인 [시작]·열린 고르기 창
+	UWidget* GetFactoryHeroActionWidget() const;
+	UWidget* GetPortHeroActionWidget() const;
+	UWidget* GetFirstEmptyFactoryRowActionWidget() const;
+	UWidget* GetFirstEmptyMineRowActionWidget() const;
+	UProductionStartPopupWidget* GetOpenProductionPopup() const;
+	UMinePickerWidget* GetOpenMinePicker() const;
 
 protected:
 	virtual void NativeConstruct() override;
 	virtual void NativeDestruct() override;
 	virtual void NativeOnActivated() override;
 	virtual void NativeOnDeactivated() override;
+	virtual void NativeTick(const FGeometry& MyGeometry, float InDeltaTime) override;
 	virtual bool NativeOnHandleBackAction() override;
 
 	// ── 헤더 / 배경 ──
@@ -171,7 +180,7 @@ protected:
 	TObjectPtr<UPanelWidget> MineEnhanceList;
 
 	// ── 항구 페이지 ──
-	// 한 장 스크롤(요약 줄 포함). 라인 스크롤과 같은 규칙으로 막대가 보여도 줄 폭을 지킨다
+	// 상단 요약 줄 아래의 주문·완제품 목록. 막대가 보여도 줄 폭을 지킨다
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
 	TObjectPtr<UScrollBox> PortPageScroll;
 
@@ -222,6 +231,26 @@ private:
 	bool bHasFacility = false;
 	TArray<EDioramaModule> Facilities;
 	CountryDrawer::EDrawerPage CurrentPage = CountryDrawer::EDrawerPage::Production;
+	bool bApplyingCountry = false;
+
+	struct FSuccessPop
+	{
+		TWeakObjectPtr<UUserWidget> Target;
+		FWidgetTransform OriginalTransform;
+		FVector2D OriginalPivot;
+		EWidgetClipping OriginalClipping = EWidgetClipping::Inherit;
+		FLinearColor OriginalTint;
+		float OriginalOpacity = 1.f;
+		float Elapsed = 0.f;
+		FScalePunchAnimation Punch;
+		bool bEntrance = false;
+		bool bReduced = false;
+	};
+	TArray<FSuccessPop> SuccessPops;
+	void StartSuccessPop(UUserWidget* Target, bool bEntrance);
+	void ResetSuccessPops();
+	void PlaySuccessSound() const;
+	bool IsSuccessPageVisible(EDioramaModule Facility, CountryDrawer::EDrawerPage Page) const;
 
 	UPROPERTY()
 	TObjectPtr<UCommonButtonGroupBase> MainTabGroup;
@@ -308,13 +337,14 @@ private:
 	// 라인이 저절로 끝나거나(공장) 가득 차는(광산) 순간엔 매니저 방송이 없다 ― 그 시각에 요약 줄·빨간 점을 다시 잰다
 	void ScheduleLineEdgeRefresh();
 	void HandleLineEdge();
+	void RefreshFactoryCompletionSound();
+	TSet<int32> ObservedRunningFactoryLines;
+	bool bFactoryCompletionWatchPrimed = false;
 	FTimerHandle LineEdgeTimerHandle;
 	// 월드 타이머는 앱이 백그라운드인 동안 멈추고 매니저는 벽시계로 간다 ― 돌아오면 바로 다시 잰다
 	void HandleAppEnteredForeground();
 	// 요약 줄 「모두 받기」 수량과 빨간 점이 같은 값을 쓴다
 	void CountFactoryLines(int32& OutRunning, int32& OutReady, int64& OutReadyQty) const;
-	int64 PendingMineQuantity() const;
-	bool HasClaimableFullMineLine() const;
 
 	// 새 한 줄 행 WBP 가 아직 등록 전이면 옛 카드형으로 그린다(경고 1회).
 	TSubclassOf<UUserWidget> ResolveRowClass(EWidgetType Preferred, EWidgetType Fallback, bool bUseFallback);
@@ -470,8 +500,7 @@ private:
 	void RefreshMineHero();
 	void ClearMineLineWidgets();
 	UMineLineWidget* SpawnMineLineWidget(const FMineLineState& State);
-	UMineLineWidget* FindMineLineWidgetByResource(EResourceType Resource) const;
-	void HandleMineHeroAction();
+	void RefreshMineRowsByResource(EResourceType Resource);
 
 	// 채광 강화 행 — 동적 슬롯 생성/갱신 (Factory 동일 패턴)
 	void RebuildMineEnhancementSlots();
@@ -490,9 +519,6 @@ private:
 
 	// 채광 라인 위젯 → 매니저 연결
 	UFUNCTION()
-	void HandleMineLineClaim(UMineLineWidget* Line);
-
-	UFUNCTION()
 	void HandleMineLineInstantFinish(UMineLineWidget* Line);
 
 	UFUNCTION()
@@ -506,10 +532,7 @@ private:
 	void HandleMineMgrLineStorageChanged(ECountryType Country, EResourceType Resource, int64 NewQty);
 
 	UFUNCTION()
-	void HandleMineMgrLineSaturated(ECountryType Country, EResourceType Resource, bool bSaturated);
-
-	UFUNCTION()
-	void HandleMineMgrResourceClaimed(ECountryType Country, EResourceType Resource, int64 ClaimedQty);
+	void HandleMineMgrIntakeFullChanged(ECountryType Country, EResourceType Resource, bool bFull);
 
 	UFUNCTION()
 	void HandleMineMgrLineRemoved(ECountryType Country, EResourceType Resource);

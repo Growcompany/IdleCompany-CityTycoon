@@ -3,7 +3,6 @@
 // 왜 파이썬이 아닌가: 이 표의 JSON 왕복(export -> merge -> fill)은 **전체 교체**라
 // 이름이 폐기된 raw enum 행이 0 으로 정규화돼 죽는다(2026-09-27 LootBoxLayerWidget 실사고,
 // 백업에서 복구함). 그래서 대상 행만 `AddRow` 하고 나머지는 구조체 비교로 불변을 증명한다.
-// 선례와 계약은 `FusionWidgetTableAuthoring.cpp` 를 따른다.
 //
 //   CGR.Trip.RegisterWidgets
 //
@@ -72,6 +71,12 @@ namespace CGRTripWidgetTableAuthoring
 			Report->SetStringField(TEXT("error"), TEXT("table_not_found"));
 			return;
 		}
+		// 이 에디터에 남은 미저장 편집(다른 세션의 JSON 채우기 등)까지 비교 기준이 되어 같이 저장되지 않게 한다
+		if (Table->GetOutermost()->IsDirty())
+		{
+			Report->SetStringField(TEXT("error"), TEXT("table_has_unsaved_edits"));
+			return;
+		}
 		UClass* ChipClass = LoadObject<UClass>(nullptr, ChipClassPath);
 		if (!ChipClass)
 		{
@@ -113,6 +118,8 @@ namespace CGRTripWidgetTableAuthoring
 		Package->MarkPackageDirty();
 		FSavePackageArgs SaveArgs;
 		SaveArgs.TopLevelFlags = RF_Public | RF_Standalone;
+		// 기본값 GError 는 저장 실패(파일 잠김·읽기 전용)에서 에디터를 죽인다 ― 경고로 받고 false 를 보고한다
+		SaveArgs.Error = GWarn;
 		const FString FileName = FPackageName::LongPackageNameToFilename(
 			Package->GetName(), FPackageName::GetAssetPackageExtension());
 		const bool bSaved = UPackage::SavePackage(Package, nullptr, *FileName, SaveArgs);

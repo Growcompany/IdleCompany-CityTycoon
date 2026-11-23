@@ -214,11 +214,8 @@ void UScoreOrbContainerWidget::PlayDevelopmentGoalTab(int32 CellIndex, FVector2D
 		UE_LOG(LogTemp, Warning, TEXT("[OfficeDevVFX] Missing StageGoalTab class in DT_WidgetClass"));
 		return;
 	}
-	if (TObjectPtr<UStageGoalTabWidget>* Existing = ActiveGoalTabs.Find(CellIndex))
-	{
-		if (*Existing) (*Existing)->RemoveFromParent();
-		ActiveGoalTabs.Remove(CellIndex);
-	}
+	// 탭은 칸보다 넓어 이웃 칸 탭과 겹친다(「목표 | 목표 달성」) ― 새 탭이 앞 탭을 바로 대신한다
+	ClearGoalTabs();
 	UStageGoalTabWidget* Tab = CreateWidget<UStageGoalTabWidget>(this, TabClass);
 	UCanvasPanelSlot* TabSlot = Tab ? OrbCanvas->AddChildToCanvas(Tab) : nullptr;
 	if (!TabSlot) return;

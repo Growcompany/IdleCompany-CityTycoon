@@ -43,7 +43,7 @@ static constexpr float NumberPopStartScale = 0.90f;
 static constexpr float NumberPopPeakScale = 1.045f;
 static constexpr float CritNumberLifetime = 1.6f;
 static constexpr float CritNumberRise = 120.0f;
-static constexpr int32 CritNumberFontSize = 145;
+static constexpr int32 CritNumberFontSize = 110;
 static constexpr int32 CritRimAdd = 1;
 // 타격 버스트 — 은은히 떠 있으면 후광이지 타격이 아니다. 확 터지고 글자보다 먼저 사라진다.
 // 수명이 0.4초라 스크린샷으로는 못 잡는다. 체감 튜닝과 캡처를 위해 콘솔로 뺀다
@@ -258,13 +258,11 @@ static constexpr float StampPopInTime = 0.22f;
 static constexpr float StampHoldTime = 0.5f;
 static constexpr float StampFadeTime = 0.3f;
 
-// === Orb 산출음 (DT_GameSFX 행 이름 — 이웃 연출음 Event_ScoreSweep/Dev_Crit 과 같은 경로) ===
-// 소리 교체는 이 배열만: 세라믹 톡으로 바꾸려면 { TEXT("ScoreOrb_Land_1"), TEXT("ScoreOrb_Land_2") }
-static const FName ScoreOrbSoundTags[] = { TEXT("Event_ScoreSweep") };
-// Event_ScoreSweep 행(0.55)은 크리/출시결과 리빌과 공유 — DT 를 낮추면 그쪽까지 죽으므로 여기서만 스케일
-static constexpr float ScoreOrbSoundVolumeScale = 0.5f;
+// 일반 점수 오브는 크리티컬·결과음과 분리된 DT_GameSFX 행을 조회한다.
+static const FName ScoreOrbSoundTags[] = { TEXT("Dev_ScoreOrb") };
+static constexpr float ScoreOrbSoundVolumeScale = 0.35f;
 static constexpr float ScoreOrbSoundPitchJitter = 0.05f;   // 초당 반복이라 무피치변화면 기계음으로 들림
-static constexpr float ScoreOrbSoundMinGap = 0.25f;        // 샘플이 0.55s — 간격이 짧으면 겹쳐서 뭉개짐
+static constexpr float ScoreOrbSoundMinGap = 0.25f;        // 짧은 시간에 몰리는 점수 버스트의 반복 재생을 제한한다
 
 // 버스트당 1회, **스폰 시점**. 착지(비행 1.0s 뒤)에 걸면 "+N" 숫자 팝과 1초 어긋나 늦게 들림.
 // 스로틀 상태를 멤버 대신 file-scope 로 둔 이유: 컨테이너가 Office 당 1개라 멤버와 동등하고,
@@ -469,33 +467,6 @@ UOverlay* UScoreOrbContainerWidget::BuildNumberRow(const FString& Text, int32 St
 	OutSize = FVector2D(TotalW, MaxBoxH + (MaxY - MinY));
 	return Row;
 }
-
-FVector2D UScoreOrbContainerWidget::ResolveNumberOverlap(FVector2D Desired, int64 Amount, float Width, float Height)
-{
-	// 숫자들은 같은 속도로 떠오르므로 시작 위치만 떨어뜨려 두면 수명 내내 간격이 유지된다.
-	// 한 번에 확정한다 — 겹칠 때마다 조금씩 미는 반복법은 셋 이상이 동시에 뜨면 수렴하지 못해
-	// 결국 두 개가 붙은 채 남는다 (2026-10-01 실캡처로 확인).
-	const float GapY = Height * 1.06f;
-
-	float TopY = Desired.Y;
-	bool bColumnBusy = false;
-	for (const FScoreNumberAnimData& Other : ActiveNumbers)
-	{
-		// 가로로 안 겹치면 같은 열이 아니다
-		if (FMath::Abs(Other.StartPos.X - Desired.X) >= (Width + Other.Width) * 0.5f) { continue; }
-		// 내 자리보다 한참 위에 있는 것은 이미 비켜난 것이라 셈에서 뺀다
-		if (Other.StartPos.Y > Desired.Y + GapY) { continue; }
-		bColumnBusy = true;
-		TopY = FMath::Min(TopY, Other.StartPos.Y);
-	}
-	if (bColumnBusy)
-	{
-		// 그 열의 가장 위 숫자보다 한 칸 더 위 — 몇 개가 동시에 와도 겹칠 수 없다
-		Desired.Y = TopY - GapY;
-	}
-	return Desired;
-}
-
 
 FGeometry UScoreOrbContainerWidget::GetCanvasGeometry() const
 {
@@ -910,22 +881,12 @@ void UScoreOrbContainerWidget::SpawnScoreNumber(FVector2D StartPos, int64 Amount
 		Root->RemoveFromParent();
 		return;
 	}
-	// 매 틱 같은 자리 스트로브 방지 — 시작점 소량 지터
-	FVector2D Start = StartPos + FVector2D(
-		FMath::FRandRange(-22.0f, 22.0f), FMath::FRandRange(-10.0f, 6.0f));
-
-	// 조립하면서 잰 실측 크기를 쓴다 — 자릿수로 추정하면 한글 단위가 섞인 줄에서 어긋난다
-	Start = ResolveNumberOverlap(Start, Amount, RowSize.X, RowSize.Y);
-
 	NumSlot->SetAutoSize(true);
 	NumSlot->SetAlignment(FVector2D(0.5f, 0.5f));
-	NumSlot->SetPosition(Start);
+	NumSlot->SetPosition(StartPos);
 
 	Data.Root = Root;
 	Data.Slot = NumSlot;
-	Data.StartPos = Start;
-	Data.Amount = Amount;
-	Data.Width = RowSize.X;
 	Data.Lifetime = bIsCritical ? CritNumberLifetime : NumberLifetime;
 	Data.RiseDistance = bIsCritical ? CritNumberRise : NumberRise;
 	const FScoreNumberMotion InitialMotion = EvaluateScoreNumberMotion(0.0f, Data.Lifetime, Data.RiseDistance,
@@ -1107,7 +1068,7 @@ void UScoreOrbContainerWidget::NativeTick(const FGeometry& MyGeometry, float InD
 	if (bDevelopmentPresentation)
 	{
 		const UOfficeStageProgressManager* ProgressMgr = GetWorld() ? GetWorld()->GetSubsystem<UOfficeStageProgressManager>() : nullptr;
-		bDevelopmentPaused = ProgressMgr && (ProgressMgr->IsEventPaused() || ProgressMgr->IsBoostGamblePending());
+		bDevelopmentPaused = ProgressMgr && ProgressMgr->IsEventPaused();
 		if (bDevelopmentPaused) return;
 		TickDevelopmentEffects(DeltaTime);
 	}
@@ -1264,6 +1225,8 @@ void UScoreOrbContainerWidget::NativeTick(const FGeometry& MyGeometry, float InD
 
 	for (int32 i = ActiveOrbs.Num() - 1; i >= 0; --i)
 	{
+		// 도착 알림 핸들러가 구슬을 비우면 배열이 줄어들 수 있다
+		if (!ActiveOrbs.IsValidIndex(i)) continue;
 		FOrbAnimData& Orb = ActiveOrbs[i];
 		if (Orb.bCompleted) continue;
 
@@ -1415,10 +1378,9 @@ void UScoreOrbContainerWidget::NativeTick(const FGeometry& MyGeometry, float InD
 		if (Alpha >= 1.0f)
 		{
 			Orb.bCompleted = true;
-			if (Orb.bNotifyArrival)
-			{
-				OnScoreOrbArrived.Broadcast(Orb.StepNumber, Orb.bIsCritical);
-			}
+			const bool bNotifyArrival = Orb.bNotifyArrival;
+			const int32 ArrivedStep = Orb.StepNumber;
+			const bool bArrivedCritical = Orb.bIsCritical;
 			if (Orb.GlowImage)
 			{
 				OrbCanvas->RemoveChild(Orb.GlowImage);
@@ -1428,6 +1390,12 @@ void UScoreOrbContainerWidget::NativeTick(const FGeometry& MyGeometry, float InD
 				OrbCanvas->RemoveChild(Orb.OrbImage);
 			}
 			ActiveOrbs.RemoveAt(i);
+
+			// 원소를 지운 뒤 알린다 ― 핸들러가 구슬을 새로 띄워 배열이 재할당돼도 Orb 참조를 다시 읽지 않는다
+			if (bNotifyArrival)
+			{
+				OnScoreOrbArrived.Broadcast(ArrivedStep, bArrivedCritical);
+			}
 		}
 	}
 }

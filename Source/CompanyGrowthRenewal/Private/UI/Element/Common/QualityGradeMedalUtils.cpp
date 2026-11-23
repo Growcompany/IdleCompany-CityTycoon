@@ -66,3 +66,4 @@ void CGQualityGradeMedal::Apply(UGameInstance* GI, ECompanyType CompanyType, EQu
 		Text_QualityGrade->SetVisibility(ESlateVisibility::HitTestInvisible);
 	}
 }
+

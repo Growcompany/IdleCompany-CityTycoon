@@ -16,11 +16,12 @@ class UWidgetSwitcher;
 class UCostActionButtonWidget;
 class UTextBlock;
 class UTexture2D;
+class UWidget;
 
 /**
- * 라인의 실제 채광 상태. 한도 도달 시 수령, 진행 중에는 즉시 완료를 노출한다.
- *  - Producing: 한도 미도달.
- *  - Saturated: 한도 도달.
+ * 원자재 창고의 입고 상태.
+ *  - Producing: 한도 미만이라 계속 들어온다.
+ *  - Saturated: 창고가 한도에 닿아 채광이 멈췄다.
  */
 UENUM(BlueprintType)
 enum class EMineLineState : uint8
@@ -31,8 +32,8 @@ enum class EMineLineState : uint8
 
 /**
  * UMineLineWidget — UIE_MineLine.
- * WorldFactoryLine 패턴 차용: NativeTick 에서 매니저 채광량으로 ProgressBar 와 수량을 갱신.
- * 매니저 broadcast 는 `UpdateStorage`/`UpdateRate` 로 elapsed 재동기화 용 (catchup, claim, instantfinish).
+ * 광산 라인 1줄. 캔 자원은 원자재 창고로 바로 들어가므로 받기 버튼이 없고,
+ * 막대는 그 자원의 창고 보유량 / 한도를 보여 준다. 매니저 입고 상태를 짧은 주기로 읽어 갱신한다.
  */
 UCLASS()
 class COMPANYGROWTHRENEWAL_API UMineLineWidget : public UUserWidget
@@ -40,42 +41,41 @@ class COMPANYGROWTHRENEWAL_API UMineLineWidget : public UUserWidget
 	GENERATED_BODY()
 
 public:
-	DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnMineClaimRequested, UMineLineWidget*, Line);
 	DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnMineInstantFinishRequested, UMineLineWidget*, Line);
 	DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnMineQuantityChanged, UMineLineWidget*, Line);
 
 	UPROPERTY(BlueprintAssignable, Category = "MineLine|Events")
-	FOnMineClaimRequested OnClaimRequested;
-
-	UPROPERTY(BlueprintAssignable, Category = "MineLine|Events")
 	FOnMineInstantFinishRequested OnInstantFinishRequested;
 
+	// 보유량 또는 가득 상태가 바뀌었을 때(요약 카드 갱신용)
 	UPROPERTY(BlueprintAssignable, Category = "MineLine|Events")
 	FOnMineQuantityChanged OnQuantityChanged;
 
-	// 초기 1회 세팅. RatePerMinute 분당 채광 속도 — 내부에서 per-sec 변환.
+	// 초기 1회 세팅. 매니저가 없을 때(저작 미리보기)는 State.CurrentQty / TargetQty 를 보유량 / 한도로 보여 준다.
 	UFUNCTION(BlueprintCallable, Category = "MineLine")
 	void SetLineState(ECountryType Country, const FMineLineState& State, int64 TargetQty,
 		int32 RateLevel, float EffectiveRatePerMinute);
 
-	// 매니저 OnLineStorageChanged/OnLineSaturated 응답 — elapsed 를 CurrentQty 기준으로 재싱크.
 	UFUNCTION(BlueprintCallable, Category = "MineLine")
-	void UpdateStorage(int64 CurrentQty, int64 TargetQty, bool bSaturated);
+	void ApplyIntakeState(const FMineIntakeState& State);
 
-	// 매니저 OnUpgradeChanged 응답 (rate 변경 시 elapsed 재계산)
+	// 매니저 OnUpgradeChanged 응답
 	UFUNCTION(BlueprintCallable, Category = "MineLine")
 	void UpdateRate(int32 RateLevel, float EffectiveRatePerMinute);
 
 	UFUNCTION(BlueprintPure, Category = "MineLine")
 	EResourceType GetResource() const { return CachedResource; }
+	int32 GetLineIndex() const { return CachedLineIndex; }
 
 	void SetLineNumber(int32 InNumber);
 
 	UFUNCTION(BlueprintPure, Category = "MineLine")
 	EMineLineState GetState() const
 	{
-		return bCachedSaturated ? EMineLineState::Saturated : EMineLineState::Producing;
+		return LastState.bFull ? EMineLineState::Saturated : EMineLineState::Producing;
 	}
+
+	const FMineIntakeState& GetIntakeState() const { return LastState; }
 
 protected:
 	virtual void NativeConstruct() override;
@@ -112,95 +112,84 @@ protected:
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
 	TObjectPtr<UCommonTextBlock> ProductionRateText;
 
-	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
 	TObjectPtr<UWidgetSwitcher> BtnSwitcher;
 
-	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidget))
 	TObjectPtr<UCostActionButtonWidget> InstantFinishButton;
 
-	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
-	TObjectPtr<UCostActionButtonWidget> RecieveButton;
-
-	// 막대 안 가운데 `현재 / 한도개`
+	// 막대 안 가운데 `보유 / 한도개`
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
 	TObjectPtr<UCommonTextBlock> BarText;
 
-	// 1행 오른쪽 상태 — `가득까지 1분 12초` / `가득 참`
+	// 1행 오른쪽 정보 — `가득까지 6시간 20분` / `창고 가득 · 채광 멈춤`
 	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
 	TObjectPtr<UCommonTextBlock> StatusText;
+
+	// 막대 위 흐르는 빗금 — 입고 중일 때만 보인다
+	UPROPERTY(BlueprintReadWrite, meta = (BindWidgetOptional))
+	TObjectPtr<UWidget> FlowStripe;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MineLine|Visual")
 	FLinearColor GaugeColorNormal = FLinearColor(0.263f, 0.788f, 0.369f);
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MineLine|Visual")
-	FLinearColor GaugeColorSaturated = FLinearColor(0.94f, 0.75f, 0.25f);
+	FLinearColor GaugeColorSaturated = FLinearColor(FColor(0xF0, 0xA2, 0x3A));
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MineLine|Visual")
 	FSlateColor StatusInk = FSlateColor(FLinearColor(FColor(0xA8, 0xB4, 0xC2)));
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MineLine|Visual")
-	FSlateColor StatusDoneInk = FSlateColor(FLinearColor(FColor(0xFF, 0xD4, 0x5C)));
+	FSlateColor StatusDoneInk = FSlateColor(FLinearColor(FColor(0xF0, 0xA2, 0x3A)));
 
 	// 잠긴 버튼(회색 판) 위 라벨. 열린 버튼은 버튼 인스턴스의 저작 잉크(BtnTextColor)
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MineLine|Visual")
 	FSlateColor DisabledLabelInk = FSlateColor(FLinearColor(FColor(0x1B, 0x23, 0x30)));
 
+	// 입고 중 막대 위를 흐르는 빗금(시안 rgba(126,200,80,.28), 52px 주기, 26px 띠, 1.4초에 112px)
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MineLine|Flow")
+	FLinearColor FlowColor = FLinearColor(FColor(0x7E, 0xC8, 0x50, 0x47));
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MineLine|Flow")
+	float FlowPeriod = 52.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MineLine|Flow")
+	float FlowBand = 26.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MineLine|Flow")
+	float FlowSpeed = 80.0f;
+
 	virtual void NativePreConstruct() override;
+	virtual int32 NativePaint(const FPaintArgs& Args, const FGeometry& AllottedGeometry, const FSlateRect& MyCullingRect,
+		FSlateWindowElementList& OutDrawElements, int32 LayerId, const FWidgetStyle& InWidgetStyle, bool bParentEnabled) const override;
 
 private:
+	float FlowOffset = 0.0f;
+
 	bool bInstantFinishLocked = false;
-	bool bReceiveLocked = false;
-	void ApplyButtonLabelInks();
-	// 1초마다 부르므로 안쪽 라벨은 한 번만 찾아 둔다
-	void PaintButtonLabel(UCostActionButtonWidget* Button, TObjectPtr<UTextBlock>& LabelCache, bool bLocked);
+	// 잠긴 ≫ 위 라벨 잉크. 열린 버튼은 버튼 인스턴스의 저작 잉크
+	void ApplyButtonLabelInk();
 
 	UPROPERTY(Transient)
 	TObjectPtr<UTextBlock> InstantFinishLabel;
 
-	UPROPERTY(Transient)
-	TObjectPtr<UTextBlock> ReceiveLabel;
-
 	ECountryType CachedCountry = ECountryType::None;
 	EResourceType CachedResource = EResourceType::None;
-
-	// ── self-clocking 상태 ──
-	int64 CachedTargetQty = 0;          // 라인 한도 (effective max)
-	float CachedRatePerSecond = 0.0f;   // 강화 multiplier 적용된 per-sec rate
-	double CachedLineElapsedSec = 0.0;  // 현재 사이클의 누적 시간 — frame 마다 += DeltaTime
+	int32 CachedLineIndex = INDEX_NONE;
 	int32 CachedRateLevel = 0;
-	bool bCachedSaturated = false;
+	float CachedRatePerMinute = 0.0f;
 
-	// 매 frame SetText 호출 회피 — 정수 변경 시에만 갱신
-	int64 LastDisplayedWholeCount = -1;
-	int32 LastDisplayedRemainingSec = -1;
-	bool bLastShownAsCompleted = false;
+	FMineIntakeState LastState;
+	bool bHasState = false;
+	int64 LastShownEtaSeconds = -1;
 
-	// 매니저 polling 결과 캐시. NativeTick 진입 시 매니저 CurrentQty 가 이 값과 다르면
-	// 위젯이 hidden 상태에서 매니저가 진행한 것 → elapsed 재싱크.
-	int64 LastSeenManagerQty = -1;
-	float InstantFinishRefreshElapsed = 0.f;
+	double LastPullTime = -1.0e9;
+	void PullFromManager();
 	void RefreshInstantFinishCost();
 
-	void ApplyState();              // 한도 도달 여부로 BtnSwitcher 인덱스 결정
-	// 상태 글자 + 막대 채움색 — 가득 참 = 금색, 채광 중 = 초록
-	void ApplyStatus(const FText& Status, bool bFull);
-	void ApplyProducingStatus(double ExpectedTotal);
-	// RecieveButton 박스에 수령할 자원 수 표시 (UpgradeBtnWidget 의 비용 슬롯 재활용).
-	void RefreshRecieveButtonCount(int64 CurrentQty);
 	void ApplyResourceMeta(EResourceType Resource);
 	void ApplyLevelText();
-	void ApplyRateText();           // ProductionRateText (분당) — 정적 표시
-
-	void SetQuantityTexts(int64 Current, int64 Target);
-	void SetProgressBarPercent(float Percent01);
-	void SetLineProgress(int64 WholeCount, double UnitFraction01);
-	void SetRemainingTimeText(double RemainingSec);
-
-	// elapsed 재계산 헬퍼 — CurrentQty 기준으로 cycle 시작점에 맞춤.
-	void SyncElapsedToQuantity(int64 CurrentQty);
-
-	UFUNCTION()
-	void HandleClaimClicked();
+	void ApplyRateText();
 
 	UFUNCTION()
 	void HandleInstantFinishClicked();

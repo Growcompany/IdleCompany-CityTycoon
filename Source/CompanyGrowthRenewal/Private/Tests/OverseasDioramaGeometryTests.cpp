@@ -220,4 +220,47 @@ bool FCGROverseasGeometryColorsMergeTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOverseasGeometryTriangleTest, "CGR.Overseas.Geometry.TriangleFrameAndWinding",
+	EAutomationTestFlags::ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+bool FOverseasGeometryTriangleTest::RunTest(const FString& Parameters)
+{
+	FDioramaGeometry Geo;
+	Geo.PushFrame(5.0, 2.0, 3.0, UE_DOUBLE_HALF_PI);
+	Geo.Triangle(FVector::ZeroVector, FVector(0, 0, 1), FVector(1, 0, 0), FColor::White);
+	Geo.PopFrame();
+	Geo.Triangle(FVector::ZeroVector, FVector::ZeroVector, FVector::XAxisVector, FColor::White);
+	TestEqual(TEXT("degenerate face omitted"), Geo.NumTriangles(), 1);
+	const FDioramaMeshBucket& Bucket = Geo.GetBuckets().CreateConstIterator().Value();
+	TestTrue(TEXT("triangle follows frame translation"), Bucket.Vertices[0].Equals(FDioramaGeometry::ToUE(5, 2, 3)));
+	TestTrue(TEXT("normal follows frame rotation"), Bucket.Normals[0].Equals(FVector(-1, 0, 0), 1e-6));
+	const FVector Cross = FVector::CrossProduct(Bucket.Vertices[1] - Bucket.Vertices[0], Bucket.Vertices[2] - Bucket.Vertices[0]);
+	TestTrue(TEXT("UE front winding agrees with normal"), FVector::DotProduct(Cross, Bucket.Normals[0]) < 0.0);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOverseasGeometrySmoothTriangleTest, "CGR.Overseas.Geometry.SmoothTriangleFrame",
+	EAutomationTestFlags::ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+bool FOverseasGeometrySmoothTriangleTest::RunTest(const FString& Parameters)
+{
+	FDioramaGeometry Geo;
+	Geo.PushFrame(5.0, 2.0, 3.0, UE_DOUBLE_HALF_PI);
+	Geo.SmoothTriangle(FVector::ZeroVector, FVector(0, 0, 1), FVector(1, 0, 0),
+		FVector::YAxisVector, FVector(1, 1, 0), FVector(0, 1, 1), FColor::White);
+	Geo.PopFrame();
+	Geo.SmoothTriangle(FVector::ZeroVector, FVector::ZeroVector, FVector::XAxisVector,
+		FVector::YAxisVector, FVector::YAxisVector, FVector::YAxisVector, FColor::White);
+	TestEqual(TEXT("degenerate smooth face omitted"), Geo.NumTriangles(), 1);
+	const FDioramaMeshBucket& Bucket = Geo.GetBuckets().CreateConstIterator().Value();
+	TestTrue(TEXT("smooth vertex follows frame translation"), Bucket.Vertices[0].Equals(FDioramaGeometry::ToUE(5, 2, 3)));
+	TestTrue(TEXT("first smooth normal follows frame"), Bucket.Normals[0].Equals(FVector(-1, 0, 0), 1e-6));
+	TestTrue(TEXT("second smooth normal follows frame"), Bucket.Normals[1].Equals(FVector(-1, 1, 0).GetSafeNormal(), 1e-6));
+	TestTrue(TEXT("third smooth normal follows frame"), Bucket.Normals[2].Equals(FVector(-1, 0, -1).GetSafeNormal(), 1e-6));
+	const FVector Cross = FVector::CrossProduct(Bucket.Vertices[1] - Bucket.Vertices[0], Bucket.Vertices[2] - Bucket.Vertices[0]);
+	for (const FVector& Normal : Bucket.Normals)
+	{
+		TestTrue(TEXT("smooth normal agrees with UE front winding"), FVector::DotProduct(Cross, Normal) < 0.0);
+	}
+	return true;
+}
+
 #endif

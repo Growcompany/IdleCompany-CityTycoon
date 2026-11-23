@@ -12,6 +12,7 @@
 #include "Player/MainMapPlayerController.h"
 #include "Manager/TableManagerSubsystem.h"
 #include "Manager/UIManagerSubsystem.h"
+#include "Manager/SaveLoadManager.h"
 #include "UI/UIBase.h"
 #include "Manager/BuildingTraitManagerSubsystem.h"
 #include "Table/BuildingTraitTable.h"
@@ -36,9 +37,13 @@
 #include "Slate/WidgetRenderer.h"
 #include "UObject/StrongObjectPtr.h"
 
-// 실제 건물로 패널을 열고(OpenManagePanel), 특성을 메모리로만 지급(저장 안 함)한 뒤 진짜 카드 클릭 경로로
+// 실제 건물로 패널을 열고(OpenManagePanel), 특성을 메모리로만 지급한 뒤 진짜 카드 클릭 경로로
 // 패널 옆 상세 카드를 연다. 배치·글자 크기는 화면 밖 2304/3120 렌더 지오메트리로, 재탭·빈 곳·ESC 는 실제 처리기로 본다.
-// 한계: 터치 입력 대신 카드/배경 버튼의 델리게이트를 직접 부른다(물리 클릭 판정 아님). 격리 -game 전용(세이브 쓰기 억제).
+// 시작할 때 이 프로세스의 세이브 쓰기를 막고, 고른 건물의 장착 슬롯을 비워 「해금된 빈 슬롯」 전제를 직접 만든다 ―
+// 장착·교체가 SaveGameData 를 부르므로 막지 않으면 실행마다 슬롯이 차서 다음 실행의 전제가 깨진다.
+// 끝낼 때는 연 패널이 실제로 스택에서 내려갈 때까지 기다린다 ― 닫는 중인 패널이 맨 위 창으로 남으면 뒤이은 테스트의 뒤로가기를 가로챈다.
+// 한계: 터치 입력 대신 카드/배경 버튼의 델리게이트를 직접 부른다(물리 클릭 판정 아님). 격리 -game 전용.
+// 플레이어 회사 건물이 한 채도 없는 세이브(새 게임 첫 미션)는 건설 흐름을 대신 밟지 않고 전제 실패로 멈춘다.
 namespace TraitDetailDock
 {
 	static constexpr int32 CaptureWidths[] = { 2304, 3120 };
@@ -163,6 +168,7 @@ namespace TraitDetailDock
 			case 2: return StepOpenDetail();
 			case 3: return StepMeasure();
 			case 4: return StepBehaviour();
+			case 5: return StepWaitPanelClosed(Now);
 			default: return Finish();
 			}
 		}
@@ -178,6 +184,9 @@ namespace TraitDetailDock
 		FName EquipID, OtherID, BlockedID, LongID;
 		// 빈 슬롯 없음 상태를 만들 때 채울 장착 가능 특성들
 		TArray<FName> FillIDs;
+		// 상세가 처음 열릴 때 [장착] 이 향할 슬롯 = 패널의 기본 타겟(첫 빈 해금 슬롯)
+		int32 ExpectedTargetSlot = INDEX_NONE;
+		double CloseWaitStart = 0.0;
 		TMap<int32, double> FooterBottomByWidth;
 		TSharedPtr<FJsonObject> Report = MakeShared<FJsonObject>();
 
@@ -192,22 +201,55 @@ namespace TraitDetailDock
 				T.AddError(TEXT("120초 안에 플레이 월드가 서지 않았습니다 ― 격리 -game 에서 실행할 것"));
 				return true;
 			}
+			// 장착·해제·교체가 SaveGameData 를 부른다 ― 이 프로세스의 변경은 디스크에 남기지 않는다.
+			if (USaveLoadManager* Saves = GI->GetSubsystem<USaveLoadManager>())
+			{
+				Saves->SuppressSaving();
+			}
 			UBuildingTraitManagerSubsystem* Traits = GI->GetSubsystem<UBuildingTraitManagerSubsystem>();
 			UTableManagerSubsystem* Tables = GI->GetSubsystem<UTableManagerSubsystem>();
-			for (TActorIterator<ABuildingBaseActor> It(GI->GetWorld()); It; ++It)
-			{
-				if (It->GetBuildingIndex() >= 0 && Traits && Traits->GetUnlockedSlotCount(It->GetBuildingIndex()) > 0)
-				{
-					Building = *It;
-					break;
-				}
-			}
-			if (!T.TestTrue(TEXT("해금 슬롯이 있는 건물"), Building != nullptr) || !Tables)
+			if (!T.TestTrue(TEXT("특성·표 서브시스템"), Traits != nullptr && Tables != nullptr))
 			{
 				return true;
 			}
-			// 장착 가능 2종 + 업종 제한 1종 + 이름 가장 긴 1종 ― 저장은 하지 않는다
+			// 0번 슬롯은 건물 면적 무료분이라 언제나 해금이다 ― 세이브에 따라 갈리는 것은 플레이어 회사 건물이 있느냐뿐이다.
+			int32 PlayerBuildings = 0;
+			for (TActorIterator<ABuildingBaseActor> It(GI->GetWorld()); It; ++It)
+			{
+				if (It->GetBuildingIndex() < 0) continue;
+				++PlayerBuildings;
+				if (!Building && Traits->GetUnlockedSlotCount(It->GetBuildingIndex()) > 0)
+				{
+					Building = *It;
+				}
+			}
+			if (!T.TestTrue(FString::Printf(TEXT("해금 슬롯이 있는 플레이어 회사 건물 (BuildingIndex>=0 건물 %d채)"), PlayerBuildings), Building != nullptr))
+			{
+				return true;
+			}
+			// 이전 실행·플레이가 채워 둔 슬롯을 비워 「해금된 빈 슬롯」 전제를 세이브와 무관하게 만든다
 			const int32 BIdx = Building->GetBuildingIndex();
+			const TArray<FName> EquippedAtStart = Traits->GetEquippedTraits(BIdx);
+			for (int32 i = 0; i < EquippedAtStart.Num(); ++i)
+			{
+				if (!EquippedAtStart[i].IsNone())
+				{
+					T.TestTrue(FString::Printf(TEXT("픽스처: %d번 슬롯 비우기 (%s)"), i + 1, *EquippedAtStart[i].ToString()),
+						Traits->UnequipTrait(BIdx, i));
+				}
+			}
+			for (int32 i = 0; i < UBuildingTraitManagerSubsystem::GetMaxSlotCount() && ExpectedTargetSlot == INDEX_NONE; ++i)
+			{
+				if (Traits->IsSlotUnlocked(BIdx, i))
+				{
+					ExpectedTargetSlot = i;
+				}
+			}
+			if (!T.TestTrue(TEXT("픽스처: 해금된 빈 슬롯"), ExpectedTargetSlot != INDEX_NONE))
+			{
+				return true;
+			}
+			// 장착 가능 2종 + 업종 제한 1종 + 이름 가장 긴 1종 ― 메모리로만 지급한다
 			int32 LongestName = 0;
 			for (const FBuildingTraitTableRow& Row : Tables->GetAllBuildingTraits())
 			{
@@ -380,7 +422,13 @@ namespace TraitDetailDock
 
 		bool StepMeasure()
 		{
-			if (!T.TestTrue(TEXT("카드 클릭 → 상세 열림"), LayerOpen() && Popup() != nullptr)) return true;
+			if (!T.TestTrue(TEXT("카드 클릭 → 상세 열림"), LayerOpen() && Popup() != nullptr))
+			{
+				// 측정은 못 해도 연 패널은 닫고 내려갈 때까지 기다린다
+				Panel->DeactivateWidget();
+				Step = 5;
+				return false;
+			}
 			UTraitDetailPopupWidget* P = Popup();
 
 			// 글자 크기 = 설계서 §3
@@ -427,7 +475,9 @@ namespace TraitDetailDock
 
 			// 버튼이 갈 슬롯을 말한다, 안내 줄은 평소 없음
 			const UTextBlock* EquipLabel = Equip ? Cast<UTextBlock>(Equip->GetWidgetFromName(TEXT("ButtonText"))) : nullptr;
-			T.TestTrue(TEXT("장착 버튼 = 「N번 슬롯에 장착」"), EquipLabel && EquipLabel->GetText().ToString().EndsWith(TEXT("번 슬롯에 장착")));
+			const FString ExpectedEquipLabel = FString::Printf(TEXT("%d번 슬롯에 장착"), ExpectedTargetSlot + 1);
+			const FString ActualEquipLabel = EquipLabel ? EquipLabel->GetText().ToString() : FString(TEXT("(없음)"));
+			T.TestEqual(FString::Printf(TEXT("장착 버튼 = 「%s」 (첫 빈 해금 슬롯)"), *ExpectedEquipLabel), ActualEquipLabel, ExpectedEquipLabel);
 			T.TestFalse(TEXT("빈 슬롯이 있으면 안내 줄 없음"), IsShown(P->GetWidgetFromName(TEXT("TargetSlotHintText"))));
 
 			MeasureState(TEXT("equip"));
@@ -528,6 +578,34 @@ namespace TraitDetailDock
 			Panel->NativeOnHandleBackAction();
 			T.TestTrue(TEXT("ESC 두 번째(상세 없음) → 패널 닫기 요청"), Panel->IsCloseRequested());
 			Step = 5;
+			return false;
+		}
+
+		bool IsPanelStillOpen() const
+		{
+			if (!Panel.IsValid())
+			{
+				return false;
+			}
+			const UUIManagerSubsystem* UIM = GI ? GI->GetSubsystem<UUIManagerSubsystem>() : nullptr;
+			const UUIBase* Base = UIM ? UIM->GetUIBase() : nullptr;
+			return Panel->IsActivated() || (Base && Base->GetActiveBottomWidget() == Panel.Get());
+		}
+
+		// 닫는 연출이 끝나 스택에서 내려갈 때까지 기다린다 ― 남아 있으면 다음 테스트의 뒤로가기가 이 패널로 넘어간다.
+		bool StepWaitPanelClosed(double Now)
+		{
+			if (CloseWaitStart <= 0.0)
+			{
+				CloseWaitStart = Now;
+			}
+			const bool bStillOpen = IsPanelStillOpen();
+			if (bStillOpen && Now - CloseWaitStart < 5.0)
+			{
+				return false;
+			}
+			T.TestFalse(FString::Printf(TEXT("닫기 요청한 패널이 스택에서 내려간다 (%.1f초 대기)"), Now - CloseWaitStart), bStillOpen);
+			Step = 6;
 			return false;
 		}
 

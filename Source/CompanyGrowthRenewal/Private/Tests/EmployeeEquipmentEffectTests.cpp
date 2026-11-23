@@ -377,7 +377,7 @@ bool FEquipmentTeamTest::RunTest(const FString& Parameters)
     FEquipmentContributionContext Context; Context.EmployeeId=1; Context.ChosenSlot=0; Context.PrimarySlot=0;
     for(int32 Index=0;Index<4;++Index)
     {
-        FEquipmentParticipant P; P.EmployeeId=Index+1; P.PrimarySlot=Index; P.bSeated=true; P.bTyping=true; P.Loadout=Loadout;
+        FEquipmentParticipant P; P.EmployeeId=Index+1; P.PrimarySlot=Index; P.bSeated=true; P.bTyping=true; P.Loadout=MakeShared<FEquipmentEffectLoadout>(Loadout);
         Context.Participants.Add(P); Context.Disciplines.Add({Index,0,100,50});
         if(Index>0) { auto& E=Attempt.Employees.Add(Index+1); E.EmployeeId=Index+1; FEmployeeEquipmentEffectEvaluator::SyncLoadout(E,Loadout,true); }
     }
@@ -422,7 +422,7 @@ bool FEquipmentTimeTest::RunTest(const FString& Parameters)
     FEmployeeEquipmentEffectEvaluator::RecordRecovery(Attempt,1,EEquipmentRecoverySource::Natural,Loadout);
     float Relief=0;
     TestTrue(TEXT("Actual recovery starts shield"),FEmployeeEquipmentEffectEvaluator::TryVetoDown(Attempt,1,true,Loadout,{},Relief));
-    FEquipmentParticipant P; P.EmployeeId=1; P.bSeated=true; P.bTyping=true; P.Loadout=Loadout;
+    FEquipmentParticipant P; P.EmployeeId=1; P.bSeated=true; P.bTyping=true; P.Loadout=MakeShared<FEquipmentEffectLoadout>(Loadout);
     FEmployeeEquipmentEffectEvaluator::AdvanceTime(Attempt,0,{P});
     TestEqual(TEXT("Pause does not advance equipment clock"),Attempt.ActiveTime,0.);
     FEmployeeEquipmentEffectEvaluator::AdvanceTime(Attempt,4,{P});

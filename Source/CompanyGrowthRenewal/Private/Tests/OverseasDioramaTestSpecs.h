@@ -30,14 +30,13 @@ namespace OverseasDioramaTestSpecs
 		return Spec;
 	}
 
-	inline void AddMine(FOverseasDioramaSpec& Spec, TArray<FDioramaMineUnit> Units, int32 Rate, int32 Storage, int32 Offline, bool bAuto)
+	inline void AddMine(FOverseasDioramaSpec& Spec, TArray<FDioramaMineUnit> Units, int32 Rate, int32 Storage, int32 Offline)
 	{
 		Spec.Mine.bPresent = true;
 		Spec.Mine.Units = MoveTemp(Units);
 		Spec.Mine.RateTier = Rate;
 		Spec.Mine.StorageTier = Storage;
 		Spec.Mine.OfflineTier = Offline;
-		Spec.Mine.bAutoClaim = bAuto;
 	}
 
 	inline FOverseasDioramaSpec Korea4()
@@ -56,7 +55,7 @@ namespace OverseasDioramaTestSpecs
 	{
 		using S = EDioramaSlotState;
 		FOverseasDioramaSpec Spec = Factory(ECountryType::USA, ECompanyType::Automobile, { S::Running, S::Running, S::Running, S::Empty }, 1, 1, 0, 0);
-		AddMine(Spec, { Unit(EResourceType::Oil, S::Running, 0.5f), Unit(EResourceType::Oil, S::Empty, 0.f) }, 2, 1, 1, false);
+		AddMine(Spec, { Unit(EResourceType::Oil, S::Running, 0.5f), Unit(EResourceType::Oil, S::Empty, 0.f) }, 2, 1, 1);
 		Spec.Port.bPresent = true;
 		Spec.Port.CraneCount = 2;
 		return Spec;
@@ -72,14 +71,14 @@ namespace OverseasDioramaTestSpecs
 		{
 			Units.Add(Unit(EResourceType::Oil, i < 4 ? S::Running : S::Empty, 0.6f));
 		}
-		AddMine(Spec, MoveTemp(Units), 3, 3, 3, true);
+		AddMine(Spec, MoveTemp(Units), 3, 3, 3);
 		return Spec;
 	}
 
-	inline FOverseasDioramaSpec SingaporePort()
+	inline FOverseasDioramaSpec UsaPortOnly()
 	{
 		FOverseasDioramaSpec Spec;
-		Spec.Country = ECountryType::Singapore;
+		Spec.Country = ECountryType::USA;
 		Spec.Port.bPresent = true;
 		Spec.Port.CraneCount = 3;
 		return Spec;
@@ -90,8 +89,8 @@ namespace OverseasDioramaTestSpecs
 		using S = EDioramaSlotState;
 		FOverseasDioramaSpec Spec;
 		Spec.Country = ECountryType::Brazil;
-		AddMine(Spec, { Unit(EResourceType::IronOre, S::Running, 0.4f), Unit(EResourceType::Aluminum, S::Completed, 1.f),
-			Unit(EResourceType::IronOre, S::Empty, 0.f) }, 2, 1, 1, false);
+		AddMine(Spec, { Unit(EResourceType::Silicon, S::Running, 0.4f), Unit(EResourceType::Aluminum, S::Completed, 1.f),
+			Unit(EResourceType::Silicon, S::Empty, 0.f) }, 2, 1, 1);
 		return Spec;
 	}
 }

@@ -28,6 +28,8 @@ public:
 	// 데이터 설정
 	void SetEntryData(const FRankingEntry& InEntry);
 	void SetVisitEnabled(bool bEnabled);
+	// 다른 도시로 가는 중 ― 방문 버튼은 보인 채 꺼 두고 줄 누름도 무시한다(방문 가능 여부는 그대로 기억)
+	void SetVisitBusy(bool bBusy);
 	void SetScoreAvailable(bool bAvailable);
 
 	// 리스트 채움 시 순차 슬라이드인 시작. OrderIndex = 카드 순번 (Spacer 제외한 루프 인덱스)
@@ -66,6 +68,7 @@ protected:
 private:
 	FRankingEntry CachedEntry;
 	bool bVisitEnabled = true;
+	bool bVisitBusy = false;
 
 	UFUNCTION()
 	void OnMoveBtnClicked();

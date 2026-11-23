@@ -116,6 +116,10 @@ void UPanelHeaderWidget::ApplyIdentity()
 	SetHeaderIconResource(HeaderIconResource);
 	SetHelpKey(HelpKey);
 	SetCloseButtonVisible(bShowCloseButton);
+	// 양옆 fill 셀은 유지해야 아이콘 없는 제목도 가운데에 남는다.
+	const ESlateVisibility DividerVisibility = bShowTitleDividers ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Hidden;
+	if (TitleDividerLBox) { TitleDividerLBox->SetVisibility(DividerVisibility); }
+	if (TitleDividerRBox) { TitleDividerRBox->SetVisibility(DividerVisibility); }
 }
 
 void UPanelHeaderWidget::ApplyUtilityPadding()

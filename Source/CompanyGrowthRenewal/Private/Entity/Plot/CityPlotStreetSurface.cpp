@@ -883,6 +883,11 @@ bool FCityPlotStreetSurface::Rebuild(TConstArrayView<FCityStreetSurfaceRegion> R
 			Previous.InstanceIndex, Previous.OriginalLocal, AuthoredWorld);
 	}
 
+	// 배치 미리보기 중 초당 여러 번 도는 전체 월드 스캔이다. 같은 메시·머티리얼을 쓰는 컴포넌트가
+	// 많으므로 이름 문자열 판정은 에셋당 한 번만 하고 나머지는 캐시로 답한다.
+	struct FMeshKind { bool bSidewalk = false; bool bRoad = false; };
+	TMap<const UStaticMesh*, FMeshKind> MeshKinds;
+	TMap<const UMaterialInterface*, bool> RoadMaterialKinds;
 	for (TActorIterator<AActor> It(SurfaceOwner->GetWorld()); It; ++It)
 	{
 		AActor* Actor = *It;
@@ -893,18 +898,41 @@ bool FCityPlotStreetSurface::Rebuild(TConstArrayView<FCityStreetSurfaceRegion> R
 			if (!IsValid(Component) || !Component->IsRegistered() || !Component->IsVisible()) { continue; }
 			UStaticMesh* Mesh = Component->GetStaticMesh();
 			if (!IsValid(Mesh)) { continue; }
-			const FString MeshName = Mesh->GetName();
-			const bool bSidewalkMesh = MeshName.StartsWith(TEXT("SM_Sidewalk"))
-				&& !MeshName.Contains(TEXT("Bend")) && !MeshName.Contains(TEXT("Step"));
-			const bool bSidewalkTile = Mesh == RoadMesh && Component->GetMaterial(0) == PedestrianMat;
-			const bool bRoadMesh = MeshName == TEXT("SM_Road_Square")
-				|| MeshName == TEXT("SM_Road_Double") || MeshName == TEXT("SM_Double_Road2")
-				|| MeshName == TEXT("SM_Road_Double_With_Edge");
+			FMeshKind MeshKind;
+			if (const FMeshKind* CachedKind = MeshKinds.Find(Mesh))
+			{
+				MeshKind = *CachedKind;
+			}
+			else
+			{
+				const FString MeshName = Mesh->GetName();
+				MeshKind.bSidewalk = MeshName.StartsWith(TEXT("SM_Sidewalk"))
+					&& !MeshName.Contains(TEXT("Bend")) && !MeshName.Contains(TEXT("Step"));
+				MeshKind.bRoad = MeshName == TEXT("SM_Road_Square")
+					|| MeshName == TEXT("SM_Road_Double") || MeshName == TEXT("SM_Double_Road2")
+					|| MeshName == TEXT("SM_Road_Double_With_Edge");
+				MeshKinds.Add(Mesh, MeshKind);
+			}
+			const bool bSidewalkMesh = MeshKind.bSidewalk;
+			const bool bRoadMesh = MeshKind.bRoad;
 			const UMaterialInterface* SourceMaterial = Component->GetMaterial(0);
-			const bool bRoadSurface = bRoadMesh && !bSidewalkTile && SourceMaterial
-				&& (SourceMaterial->GetPathName().Contains(TEXT("/MI_Road"))
-					|| SourceMaterial->GetPathName().Contains(TEXT("/MI_Asphalt"))
-					|| SourceMaterial->GetPathName().Contains(TEXT("/MI_White_Lines")));
+			const bool bSidewalkTile = Mesh == RoadMesh && SourceMaterial == PedestrianMat;
+			bool bRoadSurface = false;
+			if (bRoadMesh && !bSidewalkTile && SourceMaterial)
+			{
+				if (const bool* bCachedRoadMaterial = RoadMaterialKinds.Find(SourceMaterial))
+				{
+					bRoadSurface = *bCachedRoadMaterial;
+				}
+				else
+				{
+					const FString MaterialPath = SourceMaterial->GetPathName();
+					bRoadSurface = MaterialPath.Contains(TEXT("/MI_Road"))
+						|| MaterialPath.Contains(TEXT("/MI_Asphalt"))
+						|| MaterialPath.Contains(TEXT("/MI_White_Lines"));
+					RoadMaterialKinds.Add(SourceMaterial, bRoadSurface);
+				}
+			}
 			if (Cast<USplineMeshComponent>(Component))
 			{
 				if (bRoadMesh && !bSidewalkTile)

@@ -1,6 +1,5 @@
 #include "UI/HUD/PanelIntroOverlayWidget.h"
 #include "UI/HUD/GuideTooltipPlacement.h"
-#include "UI/HUD/GuideTooltipAvoidance.h"
 #include "UI/Element/Common/GuideTooltipWidget.h"
 #include "Manager/PanelIntroSubsystem.h"
 #include "Manager/TableManagerSubsystem.h"
@@ -142,6 +141,14 @@ void UPanelIntroOverlayWidget::EnsureCutoutMID()
 		CutoutMID->SetScalarParameterValue(TEXT("FeatherPx"), HoleFeatherPx);
 		CutoutMID->SetScalarParameterValue(TEXT("DimA"), DimAlpha);
 	}
+}
+
+bool UPanelIntroOverlayWidget::GetCurrentIntroStep(FName& OutPanelKey, int32& OutStepIndex) const
+{
+	OutPanelKey = PanelKey;
+	OutStepIndex = Steps.IsValidIndex(StepCursor) ? Steps[StepCursor].StepIndex : INDEX_NONE;
+	return !bFinished && OutStepIndex != INDEX_NONE && CutoutMID && Tooltip && Tooltip->IsVisible()
+		&& !bContentInjectPending && !bTooltipPlacePending && IsHoleSettled();
 }
 
 void UPanelIntroOverlayWidget::ShowStep(int32 Index)
@@ -302,38 +309,15 @@ void UPanelIntroOverlayWidget::PlaceTooltip(const FVector2D& AnchorCenter, const
 
 	const FVector2D TipSize = Tooltip->GetDesiredSize();
 	const FVector2D ScreenSize = GetTickSpaceGeometry().GetLocalSize();
-	// 패널 닫기(X)는 덮지 않고, 패널 글자는 대상 옆 자리끼리 비교할 때만 본다
-	FGuideTooltipAvoid Avoid;
-	CollectGuideTooltipAvoidRects(OwnerPanel.Get(), GetTickSpaceGeometry(), Avoid.Soft, &Avoid.Hard, &Avoid.Controls);
-	if (UUserWidget* Owner = OwnerPanel.Get())
-	{
-		// 같은 안내가 짚는 다른 부품은 덮지 않는다 ― 방금 배운 것·곧 배울 것이 말풍선 밑에 숨지 않게
-		for (int32 Index = 0; Index < Steps.Num(); ++Index)
-		{
-			FVector2D OtherCenter, OtherSize;
-			const UWidget* Other = Index != StepCursor ? Owner->GetWidgetFromName(Steps[Index].AnchorName) : nullptr;
-			if (Other && Other != CurrentAnchor.Get() && Other->IsVisible() && ComputeAnchorRect(Other, OtherCenter, OtherSize))
-			{
-				Avoid.Hard.Emplace(OtherCenter.X - OtherSize.X * 0.5, OtherCenter.Y - OtherSize.Y * 0.5,
-					OtherCenter.X + OtherSize.X * 0.5, OtherCenter.Y + OtherSize.Y * 0.5);
-			}
-		}
-		// 창 테두리에 걸치지 않는다 ― 창 안이든 밖이든 한쪽에 놓여야 떠 있는 것처럼 보이지 않는다
-		FVector2D FrameCenter, FrameSize;
-		if (const UWidget* Frame = Owner->GetWidgetFromName(TEXT("ModalFrame")); Frame && ComputeAnchorRect(Frame, FrameCenter, FrameSize))
-		{
-			constexpr double Edge = 2.0;
-			const double L = FrameCenter.X - FrameSize.X * 0.5, R = FrameCenter.X + FrameSize.X * 0.5;
-			const double T = FrameCenter.Y - FrameSize.Y * 0.5, B = FrameCenter.Y + FrameSize.Y * 0.5;
-			Avoid.Hard.Emplace(L - Edge, T, L + Edge, B);
-			Avoid.Hard.Emplace(R - Edge, T, R + Edge, B);
-			Avoid.Hard.Emplace(L, T - Edge, R, T + Edge);
-			Avoid.Hard.Emplace(L, B - Edge, R, B + Edge);
-		}
-	}
-	const FGuideTooltipLayout Placement = ResolveGuideTooltipLayoutAvoiding(
+	const FGuideTooltipLayout Placement = ResolveGuideTooltipLayout(
 		static_cast<EGuideTooltipDir>(static_cast<uint8>(Dir)), AnchorCenter,
-		AnchorSize + FVector2D(HolePadding * 2.f), TipSize, ScreenSize, TooltipSafeMargin, TooltipGap, Avoid);
+		AnchorSize + FVector2D(HolePadding * 2.f), TipSize, ScreenSize, TooltipSafeMargin, TooltipGap);
+	if (!Placement.bFitsSafeArea)
+	{
+		Tooltip->SetVisibility(ESlateVisibility::Hidden);
+		return;
+	}
+	if (!bContentInjectPending) { Tooltip->SetVisibility(ESlateVisibility::HitTestInvisible); }
 	const EGuideTooltipDir TipDir = Placement.Direction;
 	const FVector2D Pos = Placement.Position;
 	TipSlot->SetPosition(Pos);
@@ -341,8 +325,8 @@ void UPanelIntroOverlayWidget::PlaceTooltip(const FVector2D& AnchorCenter, const
 	// 클램프로 툴팁이 밀린 만큼 꼬리를 대상 쪽으로 되돌린다 — 안 하면 말풍선이 엉뚱한 데를 가리킨다
 	const FGuideTailPlacement Tail = ResolveGuideTailPlacement(TipDir);
 	const float Offset = Tail.bAlongX
-		? ComputeGuideTailOffset(AnchorCenter.X, Pos.X, TipSize.X, TailSize, TailCornerInset)
-		: ComputeGuideTailOffset(AnchorCenter.Y, Pos.Y, TipSize.Y, TailSize, TailCornerInset);
+		? ComputeGuideTailOffset(static_cast<float>(AnchorCenter.X), static_cast<float>(Pos.X), static_cast<float>(TipSize.X), TailSize, TailCornerInset)
+		: ComputeGuideTailOffset(static_cast<float>(AnchorCenter.Y), static_cast<float>(Pos.Y), static_cast<float>(TipSize.Y), TailSize, TailCornerInset);
 	Tooltip->SetTail(TipDir, Offset);
 }
 

@@ -9,9 +9,16 @@
 #include "Components/Button.h"
 #include "Components/Border.h"
 #include "Components/TextBlock.h"
-#include "TimerManager.h"
 #include "Engine/GameInstance.h"
+#include "Engine/World.h"
 #include "Player/MainMapPlayerController.h"
+#include "Global/CGDevSettings.h"
+
+namespace
+{
+	// 상태 안내는 대화보다 한 톤 흐리게 ― 메시지로 오인하지 않게
+	constexpr float StatusTextOpacity = 0.6f;
+}
 
 void UChatMiniLogWidget::NativeConstruct()
 {
@@ -37,6 +44,7 @@ void UChatMiniLogWidget::NativeConstruct()
 	{
 		MessagesReceivedHandle = ChatMgr->OnMessagesReceived.AddUObject(this, &UChatMiniLogWidget::HandleMessagesReceived);
 		ConnectionChangedHandle = ChatMgr->OnChatConnectionChanged.AddUObject(this, &UChatMiniLogWidget::HandleConnectionChanged);
+		LocalEchoRemovedHandle = ChatMgr->OnLocalEchoRemoved.AddUObject(this, &UChatMiniLogWidget::HandleLocalEchoRemoved);
 
 		// 폴링 시작 (미니로그용, 채팅 패널 안 열어도 새 메시지 표시) — 간격은 ini PollIntervalSeconds
 		ChatMgr->StartPolling();
@@ -52,10 +60,10 @@ void UChatMiniLogWidget::NativeConstruct()
 		LastMessageText->SetText(FText::GetEmpty());
 	}
 
-	// 위젯이 늦게 생성됐을 때 이미 끊긴 상태면 방송을 못 받으므로 여기서 한 번 반영
-	if (ChatMgr && !ChatMgr->IsConnectionHealthy())
+	// 늦게 생성됐거나 스택이 재사용한 인스턴스는 바뀐 순간의 방송을 못 받았다 ― 지금 상태를 한 번 반영
+	if (ChatMgr)
 	{
-		HandleConnectionChanged(false);
+		HandleConnectionChanged(ChatMgr->IsConnectionHealthy());
 	}
 
 	const UUIManagerSubsystem* UIMgr = GetGameInstance() ? GetGameInstance()->GetSubsystem<UUIManagerSubsystem>() : nullptr;
@@ -88,18 +96,13 @@ void UChatMiniLogWidget::NativeDestruct()
 	{
 		ChatMgr->OnMessagesReceived.Remove(MessagesReceivedHandle);
 		ChatMgr->OnChatConnectionChanged.Remove(ConnectionChangedHandle);
+		ChatMgr->OnLocalEchoRemoved.Remove(LocalEchoRemovedHandle);
 	}
 	if (UUIBase* UIBase = PromptSource.Get())
 	{
 		UIBase->OnPromptCountChanged.Remove(PromptCountHandle);
 	}
 	PromptSource.Reset();
-
-	// 페이드아웃 타이머 정리
-	if (UWorld* World = GetWorld())
-	{
-		World->GetTimerManager().ClearTimer(FadeOutTimerHandle);
-	}
 
 	Super::NativeDestruct();
 }
@@ -140,6 +143,14 @@ void UChatMiniLogWidget::HandleMessagesReceived(const TArray<FChatMessage>& Mess
 	}
 }
 
+void UChatMiniLogWidget::HandleLocalEchoRemoved(const FString& LocalEchoId)
+{
+	if (ChatMgr)
+	{
+		HandleConnectionChanged(ChatMgr->IsConnectionHealthy());
+	}
+}
+
 void UChatMiniLogWidget::HandleConnectionChanged(bool bConnected)
 {
 	if (!LastMessageText)
@@ -149,12 +160,15 @@ void UChatMiniLogWidget::HandleConnectionChanged(bool bConnected)
 
 	if (!bConnected)
 	{
-		LastMessageText->SetText(FText::FromString(TEXT("채팅 서버에 연결할 수 없습니다")));
-		LastMessageText->SetRenderOpacity(1.0f);
+		// 띠는 숨기지 않는다 ― 도시 지도 위 자리가 비면 채팅 자체가 없어진 것처럼 보인다
+		LastMessageText->SetText(FText::FromString(UCGDevSettings::IsOfflineMode()
+			? TEXT("오프라인 모드라 채팅이 꺼져 있습니다")
+			: TEXT("채팅 서버에 연결하는 중입니다")));
+		LastMessageText->SetRenderOpacity(StatusTextOpacity);
 		return;
 	}
 
-	// 복구 시 경고에 덮였던 마지막 메시지를 되살린다 — 한산한 채널이면 다음 메시지가 안 와서 빈 채로 남는다
+	// 복구 시 마지막 메시지를 되살린다 — 한산한 채널이면 다음 메시지가 안 와서 빈 채로 남는다
 	if (ChatMgr && ChatMgr->GetCachedMessages().Num() > 0)
 	{
 		UpdateLastMessage(ChatMgr->GetCachedMessages().Last());
@@ -162,6 +176,7 @@ void UChatMiniLogWidget::HandleConnectionChanged(bool bConnected)
 	}
 
 	LastMessageText->SetText(FText::GetEmpty());
+	LastMessageText->SetRenderOpacity(1.0f);
 }
 
 void UChatMiniLogWidget::UpdateLastMessage(const FChatMessage& Message)
@@ -181,28 +196,4 @@ void UChatMiniLogWidget::UpdateLastMessage(const FChatMessage& Message)
 	LastMessageText->SetText(FText::FromString(DisplayText));
 
 	LastMessageText->SetRenderOpacity(1.0f);
-}
-
-void UChatMiniLogWidget::StartFadeOutTimer()
-{
-	if (UWorld* World = GetWorld())
-	{
-		World->GetTimerManager().ClearTimer(FadeOutTimerHandle);
-		World->GetTimerManager().SetTimer(
-			FadeOutTimerHandle,
-			this,
-			&UChatMiniLogWidget::FadeOutMessage,
-			5.0f,
-			false
-		);
-	}
-}
-
-void UChatMiniLogWidget::FadeOutMessage()
-{
-	// 시간 지나면 텍스트만 투명하게 (Border는 유지)
-	if (LastMessageText)
-	{
-		LastMessageText->SetRenderOpacity(0.0f);
-	}
 }

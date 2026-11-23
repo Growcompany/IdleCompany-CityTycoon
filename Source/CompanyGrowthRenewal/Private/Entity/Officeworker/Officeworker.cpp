@@ -80,13 +80,16 @@ AOfficeworker::AOfficeworker()
     PrimaryActorTick.bCanEverTick = true;
 
     GetCapsuleComponent()->InitCapsuleSize(30.f, 92.04f);
+    // 직원 간 간격은 회피로 유지한다. 몸통 충돌로 서로 밀거나 올라타지 않는다.
+    GetCapsuleComponent()->SetCollisionResponseToChannel(ECC_Pawn, ECR_Ignore);
 
     GetMesh()->SetRelativeLocationAndRotation(FVector(0.f, 0.f, -92.04f), FRotator(0.f, -90.f, 0.f));
 
-    // 책상 BoxComponent 와 같은 전용 클릭 볼륨 — 이동 캡슐의 Pawn 프로필은 건드리지 않는다
+    // 책상 BoxComponent 와 같은 전용 클릭 볼륨 — 이동 판정과 클릭 판정을 분리한다
     ClickVolume = CreateDefaultSubobject<UCapsuleComponent>(TEXT("ClickVolume"));
     ClickVolume->SetupAttachment(GetCapsuleComponent());
-    ClickVolume->InitCapsuleSize(OfficeworkerClickRadius, 92.04f);
+    // BP 캡슐 반높이(94.02)까지 덮어야 머리·발끝을 눌러도 클릭된다.
+    ClickVolume->InitCapsuleSize(OfficeworkerClickRadius, 94.02f);
     ClickVolume->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
     ClickVolume->SetCollisionObjectType(ECC_WorldDynamic);
     ClickVolume->SetCollisionResponseToAllChannels(ECR_Ignore);
@@ -103,8 +106,6 @@ AOfficeworker::AOfficeworker()
     BubbleWidgetComponent->SetDrawSize(FVector2D(96.f, 96.f));
     BubbleWidgetComponent->SetVisibility(false);
     BubbleWidgetComponent->SetPivot(FVector2D(0.5f, 1.0f));
-    // [Perf] Screen-space 위젯은 위치=페인트타임 스크린레이어, 값=소유자 Tick에서 푸시 → 컴포넌트 자체 틱 불필요(직원당 1개씩 제거).
-    BubbleWidgetComponent->PrimaryComponentTick.bStartWithTickEnabled = false;
 
     // 머리 위 상시 피로 게이지 바 (전용 — 무드 버블과 독립적으로 항상 표시)
     FatigueBarComponent = CreateDefaultSubobject<UWidgetComponent>(TEXT("FatigueBarWidget"));
@@ -114,7 +115,6 @@ AOfficeworker::AOfficeworker()
     FatigueBarComponent->SetWidgetSpace(EWidgetSpace::Screen);
     FatigueBarComponent->SetDrawSize(FatigueBarDrawSize); // 실제 크기 권위 — BP 디테일에서 조절, OnConstruction 재적용
     FatigueBarComponent->SetPivot(FVector2D(0.5f, 0.5f));
-    FatigueBarComponent->PrimaryComponentTick.bStartWithTickEnabled = false; // [Perf] 위와 동일 — 상시 표시 바의 매프레임 컴포넌트 틱 제거
     // WidgetClass 는 BeginPlay 에서 TableManager 로 로드 (프로젝트 컨벤션)
 
     // CDO에 BubbleConfig 자동 로드 — 모든 spawn 인스턴스가 상속
@@ -132,6 +132,7 @@ AOfficeworker::AOfficeworker()
     GetMesh()->bEnableUpdateRateOptimizations = true;
 
     GetCharacterMovement()->MaxWalkSpeed = 125.f;  // 걷기 애님 대비 이동속도 매칭(발 미끄러짐 완화)
+    GetCharacterMovement()->bUseRVOAvoidance = true;
     GetCharacterMovement()->bOrientRotationToMovement = true;
     GetCharacterMovement()->RotationRate = FRotator(0.f, 180.f, 0.f);  // 부드러운 회전
 
@@ -187,6 +188,10 @@ void AOfficeworker::ApplyOfficeLightingChannels(bool bGachaReveal)
 
 void AOfficeworker::BeginPlay()
 {
+    // BP의 Pawn 프리셋이 저작돼 있어도 런타임 이동 충돌 계약을 유지한다.
+    GetCapsuleComponent()->SetCollisionResponseToChannel(ECC_Pawn, ECR_Ignore);
+    GetCharacterMovement()->SetAvoidanceEnabled(!bIsPortraitMode);
+
     ApplyOfficeLightingChannels();
     // 컴포넌트 BeginPlay의 지연 Idle 초기화가 촬영 리그 배회를 다시 켜지 않도록 먼저 차단한다.
     if (bIsPortraitMode && BehaviorComponent)

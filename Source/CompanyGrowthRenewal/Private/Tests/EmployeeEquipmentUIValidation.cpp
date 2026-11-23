@@ -1,12 +1,12 @@
 #if WITH_EDITOR
 
-#include "UI/Panel/EmployeeEquipmentPanelWidget.h"
+#include "UI/Element/Employee/EmployeeEquipmentWorkspaceWidget.h"
 #include "UI/Element/Employee/EmployeeEquipmentListWidget.h"
 #include "UI/Panel/ShopPanelWidget.h"
 #include "Player/MainMapPlayerController.h"
 #include "UI/Panel/EmployeeWindowWidget.h"
 #include "UI/Panel/EnhanceStarforceModalWidget.h"
-#include "UI/Panel/PotentialOddsWidget.h"
+#include "UI/Panel/ProbabilityInfo/ProbabilityInfoPanelWidget.h"
 #include "UI/Panel/GachaRevealPresentationWidget.h"
 #include "UI/Gacha/GachaCaptureStage.h"
 #include "Entity/Officeworker/FunnyOfficeworker.h"
@@ -139,7 +139,8 @@ static bool SaveEquipmentUIPNG(UTextureRenderTarget2D* RenderTarget, const FStri
 struct FEmployeeEquipmentUIValidation : TSharedFromThis<FEmployeeEquipmentUIValidation>
 {
 	TWeakObjectPtr<UWorld> PlayWorld;
-	TStrongObjectPtr<UEmployeeEquipmentPanelWidget> Panel;
+	// 전체 캡처의 무대 ― 등록된 장비 워크스페이스를 창 없이 뷰포트에 직접 띄운다
+	TStrongObjectPtr<UEmployeeEquipmentWorkspaceWidget> WorkspaceRoot;
 	TStrongObjectPtr<UEmployeeWindowWidget> EmbeddedWindow;
 	TStrongObjectPtr<UShopPanelWidget> ShopWindow;
 	TWeakObjectPtr<UUIBase> ShopRouteBase;
@@ -1467,8 +1468,14 @@ struct FEmployeeEquipmentUIValidation : TSharedFromThis<FEmployeeEquipmentUIVali
 		if (OddsClick) OddsButton->ProcessEvent(OddsClick, nullptr);
 		Check(TEXT("inline_potential_odds_opens_from_home"), Window->CurrentEmployeePage == EEmployeeWindowPage::Home
 			&& Window->OpenOddsPanel.IsValid() && Window->OpenOddsPanel->IsInViewport());
+		const TWeakObjectPtr<UProbabilityInfoPanelWidget> OpenedOdds = Window->OpenOddsPanel;
+		// 명함 칸 순서(종이·금·블랙)가 확률표 열 순서 ― 마지막으로 고른 블랙 열이 선택된 채로 열려야 한다
+		const int32 SelectedOddsColumn = OpenedOdds.IsValid() ? OpenedOdds->GetSpec().Matrix.SelectedColumn : INDEX_NONE;
+		Check(TEXT("inline_potential_odds_selects_current_card"), Potential->GetSelectedCard() == EItemType::BusinessCardBlack
+			&& SelectedOddsColumn == 2, FString::FromInt(SelectedOddsColumn));
 		const bool bHandledBack = Window->NativeOnHandleBackAction();
 		Check(TEXT("inline_potential_back_closes_only_odds"), bHandledBack && !Window->OpenOddsPanel.IsValid()
+			&& (!OpenedOdds.IsValid() || !OpenedOdds->IsInViewport())
 			&& Window->IsActivated() && Window->CurrentEmployeePage == EEmployeeWindowPage::Home);
 		Window->HandleHeroEquipmentOpen();
 		Check(TEXT("inline_potential_equipment_hides_growth"), Window->CurrentEmployeePage == EEmployeeWindowPage::Equipment
@@ -1787,15 +1794,12 @@ struct FEmployeeEquipmentUIValidation : TSharedFromThis<FEmployeeEquipmentUIVali
 			BeginPotentialShopRoute();
 			return true;
 		}
-		const auto Class = Tables->GetWidgetClass(EWidgetType::EmployeeEquipmentPanel);
-		Panel.Reset(Class ? CreateWidget<UEmployeeEquipmentPanelWidget>(InWorld->GetFirstPlayerController(), Class) : nullptr);
-		if (!Panel.IsValid()) { UE_LOG(LogTemp, Error, TEXT("EquipmentUI start: failed to create registered panel class %s"), *GetNameSafe(Class.Get())); return false; }
-		Panel->AddToViewport(200);
-		Panel->OpenWithContext(EmployeeId);
-		Panel->ActivateWidget();
-		auto* Host = Cast<UPanelWidget>(Panel->GetWidgetFromName(TEXT("WorkspaceHost")));
-		Workspace = Host && Host->GetChildrenCount() ? Cast<UEmployeeEquipmentWorkspaceWidget>(Host->GetChildAt(0)) : nullptr;
-		if (!Workspace.IsValid()) { UE_LOG(LogTemp, Error, TEXT("EquipmentUI start: WorkspaceHost=%s child count=%d, expected EmployeeEquipmentWorkspaceWidget"), *GetNameSafe(Host), Host ? Host->GetChildrenCount() : -1); Panel->DeactivateWidget(); Panel->RemoveFromParent(); return false; }
+		const auto Class = Tables->GetWidgetClass(EWidgetType::EmployeeEquipmentWorkspace);
+		WorkspaceRoot.Reset(Class ? CreateWidget<UEmployeeEquipmentWorkspaceWidget>(InWorld->GetFirstPlayerController(), Class) : nullptr);
+		if (!WorkspaceRoot.IsValid()) { UE_LOG(LogTemp, Error, TEXT("EquipmentUI start: failed to create registered workspace class %s"), *GetNameSafe(Class.Get())); return false; }
+		WorkspaceRoot->AddToViewport(200);
+		WorkspaceRoot->Configure(EmployeeId, EEquipmentWorkspaceView::Inventory);
+		Workspace = WorkspaceRoot.Get();
 		Renderer = MakeUnique<FWidgetRenderer>(true);
 		return true;
 	}
@@ -2329,7 +2333,7 @@ struct FEmployeeEquipmentUIValidation : TSharedFromThis<FEmployeeEquipmentUIVali
 		Check(FString::Printf(TEXT("%s_%d_v2_no_text_overlap_equipment_drawer"), *CurrentScenario, CurrentWidth), true,
 			DrawerOverlapFailures.IsEmpty()
 				? FString(TEXT("informational (Phase 2-A owns the equipment inspector); no Inspector* intersection"))
-				: FString::Printf(TEXT("informational (Phase 2-A owns the equipment inspector - hand to hwan-a3): %s"),
+				: FString::Printf(TEXT("informational (Phase 2-A owns the equipment inspector - hand to owner): %s"),
 					*FString::Join(DrawerOverlapFailures, TEXT(" | "))));
 
 		UEmployeeWindowWidget* Window = EmbeddedWindow.Get();
@@ -3492,7 +3496,7 @@ struct FEmployeeEquipmentUIValidation : TSharedFromThis<FEmployeeEquipmentUIVali
 			Work->Configure(EmployeeId, View);
 		}
 		ActiveWorkspace = Work;
-		RenderRoot = Panel.Get();
+		RenderRoot = WorkspaceRoot.Get();
 		if (CurrentScenario.StartsWith(TEXT("gacha")))
 		{
 			const int32 Tier = CurrentScenario.Contains(TEXT("premium")) ? 2 : CurrentScenario.Contains(TEXT("advanced")) ? 1 : 0;
@@ -3634,7 +3638,15 @@ struct FEmployeeEquipmentUIValidation : TSharedFromThis<FEmployeeEquipmentUIVali
 				Work->ShowBulkConfirm();
 			}
 		}
-		else if (CurrentScenario == TEXT("odds")) Work->ShowOdds();
+		else if (CurrentScenario == TEXT("odds"))
+		{
+			Work->ShowOdds();
+			Check(TEXT("odds_opens_shared_probability_panel"), Work->OddsPanel && Work->OddsPanel->IsInViewport() && !Work->Dialog);
+			const int32 OddsTab = Work->OddsPanel ? Work->OddsPanel->GetSelectedTab() : INDEX_NONE;
+			const int32 OddsTabCount = Work->OddsPanel ? Work->OddsPanel->GetSpec().Tabs.Num() : 0;
+			Check(TEXT("odds_opens_current_banner_tab"), OddsTab >= 0 && OddsTab < OddsTabCount,
+				FString::Printf(TEXT("%d/%d banner=%s"), OddsTab, OddsTabCount, *Work->CurrentBannerId.ToString()));
+		}
 		else if (CurrentScenario == TEXT("results") || CurrentScenario == TEXT("reveal"))
 		{
 			if (ItemIds.IsEmpty()) { Check(CurrentScenario + TEXT("_fixture"), false, TEXT("No owned equipment; result rendering reuses existing items without a pull.")); return false; }
@@ -3654,6 +3666,7 @@ struct FEmployeeEquipmentUIValidation : TSharedFromThis<FEmployeeEquipmentUIVali
 		if (EmbeddedWindow.IsValid() && EmbeddedWindow->OpenEnhanceModal.IsValid())
 			Surface->AddSlot()[EmbeddedWindow->OpenEnhanceModal->TakeWidget()];
 		if (Work && Work->Dialog) Surface->AddSlot()[Work->Dialog->TakeWidget()];
+		if (Work && Work->OddsPanel) Surface->AddSlot()[Work->OddsPanel->TakeWidget()];
 		if (Work && Work->RevealPresentation) Surface->AddSlot()[Work->RevealPresentation->TakeWidget()];
 		TierUpOverlayFixture.Reset();
 		if (CurrentScenario.Contains(TEXT("_fx_tierup")))
@@ -3890,7 +3903,7 @@ struct FEmployeeEquipmentUIValidation : TSharedFromThis<FEmployeeEquipmentUIVali
 		const auto* Equipment = Instance ? Instance->GetSubsystem<UEmployeeEquipmentManagerSubsystem>() : nullptr;
 		if (Equipment && Report->HasField(TEXT("equipment_revision_before")))
 			Check(TEXT("equipment_revision_unchanged"), Report->GetNumberField(TEXT("equipment_revision_before")) == Equipment->GetState().Revision);
-		if (Panel.IsValid()) { Panel->DeactivateWidget(); Panel->RemoveFromParent(); }
+		if (WorkspaceRoot.IsValid()) WorkspaceRoot->RemoveFromParent();
 		Report->SetArrayField(TEXT("captures"), Captures); Report->SetArrayField(TEXT("checks"), Checks);
 		Report->SetBoolField(TEXT("finished"), true);
 		bool bPassed = Captures.Num() == Scenarios.Num() * CaptureSizes.Num();
@@ -3899,7 +3912,7 @@ struct FEmployeeEquipmentUIValidation : TSharedFromThis<FEmployeeEquipmentUIVali
 		Report->SetBoolField(TEXT("passed"), bPassed);
 		FString Json; FJsonSerializer::Serialize(Report.ToSharedRef(), TJsonWriterFactory<>::Create(&Json));
 		FFileHelper::SaveStringToFile(Json, *FPaths::Combine(OutputDirectory, TEXT("manifest.json")), FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
-		Surface.Reset(); Target.Reset(); Renderer.Reset(); Panel.Reset();
+		Surface.Reset(); Target.Reset(); Renderer.Reset(); WorkspaceRoot.Reset();
 		UE_LOG(LogTemp, Display, TEXT("EquipmentUI validation finished: %s"), *OutputDirectory);
 	}
 
@@ -3942,7 +3955,7 @@ static TSharedPtr<FEmployeeEquipmentUIValidation> GEquipmentUIValidation;
 
 struct FEquipmentDropdownValidation
 {
-	TStrongObjectPtr<UEmployeeEquipmentPanelWidget> Panel;
+	TStrongObjectPtr<UEmployeeEquipmentWorkspaceWidget> WorkspaceRoot;
 	TWeakObjectPtr<UComboBoxString> Combo;
 	FString Directory;
 	float Elapsed = 0.f;
@@ -3969,7 +3982,7 @@ struct FEquipmentDropdownValidation
 	bool Tick(float DeltaSeconds)
 	{
 		Elapsed += DeltaSeconds;
-		if (!Panel.IsValid() || !Combo.IsValid() || !Panel->GetWorld()) return false;
+		if (!WorkspaceRoot.IsValid() || !Combo.IsValid() || !WorkspaceRoot->GetWorld()) return false;
 		if (Elapsed < .7f) return true;
 		const auto SlateCombo = StaticCastSharedPtr<SComboBox<TSharedPtr<FString>>>(Combo->GetCachedWidget());
 		if (!SlateCombo.IsValid()) return false;
@@ -4002,7 +4015,7 @@ struct FEquipmentDropdownValidation
 		FString Json; FJsonSerializer::Serialize(Report, TJsonWriterFactory<>::Create(&Json));
 		FFileHelper::SaveStringToFile(Json, *FPaths::Combine(Directory, TEXT("dropdown-manifest.json")), FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
 		SlateCombo->SetIsOpen(false);
-		Panel->DeactivateWidget(); Panel->RemoveFromParent(); Panel.Reset();
+		WorkspaceRoot->RemoveFromParent(); WorkspaceRoot.Reset();
 		UE_LOG(LogTemp, Display, TEXT("EquipmentUI dropdown validation %s: %s"), bPassed ? TEXT("PASS") : TEXT("FAIL"), *Directory);
 		return false;
 	}
@@ -4064,14 +4077,12 @@ static FAutoConsoleCommandWithWorldAndArgs GCaptureEquipmentDropdown(
 		const TArray<FString> Parsed = ParseEquipmentUIArguments(Args);
 		Run->Directory = Parsed.IsEmpty() ? FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("EquipmentUIValidation")) : Parsed[0];
 		FPlatformFileManager::Get().GetPlatformFile().CreateDirectoryTree(*Run->Directory);
-		const auto Class = Tables->GetWidgetClass(EWidgetType::EmployeeEquipmentPanel);
-		Run->Panel.Reset(Class ? CreateWidget<UEmployeeEquipmentPanelWidget>(InWorld->GetFirstPlayerController(), Class) : nullptr);
-		if (!Run->Panel.IsValid()) return;
-		Run->Panel->AddToViewport(220); Run->Panel->OpenWithContext(INDEX_NONE, EEquipmentWorkspaceView::Employee); Run->Panel->ActivateWidget();
-		auto* Host = Cast<UPanelWidget>(Run->Panel->GetWidgetFromName(TEXT("WorkspaceHost")));
-		auto* Work = Host && Host->GetChildrenCount() ? Cast<UUserWidget>(Host->GetChildAt(0)) : nullptr;
-		Run->Combo = Work ? Cast<UComboBoxString>(Work->GetWidgetFromName(TEXT("EmployeeCombo"))) : nullptr;
-		if (!Run->Combo.IsValid()) { Run->Panel->DeactivateWidget(); Run->Panel->RemoveFromParent(); return; }
+		const auto Class = Tables->GetWidgetClass(EWidgetType::EmployeeEquipmentWorkspace);
+		Run->WorkspaceRoot.Reset(Class ? CreateWidget<UEmployeeEquipmentWorkspaceWidget>(InWorld->GetFirstPlayerController(), Class) : nullptr);
+		if (!Run->WorkspaceRoot.IsValid()) return;
+		Run->WorkspaceRoot->AddToViewport(220); Run->WorkspaceRoot->Configure(INDEX_NONE, EEquipmentWorkspaceView::Employee);
+		Run->Combo = Cast<UComboBoxString>(Run->WorkspaceRoot->GetWidgetFromName(TEXT("EmployeeCombo")));
+		if (!Run->Combo.IsValid()) { Run->WorkspaceRoot->RemoveFromParent(); return; }
 		FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([Run](float DeltaSeconds) { return Run->Tick(DeltaSeconds); }));
 	}));
 

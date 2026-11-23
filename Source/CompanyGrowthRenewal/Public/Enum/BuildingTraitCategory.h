@@ -5,8 +5,8 @@
 #include "CoreMinimal.h"
 #include "BuildingTraitCategory.generated.h"
 
-// 건물 특성 분야 (18개). 분야:대상 = 1:1 — 대상이 겹치면 세트만 갈라져 플레이어가 손해를 본다.
-// Manufacturing/Project 는 타입 전용이라 세트 보너스 없음.
+// 건물 특성 분야 (15개). 분야:대상 = 1:1.
+// Manufacturing 은 세트 보너스 없음.
 UENUM(BlueprintType)
 enum class EBuildingTraitCategory : uint8
 {
@@ -14,18 +14,14 @@ enum class EBuildingTraitCategory : uint8
 	Efficiency		UMETA(DisplayName = "효율"),
 	Idle			UMETA(DisplayName = "방치"),
 	Growth			UMETA(DisplayName = "성장"),
-	Management		UMETA(DisplayName = "경영"),
 	Fortune			UMETA(DisplayName = "행운"),
 
 	// 타입 전용 (세트 보너스 없음)
 	Manufacturing	UMETA(DisplayName = "제조전용"),
-	Project			UMETA(DisplayName = "프로젝트전용"),
 
 	RnD				UMETA(DisplayName = "R&D"),
 	Welfare			UMETA(DisplayName = "복지"),
 	Analytics		UMETA(DisplayName = "데이터"),
-	// 구 법무/보안/위기관리 통합 — 도전 컨텐츠 폐기(2026-07-23)로 원 정체성이 갈 곳을 잃었다
-	Risk			UMETA(DisplayName = "리스크"),
 	ESG				UMETA(DisplayName = "ESG"),
 	Global			UMETA(DisplayName = "글로벌"),
 	CRM				UMETA(DisplayName = "CRM"),
@@ -48,14 +44,11 @@ inline FText GetBuildingTraitCategoryDisplayName(EBuildingTraitCategory Category
 	case EBuildingTraitCategory::Efficiency:    return FText::FromString(TEXT("효율"));
 	case EBuildingTraitCategory::Idle:          return FText::FromString(TEXT("방치"));
 	case EBuildingTraitCategory::Growth:        return FText::FromString(TEXT("성장"));
-	case EBuildingTraitCategory::Management:    return FText::FromString(TEXT("경영"));
 	case EBuildingTraitCategory::Fortune:       return FText::FromString(TEXT("행운"));
 	case EBuildingTraitCategory::Manufacturing: return FText::FromString(TEXT("제조전용"));
-	case EBuildingTraitCategory::Project:       return FText::FromString(TEXT("프로젝트전용"));
 	case EBuildingTraitCategory::RnD:           return FText::FromString(TEXT("R&D"));
 	case EBuildingTraitCategory::Welfare:       return FText::FromString(TEXT("복지"));
 	case EBuildingTraitCategory::Analytics:     return FText::FromString(TEXT("데이터"));
-	case EBuildingTraitCategory::Risk:          return FText::FromString(TEXT("리스크"));
 	case EBuildingTraitCategory::ESG:           return FText::FromString(TEXT("ESG"));
 	case EBuildingTraitCategory::Global:        return FText::FromString(TEXT("글로벌"));
 	case EBuildingTraitCategory::CRM:           return FText::FromString(TEXT("CRM"));

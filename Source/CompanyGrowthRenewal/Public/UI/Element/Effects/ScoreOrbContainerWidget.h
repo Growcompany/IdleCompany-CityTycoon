@@ -58,6 +58,7 @@ public:
 	class UCanvasPanelSlot* AddNumberProbeSwatch(class UWidget* Probe);
 
 	// 현재 스텝의 직능명 + 점수 "+N" 스폰. 라벨과 숫자가 함께 팝/상승/페이드한다.
+	// StartPos는 직원 머리 위 Canvas 좌표이며, 다른 숫자와 겹쳐도 같은 자리에서 시작한다.
 	// 노출 이유 = 데미지 폰트 시각 검수를 게임플레이 진행 없이 스탠드얼론에서 직접 띄우기 위함.
 	UFUNCTION(BlueprintCallable, Category = "ScoreOrb")
 	void SpawnScoreNumber(FVector2D StartPos, int64 Amount, int32 StepNumber, bool bIsCritical);
@@ -173,17 +174,11 @@ private:
 		UImage* Burst = nullptr;        // 크리티컬 타격 버스트 — 글자와 다른(훨씬 짧은) 커브를 탄다
 		float BurstAngle = 0.0f;
 		TArray<UImage*> Sparks;
-		FVector2D StartPos = FVector2D::ZeroVector;
 		float Elapsed = 0.0f;
 		float Lifetime = 1.2f;
 		float RiseDistance = 70.0f;
-		int64 Amount = 0;        // 겹침 해소 우선순위 — 큰 기여가 자리를 지키고 작은 쪽이 비킨다
-		float Width = 0.0f;      // 조립하며 잰 실측 폭 — 겹침 판정용
 		bool bCritical = false;
 	};
-
-	// 같은 자리에 몰린 숫자를 세로로 흩어 한 뭉터기가 되지 않게 한다. 반환값 = 확정된 시작 위치.
-	FVector2D ResolveNumberOverlap(FVector2D Desired, int64 Amount, float Width, float Height);
 
 	TArray<FScoreNumberAnimData> ActiveNumbers;
 

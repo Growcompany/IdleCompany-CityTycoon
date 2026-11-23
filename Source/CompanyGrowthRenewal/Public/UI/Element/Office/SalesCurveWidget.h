@@ -23,6 +23,7 @@ public:
 
 protected:
 	virtual TSharedRef<SWidget> RebuildWidget() override;
+	virtual void NativeOnInitialized() override;
 	virtual int32 NativePaint(const FPaintArgs& Args, const FGeometry& AllottedGeometry,
 		const FSlateRect& MyCullingRect, FSlateWindowElementList& OutDrawElements,
 		int32 LayerId, const FWidgetStyle& InWidgetStyle, bool bParentEnabled) const override;
@@ -34,7 +35,7 @@ private:
 
 	// 재진입 등으로 히스토리가 빈 채 운영 도중부터 관측 시 — 매니저와 동일한 감쇠 모델로 0~현재 곡선 재구성.
 	// (뷰가 히스토리를 소유해 재생성 시 소실 → 곡선이 중간부터 시작하던 것 방지)
-	void BackfillHistory(const struct FOperationData& Op);
+	void BackfillHistory(const struct FOperationData& Op, float CurrentRate);
 
 	// x=경과초, y=초당수익
 	TArray<FVector2D> Samples;

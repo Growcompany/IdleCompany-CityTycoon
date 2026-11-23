@@ -21,6 +21,9 @@
 #include "Data/CloudEconomyData.h"
 #include "Dom/JsonObject.h"
 #include "Utils/GachaBatchMath.h"
+#include "Utils/FirstTraitGachaRules.h"
+#include "Utils/GachaOddsMath.h"
+#include "Table/GachaOddsTable.h"
 
 namespace
 {
@@ -338,31 +341,6 @@ int32 UBuildingTraitManagerSubsystem::GetDiamondCostForSlot(int32 SlotIndex)
 	return Costs[SlotIndex];
 }
 
-bool UBuildingTraitManagerSubsystem::UnlockSlotWithDiamond(int32 BuildingIndex, int32 SlotIndex)
-{
-	if (SlotIndex < 0 || SlotIndex >= FBuildingTraitSlotData::MaxBuildingTraitSlots) return false;
-
-	// 이미 해금된 슬롯(무료 or 기존 구매)이면 무시
-	if (IsSlotUnlocked(BuildingIndex, SlotIndex)) return false;
-
-	UResourceItemManager* ResMgr = GetResourceManager();
-	if (!ResMgr) return false;
-
-	const int32 Cost = GetDiamondCostForSlot(SlotIndex);
-	if (Cost <= 0) return false;
-	if (!ResMgr->HasResource(EResourceType::Diamond, Cost)) return false;
-
-	FBuildingTraitSlotData* SlotData = GetOrCreateSlotData(BuildingIndex);
-	if (!SlotData) return false;
-
-	ResMgr->SpendResource(EResourceType::Diamond, Cost, false);
-	SlotData->DiamondUnlockedSlotMask |= (1 << SlotIndex);
-
-	OnTraitSlotUnlocked.Broadcast(BuildingIndex, SlotIndex);
-	SaveGameData();
-	return true;
-}
-
 bool UBuildingTraitManagerSubsystem::EquipTrait(int32 BuildingIndex, int32 SlotIndex, FName TraitID)
 {
 	if (SlotIndex < 0 || SlotIndex >= FBuildingTraitSlotData::MaxBuildingTraitSlots) return false;
@@ -448,207 +426,6 @@ bool UBuildingTraitManagerSubsystem::ReplaceTrait(int32 BuildingIndex, int32 Slo
 }
 
 // ========================================================================
-// 분해 (Dismantle)
-// ========================================================================
-
-int32 UBuildingTraitManagerSubsystem::GetDismantleDustValue(ELootBoxRarity Rarity)
-{
-	switch (Rarity)
-	{
-		case ELootBoxRarity::Common:    return 1;
-		case ELootBoxRarity::Unusual:   return 3;
-		case ELootBoxRarity::Rare:      return 8;
-		case ELootBoxRarity::Epic:      return 25;
-		case ELootBoxRarity::Legendary: return 80;
-		case ELootBoxRarity::Mythic:    return 0; // 분해 불가
-		default:                        return 0;
-	}
-}
-
-bool UBuildingTraitManagerSubsystem::DismantleTrait(FName TraitID, int32 Amount)
-{
-	if (Amount <= 0 || !HasTrait(TraitID, Amount)) return false;
-
-	UTableManagerSubsystem* TMgr = GetTableManager();
-	if (!TMgr) return false;
-
-	FBuildingTraitTableRow Row;
-	if (!TMgr->GetBuildingTraitData(TraitID, Row)) return false;
-
-	// Mythic 분해 불가
-	if (Row.Rarity == ELootBoxRarity::Mythic) return false;
-
-	const int32 DustPerOne = GetDismantleDustValue(Row.Rarity);
-	if (DustPerOne <= 0) return false;
-
-	RemoveTrait(TraitID, Amount, false);
-	Inventory.DismantleDust += DustPerOne * Amount;
-
-	OnDustChanged.Broadcast(Inventory.DismantleDust);
-	SaveGameData();
-	return true;
-}
-
-bool UBuildingTraitManagerSubsystem::ExchangeDust(EBuildingTraitDustExchange Exchange, FName SelectedTraitID)
-{
-	UItemInventoryManager* IIM = GetItemInventoryManager();
-	UTableManagerSubsystem* TMgr = GetTableManager();
-	if (!IIM || !TMgr) return false;
-
-	int32 Cost = 0;
-	switch (Exchange)
-	{
-		case EBuildingTraitDustExchange::NormalTicket:   Cost = 30;   break;
-		case EBuildingTraitDustExchange::AdvancedTicket: Cost = 150;  break;
-		case EBuildingTraitDustExchange::CommonChoice:   Cost = 10;   break;
-		case EBuildingTraitDustExchange::UnusualChoice:  Cost = 40;   break;
-		case EBuildingTraitDustExchange::RareChoice:     Cost = 200;  break;
-		case EBuildingTraitDustExchange::EpicBox:        Cost = 1500; break;
-		case EBuildingTraitDustExchange::LegendaryBox:   Cost = 8000; break;
-		default: return false;
-	}
-
-	if (Inventory.DismantleDust < Cost) return false;
-
-	// 지정 등급 교환은 SelectedTraitID + 등급 일치 검증
-	auto ValidateRarity = [&](ELootBoxRarity ExpectedRarity) -> bool
-	{
-		FBuildingTraitTableRow Row;
-		if (!TMgr->GetBuildingTraitData(SelectedTraitID, Row)) return false;
-		return Row.Rarity == ExpectedRarity;
-	};
-
-	switch (Exchange)
-	{
-		case EBuildingTraitDustExchange::NormalTicket:
-			IIM->AddItem(EItemType::BuildingTraitTicketNormal, 1, false);
-			break;
-		case EBuildingTraitDustExchange::AdvancedTicket:
-			IIM->AddItem(EItemType::BuildingTraitTicketAdvanced, 1, false);
-			break;
-		case EBuildingTraitDustExchange::CommonChoice:
-			if (SelectedTraitID.IsNone() || !ValidateRarity(ELootBoxRarity::Common)) return false;
-			GrantTrait(SelectedTraitID, 1, false);
-			break;
-		case EBuildingTraitDustExchange::UnusualChoice:
-			if (SelectedTraitID.IsNone() || !ValidateRarity(ELootBoxRarity::Unusual)) return false;
-			GrantTrait(SelectedTraitID, 1, false);
-			break;
-		case EBuildingTraitDustExchange::RareChoice:
-			if (SelectedTraitID.IsNone() || !ValidateRarity(ELootBoxRarity::Rare)) return false;
-			GrantTrait(SelectedTraitID, 1, false);
-			break;
-		case EBuildingTraitDustExchange::EpicBox:
-			if (SelectedTraitID.IsNone() || !ValidateRarity(ELootBoxRarity::Epic)) return false;
-			GrantTrait(SelectedTraitID, 1, false);
-			break;
-		case EBuildingTraitDustExchange::LegendaryBox:
-			if (SelectedTraitID.IsNone() || !ValidateRarity(ELootBoxRarity::Legendary)) return false;
-			GrantTrait(SelectedTraitID, 1, false);
-			break;
-		default: return false;
-	}
-
-	Inventory.DismantleDust -= Cost;
-	OnDustChanged.Broadcast(Inventory.DismantleDust);
-	SaveGameData();
-	return true;
-}
-
-// ========================================================================
-// 합성 (3개 → 상위 1개)
-// ========================================================================
-
-bool UBuildingTraitManagerSubsystem::SynthesizeTraits(const TArray<FName>& MaterialTraitIDs, FBuildingTraitGachaResult& OutResult)
-{
-	UTableManagerSubsystem* TMgr = GetTableManager();
-	if (!TMgr) return false;
-
-	if (MaterialTraitIDs.Num() != 3 && MaterialTraitIDs.Num() != 5) return false;
-
-	// 모든 재료 보유 확인 + 같은 등급/분야 검증
-	TMap<FName, int32> RequiredCounts;
-	ELootBoxRarity SharedRarity = ELootBoxRarity::Common;
-	EBuildingTraitCategory SharedCategory = EBuildingTraitCategory::Revenue;
-	bool bFirst = true;
-	bool bAllSameCategory = true;
-
-	for (const FName& MatID : MaterialTraitIDs)
-	{
-		RequiredCounts.FindOrAdd(MatID, 0) += 1;
-		FBuildingTraitTableRow Row;
-		if (!TMgr->GetBuildingTraitData(MatID, Row)) return false;
-
-		if (bFirst)
-		{
-			SharedRarity = Row.Rarity;
-			SharedCategory = Row.Category;
-			bFirst = false;
-		}
-		else
-		{
-			if (Row.Rarity != SharedRarity) return false;
-			if (Row.Category != SharedCategory) bAllSameCategory = false;
-		}
-	}
-
-	for (const TPair<FName, int32>& Pair : RequiredCounts)
-	{
-		if (!HasTrait(Pair.Key, Pair.Value)) return false;
-	}
-
-	// 결과 등급 결정
-	ELootBoxRarity ResultRarity = SharedRarity;
-	if (MaterialTraitIDs.Num() == 3 && bAllSameCategory)
-	{
-		// 같은 분야 3개 → 분야 내 상위 등급 랜덤
-		switch (SharedRarity)
-		{
-			case ELootBoxRarity::Common:    ResultRarity = ELootBoxRarity::Unusual;   break;
-			case ELootBoxRarity::Unusual:   ResultRarity = ELootBoxRarity::Rare;      break;
-			case ELootBoxRarity::Rare:      ResultRarity = ELootBoxRarity::Epic;      break;
-			default: return false; // Epic 동일분야 3 → Lgd 는 불가 (5개 필요)
-		}
-	}
-	else if (MaterialTraitIDs.Num() == 5 && SharedRarity == ELootBoxRarity::Epic)
-	{
-		// Epic 5개 (분야 무관) → Legendary 랜덤
-		ResultRarity = ELootBoxRarity::Legendary;
-	}
-	else
-	{
-		// 동일 등급 5개 범용 합성 → 한 단계 상위 등급
-		switch (SharedRarity)
-		{
-			case ELootBoxRarity::Common:  ResultRarity = ELootBoxRarity::Unusual; break;
-			case ELootBoxRarity::Unusual: ResultRarity = ELootBoxRarity::Rare;    break;
-			case ELootBoxRarity::Rare:    ResultRarity = ELootBoxRarity::Epic;    break;
-			default: return false;
-		}
-	}
-
-	// 결과 픽을 재료 차감 전에 수행 — 실패 시 재료 보존
-	const bool bUseCategoryFilter = (MaterialTraitIDs.Num() == 3 && bAllSameCategory);
-	FName ResultID = PickRandomTraitOfRarity(ResultRarity, SharedCategory, bUseCategoryFilter);
-	if (ResultID.IsNone()) return false;
-
-	for (const TPair<FName, int32>& Pair : RequiredCounts)
-	{
-		RemoveTrait(Pair.Key, Pair.Value, false);
-	}
-
-	GrantTrait(ResultID, 1, false);
-
-	OutResult.ResultTraitID = ResultID;
-	OutResult.Rarity = ResultRarity;
-	OutResult.bWasPityGuaranteed = false;
-	OutResult.bFromMileageBox = false;
-
-	SaveGameData();
-	return true;
-}
-
-// ========================================================================
 // 가챠 (확률 + 천장 + 마일리지)
 // ========================================================================
 
@@ -673,135 +450,105 @@ int32 UBuildingTraitManagerSubsystem::GetPullsSinceLegendary(bool bAdvanced) con
 		: Inventory.GachaData.NormalPity.PullsSinceLastLegendary;
 }
 
-ELootBoxRarity UBuildingTraitManagerSubsystem::RollGachaRarity(bool bAdvanced, bool& bOutPityGuaranteed)
+const FGachaPityRuleRow* UBuildingTraitManagerSubsystem::GetPityRule() const
+{
+	UTableManagerSubsystem* TMgr = GetTableManager();
+	if (!TMgr)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[BuildingTraitManager] TableManager 없음 ― 특성 천장 규칙을 읽지 못했습니다"));
+		return nullptr;
+	}
+	return TMgr->FindGachaPityRule(GachaOddsRows::PityTrait);
+}
+
+const FGachaRarityOddsRow* UBuildingTraitManagerSubsystem::FindBaseOddsRow(bool bAdvanced) const
+{
+	UTableManagerSubsystem* TMgr = GetTableManager();
+	if (!TMgr)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[BuildingTraitManager] TableManager 없음 ― 특성 확률표가 비어 있습니다"));
+		return nullptr;
+	}
+	return TMgr->FindGachaRarityOdds(bAdvanced ? GachaOddsRows::TraitAdvanced : GachaOddsRows::TraitNormal);
+}
+
+TArray<FGachaRarityChance> UBuildingTraitManagerSubsystem::BuildNextPullTable(bool bAdvanced, int32 PullSinceEpic, int32 PullSinceLegendary) const
+{
+	const FGachaRarityOddsRow* BaseRow = FindBaseOddsRow(bAdvanced);
+	const FGachaPityRuleRow* PityRule = GetPityRule();
+	if (!BaseRow || !PityRule)
+	{
+		return TArray<FGachaRarityChance>();
+	}
+	return GachaOddsMath::BuildEpicPityNextTable(*BaseRow, *PityRule, PullSinceEpic, PullSinceLegendary);
+}
+
+bool UBuildingTraitManagerSubsystem::RollGachaRarity(bool bAdvanced, ELootBoxRarity& OutRarity, bool& bOutPityGuaranteed)
 {
 	FBuildingTraitPityData& Pity = bAdvanced ? Inventory.GachaData.AdvancedPity : Inventory.GachaData.NormalPity;
-	Pity.IncrementPull();
+	const FBuildingTraitPityData PityBefore = Pity;
 	bOutPityGuaranteed = false;
 
-	// 1) 대천장 — Legendary 확정
-	if (Pity.PullsSinceLastLegendary >= FBuildingTraitPityData::GrandPity)
+	Pity.IncrementPull();
+	const TArray<FGachaRarityChance> Table = BuildNextPullTable(bAdvanced, Pity.PullsSinceLastEpic, Pity.PullsSinceLastLegendary);
+	const FGachaPityRuleRow* PityRule = GetPityRule();
+	if (Table.Num() == 0 || !PityRule)
 	{
-		bOutPityGuaranteed = true;
+		Pity = PityBefore;
+		UE_LOG(LogTemp, Warning, TEXT("[BuildingTraitManager] 특성 확률표·천장 규칙이 없어 뽑기를 멈춥니다 - bAdvanced=%d (DT_GachaRarityOdds / DT_GachaPityRule 확인)"),
+			bAdvanced ? 1 : 0);
+		return false;
+	}
+
+	bOutPityGuaranteed = GachaOddsMath::IsEpicPityGuaranteed(*PityRule, Pity.PullsSinceLastEpic, Pity.PullsSinceLastLegendary);
+	OutRarity = GachaOddsMath::RollFromTable(Table, FMath::FRand());
+	if (OutRarity == ELootBoxRarity::Legendary)
+	{
 		Pity.OnLegendaryObtained();
-		return ELootBoxRarity::Legendary;
 	}
-
-	// 2) 하드 천장 — Epic 이상 확정 (Legendary 롤 후 안 떨어지면 Epic)
-	if (Pity.PullsSinceLastEpic >= FBuildingTraitPityData::HardPity)
-	{
-		bOutPityGuaranteed = true;
-		// 하드 천장 발동 시 Lgd 확률만 그대로, 나머지는 Epic 으로
-		const float Roll = FMath::FRand();
-		const float LegendaryProb = bAdvanced ? 0.03f : 0.01f;
-		if (Roll < LegendaryProb)
-		{
-			Pity.OnLegendaryObtained();
-			return ELootBoxRarity::Legendary;
-		}
-		Pity.OnEpicObtained();
-		return ELootBoxRarity::Epic;
-	}
-
-	// 3) 기본 확률표 + 소프트 천장 Epic 가산
-	// 일반 티켓: C 45 / U 30 / R 18 / E 6 / L 1
-	// 고급 티켓: U 30 / R 50 / E 17 / L 3
-	float CommonProb = bAdvanced ? 0.00f : 0.45f;
-	float UnusualProb = 0.30f;
-	float RareProb = bAdvanced ? 0.50f : 0.18f;
-	float EpicProb = bAdvanced ? 0.17f : 0.06f;
-	float LegendaryProb = bAdvanced ? 0.03f : 0.01f;
-
-	// 소프트 천장 (40회 이상): 매 회 Epic 확률 +2%
-	if (Pity.PullsSinceLastEpic >= FBuildingTraitPityData::SoftPityStart)
-	{
-		const int32 OverPulls = Pity.PullsSinceLastEpic - FBuildingTraitPityData::SoftPityStart;
-		const float Bonus = (OverPulls + 1) * FBuildingTraitPityData::SoftPityBonusPerPull;
-		EpicProb += Bonus;
-		// Bonus 가 한 풀을 초과해도 합이 1.0 을 넘지 않도록 Common → Unusual → Rare 순으로 차감.
-		// 단일 풀에서만 빼면 Advanced 티켓처럼 CommonProb=0 인 경우 Legendary 가 사실상 막힘.
-		float Remaining = Bonus;
-		const float CommonCut = FMath::Min(Remaining, CommonProb);
-		CommonProb -= CommonCut;
-		Remaining -= CommonCut;
-		if (Remaining > 0.0f)
-		{
-			const float UnusualCut = FMath::Min(Remaining, UnusualProb);
-			UnusualProb -= UnusualCut;
-			Remaining -= UnusualCut;
-		}
-		if (Remaining > 0.0f)
-		{
-			const float RareCut = FMath::Min(Remaining, RareProb);
-			RareProb -= RareCut;
-		}
-	}
-
-	const float Roll = FMath::FRand();
-	float Cumulative = 0.0f;
-
-	Cumulative += CommonProb;
-	if (Roll < Cumulative) return ELootBoxRarity::Common;
-
-	Cumulative += UnusualProb;
-	if (Roll < Cumulative) return ELootBoxRarity::Unusual;
-
-	Cumulative += RareProb;
-	if (Roll < Cumulative) return ELootBoxRarity::Rare;
-
-	Cumulative += EpicProb;
-	if (Roll < Cumulative)
+	else if (OutRarity == ELootBoxRarity::Epic)
 	{
 		Pity.OnEpicObtained();
-		return ELootBoxRarity::Epic;
 	}
-
-	Pity.OnLegendaryObtained();
-	return ELootBoxRarity::Legendary;
+	return true;
 }
 
 TArray<FGachaRarityChance> UBuildingTraitManagerSubsystem::GetTraitProbabilityTableForUI(bool bAdvanced) const
 {
-	auto Make = [](ELootBoxRarity R, float P) { FGachaRarityChance C; C.Rarity = R; C.Percent = P; return C; };
-	TArray<FGachaRarityChance> Rows;
-	if (bAdvanced)
-	{
-		// 고급 티켓 기본 확률표 — RollGachaRarity 표와 정확히 일치 (Common 없음)
-		Rows.Add(Make(ELootBoxRarity::Unusual,   30.f));
-		Rows.Add(Make(ELootBoxRarity::Rare,      50.f));
-		Rows.Add(Make(ELootBoxRarity::Epic,      17.f));
-		Rows.Add(Make(ELootBoxRarity::Legendary,  3.f));
-	}
-	else
-	{
-		// 일반 티켓 기본 확률표 — RollGachaRarity 표와 정확히 일치
-		Rows.Add(Make(ELootBoxRarity::Common,    45.f));
-		Rows.Add(Make(ELootBoxRarity::Unusual,   30.f));
-		Rows.Add(Make(ELootBoxRarity::Rare,      18.f));
-		Rows.Add(Make(ELootBoxRarity::Epic,       6.f));
-		Rows.Add(Make(ELootBoxRarity::Legendary,  1.f));
-	}
-	return Rows;
+	const FGachaRarityOddsRow* BaseRow = FindBaseOddsRow(bAdvanced);
+	return BaseRow ? GachaOddsMath::ToChanceArray(*BaseRow) : TArray<FGachaRarityChance>();
 }
 
-FName UBuildingTraitManagerSubsystem::PickRandomTraitOfRarity(ELootBoxRarity Rarity, EBuildingTraitCategory CategoryFilter, bool bUseFilter) const
+TArray<FGachaRarityChance> UBuildingTraitManagerSubsystem::GetTraitNextPullTableForUI(bool bAdvanced) const
+{
+	return BuildNextPullTable(bAdvanced, GetPullsSinceEpic(bAdvanced) + 1, GetPullsSinceLegendary(bAdvanced) + 1);
+}
+
+TArray<FBuildingTraitTableRow> UBuildingTraitManagerSubsystem::GetGachaPoolTraits(ELootBoxRarity Rarity) const
 {
 	UTableManagerSubsystem* TMgr = GetTableManager();
-	if (!TMgr) return NAME_None;
+	if (!TMgr) return {};
 
 	TArray<FBuildingTraitTableRow> Candidates = TMgr->GetBuildingTraitsByRarity(Rarity);
 
 	// Mythic 제외 (Rarity 가 Mythic 이 아니어도 안전망)
 	Candidates.RemoveAll([](const FBuildingTraitTableRow& R) { return R.Rarity == ELootBoxRarity::Mythic; });
+	return Candidates;
+}
+
+FName UBuildingTraitManagerSubsystem::PickRandomTraitOfRarity(ELootBoxRarity Rarity, EBuildingTraitCategory CategoryFilter,
+	bool bUseFilter, bool bIsGachaPull) const
+{
+	TArray<FBuildingTraitTableRow> Candidates = GetGachaPoolTraits(Rarity);
+
+	if (bIsGachaPull)
+	{
+		FirstTraitGachaRules::FilterPool(Candidates, Inventory.GachaData.TotalPullsAllTime);
+	}
 
 	if (bUseFilter)
 	{
 		Candidates.RemoveAll([CategoryFilter](const FBuildingTraitTableRow& R) { return R.Category != CategoryFilter; });
-	}
-	else
-	{
-		// 타입 전용 (Manufacturing/Project) 도 가챠 풀에서 제외 (별도 획득 경로)
-		Candidates.RemoveAll([](const FBuildingTraitTableRow& R) { return R.RequiredType != EBuildingTraitRequirement::None; });
 	}
 
 	if (Candidates.Num() == 0) return NAME_None;
@@ -809,9 +556,21 @@ FName UBuildingTraitManagerSubsystem::PickRandomTraitOfRarity(ELootBoxRarity Rar
 	return Candidates[Index].TraitID;
 }
 
+bool UBuildingTraitManagerSubsystem::HasPullOddsData(bool bAdvanced) const
+{
+	if (GetTraitNextPullTableForUI(bAdvanced).Num() > 0 && GetPityRule())
+	{
+		return true;
+	}
+	UE_LOG(LogTemp, Warning, TEXT("[BuildingTraitManager] 뽑기 거부 - 특성 확률표·천장 규칙 없음(DT_GachaRarityOdds / DT_GachaPityRule), 티켓을 쓰지 않습니다. bAdvanced=%d"),
+		bAdvanced ? 1 : 0);
+	return false;
+}
+
 bool UBuildingTraitManagerSubsystem::ExecuteGachaPull(bool bAdvanced, FBuildingTraitGachaResult& OutResult)
 {
 	if (!CanExecuteGachaPull(bAdvanced)) return false;
+	if (!HasPullOddsData(bAdvanced)) return false;
 
 	UItemInventoryManager* IIM = GetItemInventoryManager();
 	// 티켓 리터럴과 SpendItem 은 이 본문에 남긴다 — export_catalog.py 가 consumeRules.json 의 items/maxPerOp 를 여기서 파싱한다
@@ -834,34 +593,49 @@ bool UBuildingTraitManagerSubsystem::ApplyLocalPullEffect(bool bAdvanced, bool b
 	FBuildingTraitPityData& PityRef = bAdvanced ? Inventory.GachaData.AdvancedPity : Inventory.GachaData.NormalPity;
 	const FBuildingTraitPityData PitySnapshot = PityRef;
 
-	bool bPityGuaranteed = false;
-	const ELootBoxRarity Rarity = RollGachaRarity(bAdvanced, bPityGuaranteed);
+	// 서버가 소모한 티켓은 클라가 되돌리지 않는다 — 다음 /player/state 가 지우는 유령 수량이고 소모품 자체 지급이다
+	auto RefundTicket = [this, bAdvanced, bRefundTicketOnPoolEmpty]()
+	{
+		if (!bRefundTicketOnPoolEmpty) { return; }
+		if (UItemInventoryManager* IIM = GetItemInventoryManager())
+		{
+			IIM->AddItem(GetTicketType(bAdvanced), 1, false);
+		}
+	};
 
-	const FName ResultID = PickRandomTraitOfRarity(Rarity);
+	bool bPityGuaranteed = false;
+	ELootBoxRarity Rarity = ELootBoxRarity::Common;
+	if (!RollGachaRarity(bAdvanced, Rarity, bPityGuaranteed))
+	{
+		RefundTicket();
+		return false;
+	}
+
+	const FName ResultID = PickRandomTraitOfRarity(Rarity, EBuildingTraitCategory::Revenue,
+		/*bUseFilter=*/false, /*bIsGachaPull=*/true);
 	if (ResultID.IsNone())
 	{
 		UE_LOG(LogTemp, Error, TEXT("[BuildingTraitManager] 등급 %d 의 특성 풀이 비어있음 — 롤백"), static_cast<int32>(Rarity));
 		PityRef = PitySnapshot;
-		// 서버가 소모한 티켓은 클라가 되돌리지 않는다 — 다음 /player/state 가 지우는 유령 수량이고 소모품 자체 지급이다
-		if (bRefundTicketOnPoolEmpty)
-		{
-			if (UItemInventoryManager* IIM = GetItemInventoryManager())
-			{
-				IIM->AddItem(GetTicketType(bAdvanced), 1, false);
-			}
-		}
+		RefundTicket();
 		return false;
+	}
+
+	if (Inventory.GachaData.TotalPullsAllTime == 0)
+	{
+		UE_LOG(LogTemp, Log, TEXT("[BuildingTraitManager] FirstTraitGuaranteed TraitID=%s Rarity=%d"),
+			*ResultID.ToString(), static_cast<int32>(Rarity));
 	}
 
 	GrantTrait(ResultID, 1, false);
 	Inventory.GachaData.TotalPullsAllTime++;
 	// 특성 마일리지는 로컬 권위 — 서버 wallet.mileage 는 채용 풀이고 이 풀은 특성 상자만 교환한다
-	AddMileagePoints(1);
+	const FGachaPityRuleRow* PityRule = GetPityRule();
+	AddMileagePoints(PityRule ? PityRule->MileagePerPull : 0);
 
 	OutResult.ResultTraitID = ResultID;
 	OutResult.Rarity = Rarity;
 	OutResult.bWasPityGuaranteed = bPityGuaranteed;
-	OutResult.bFromMileageBox = false;
 
 	OnTraitGachaCompleted.Broadcast(OutResult);
 	return true;
@@ -933,6 +707,13 @@ void UBuildingTraitManagerSubsystem::RequestGachaPull(bool bAdvanced, int32 Requ
 	{
 		UE_LOG(LogTemp, Warning, TEXT("[BuildingTraitManager] 특성 뽑기 거절 - 1/10/30 회만 허용. Requested=%d Advanced=%d"),
 			RequestedCount, bAdvanced ? 1 : 0);
+		Done.ExecuteIfBound(false, TArray<FBuildingTraitGachaResult>());
+		return;
+	}
+
+	// 서버가 티켓을 소모한 뒤에는 되돌릴 길이 없다 ― 요청 전에 거절한다
+	if (!HasPullOddsData(bAdvanced))
+	{
 		Done.ExecuteIfBound(false, TArray<FBuildingTraitGachaResult>());
 		return;
 	}
@@ -1143,37 +924,6 @@ void UBuildingTraitManagerSubsystem::AddMileagePoints(int32 Amount)
 	if (Amount <= 0) return;
 	Inventory.GachaData.MileagePoints += Amount;
 	// 마일리지 임계점 도달은 UI 가 표시 (자동 교환 안 함)
-}
-
-bool UBuildingTraitManagerSubsystem::ExchangeMileageBox(bool bLegendaryBox, FName SelectedTraitID, FBuildingTraitGachaResult& OutResult)
-{
-	const int32 RequiredCost = bLegendaryBox
-		? FGachaTraitData::MileageLegendaryBox
-		: FGachaTraitData::MileageEpicBox;
-
-	if (Inventory.GachaData.MileagePoints < RequiredCost) return false;
-	if (SelectedTraitID.IsNone()) return false;
-
-	UTableManagerSubsystem* TMgr = GetTableManager();
-	if (!TMgr) return false;
-
-	FBuildingTraitTableRow Row;
-	if (!TMgr->GetBuildingTraitData(SelectedTraitID, Row)) return false;
-
-	const ELootBoxRarity Expected = bLegendaryBox ? ELootBoxRarity::Legendary : ELootBoxRarity::Epic;
-	if (Row.Rarity != Expected) return false;
-
-	Inventory.GachaData.MileagePoints -= RequiredCost;
-	GrantTrait(SelectedTraitID, 1, false);
-
-	OutResult.ResultTraitID = SelectedTraitID;
-	OutResult.Rarity = Expected;
-	OutResult.bWasPityGuaranteed = false;
-	OutResult.bFromMileageBox = true;
-
-	OnTraitGachaCompleted.Broadcast(OutResult);
-	SaveGameData();
-	return true;
 }
 
 // ========================================================================

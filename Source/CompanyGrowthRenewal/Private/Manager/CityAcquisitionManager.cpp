@@ -1,5 +1,7 @@
 #include "Manager/CityAcquisitionManager.h"
+#include "Utils/CGTimerUtils.h"
 #include "Data/SkipCostRules.h"
+#include "Data/TutorialAcquisitionRules.h"
 #include "Entity/Plot/CityClickProxyActor.h"
 #include "Entity/Plot/CityDemolitionActor.h"
 #include "Manager/SoundManagerSubsystem.h"
@@ -12,11 +14,13 @@
 #include "Manager/TableManagerSubsystem.h"
 #include "Manager/SpawnManager.h"
 #include "Manager/CityCompanyDirector.h"
+#include "Core/CGGameInstance.h"
 #include "Manager/SaveLoadManager.h"
 #include "Manager/MissionManagerSubsystem.h"
 #include "Manager/LaunchLootManagerSubsystem.h"
 #include "Manager/UIManagerSubsystem.h"
 #include "Data/GameSaveData.h"
+#include "Data/CloudEconomyData.h"
 #include "Data/CityAcqSaveData.h"
 #include "Table/CityCompanyData.h"
 #include "Table/CityPlotData.h"
@@ -32,6 +36,12 @@
 
 namespace
 {
+    bool IsVisitingOtherCity(const UWorld* World)
+    {
+        const UCGGameInstance* Instance = World ? Cast<UCGGameInstance>(World->GetGameInstance()) : nullptr;
+        return Instance && Instance->IsVisitMode();
+    }
+
     // 서버 카탈로그 reason — spendRules.json 과 바이트 단위로 같아야 한다(다르면 400)
     const FName SpendReason_CitySkipRecovery(TEXT("city.skipRecovery"));
 }
@@ -67,7 +77,12 @@ void UCityAcquisitionManager::SpawnClickProxies()
     int32 Spawned = 0;
     for (const FCitySkylineEntry& E : Director()->GetSkylineEntries())
     {
-        if (GetState(E.BuildingKey) == EAcqState::Cleared) { continue; }
+        if (GetState(E.BuildingKey) == EAcqState::Cleared)
+        {
+            // 방문 모드는 세이브 로드 방송이 없어 LoadFromGame 시점엔 회사 목록이 비어 있다 ― 여기서 숨김을 마무리한다
+            if (AActor* Cleared = E.Building.Get()) { Cleared->SetActorHiddenInGame(true); Cleared->SetActorEnableCollision(false); }
+            continue;
+        }
         AActor* B = E.Building.Get();
         if (!B) { continue; }
         FVector BOrigin, BExtent;
@@ -78,7 +93,29 @@ void UCityAcquisitionManager::SpawnClickProxies()
     }
     UE_LOG(LogTemp, Log, TEXT("[Acq] click proxies spawned: %d"), Spawned);
 }
-void UCityAcquisitionManager::Deinitialize() { if (TickHandle.IsValid()) { FTSTicker::GetCoreTicker().RemoveTicker(TickHandle); } Super::Deinitialize(); }
+void UCityAcquisitionManager::Deinitialize()
+{
+    if (TickHandle.IsValid())
+    {
+        FTSTicker::GetCoreTicker().RemoveTicker(TickHandle);
+        TickHandle.Reset();
+    }
+    // 세이브 매니저·타이머는 게임 인스턴스 소속이라 맵이 바뀌어도 남는다 ― 떠나는 맵의 인스턴스가
+    // 다음 맵의 로드·오프라인 정산을 받아 남의 Runtime 으로 세이브를 덮어쓰지 않게 끊는다
+    if (UWorld* CurrentWorld = GetWorld())
+    {
+        if (FTimerManager* Timers = CGTimer::GetLive(CurrentWorld)) Timers->ClearTimer(ProxySpawnHandle);
+        if (UGameInstance* GI = CurrentWorld->GetGameInstance())
+        {
+            if (USaveLoadManager* S = GI->GetSubsystem<USaveLoadManager>())
+            {
+                S->OnGameDataLoaded.RemoveAll(this);
+                S->OnOfflineGainsApplied.RemoveAll(this);
+            }
+        }
+    }
+    Super::Deinitialize();
+}
 
 EAcqState UCityAcquisitionManager::GetState(int32 Key) const
 {
@@ -139,24 +176,41 @@ AActor* UCityAcquisitionManager::GetCompanyActor(int32 Key) const
     return nullptr;
 }
 
-int32 UCityAcquisitionManager::FindCheapestAcquirableCompanyKey() const
+int32 UCityAcquisitionManager::ResolveTutorialAcquireTargetKey(int32 PreferredKey) const
 {
     const UCityCompanyDirector* Dir = Director();
     if (!Dir) { return INDEX_NONE; }
-    int32 BestKey = INDEX_NONE;
-    int64 BestCost = TNumericLimits<int64>::Max();
+    TArray<FTutorialAcquireCandidate> Candidates;
+    bool bPreferredAcquirable = false;
     for (const FCitySkylineEntry& E : Dir->GetSkylineEntries())
     {
         const AActor* Building = E.Building.Get();
-        if (!Building || Building->IsHidden() || GetState(E.BuildingKey) != EAcqState::NotAcquired) { continue; }
-        const int64 Cost = E.Data.AcquisitionCost;
-        if (Cost < BestCost || (Cost == BestCost && E.BuildingKey < BestKey))
-        {
-            BestCost = Cost;
-            BestKey = E.BuildingKey;
-        }
+        FTutorialAcquireCandidate& Candidate = Candidates.AddDefaulted_GetRef();
+        Candidate.Key = E.BuildingKey;
+        Candidate.Cost = E.Data.AcquisitionCost;
+        Candidate.bAcquirable = Building && !Building->IsHidden() && GetState(E.BuildingKey) == EAcqState::NotAcquired;
+        bPreferredAcquirable |= Candidate.bAcquirable && PreferredKey > 0 && Candidate.Key == PreferredKey;
     }
-    return BestKey;
+    // 매 틱 불리는 경로다 ― 지정 회사를 쓸 수 있으면 부지 표를 훑지 않는다
+    const USpawnManager* Spawns = bPreferredAcquirable ? nullptr : SpawnMgr();
+    for (FTutorialAcquireCandidate& Candidate : Candidates)
+    {
+        const ACityPlotActor* Plot = Spawns && Candidate.bAcquirable ? Spawns->FindPlotByOccupantKey(Candidate.Key) : nullptr;
+        Candidate.bSoleOccupant = Plot && CountUnclearedPlotOccupants(Plot->GetPlotId()) == 1;
+    }
+    const int32 TargetKey = FTutorialAcquisitionRules::ResolveAcquireTarget(PreferredKey, Candidates);
+    if (PreferredKey > 0 && TargetKey != PreferredKey && Candidates.Num() > 0 && WarnedTutorialPreferredKey != PreferredKey)
+    {
+        WarnedTutorialPreferredKey = PreferredKey;
+        UE_LOG(LogTemp, Warning, TEXT("[Acq] 튜토리얼 지정 회사 key=%d 를 인수할 수 없어 key=%d 를 지목합니다 ― DT_Mission TutorialAcquireCompanyKey 확인"),
+            PreferredKey, TargetKey);
+    }
+    return TargetKey;
+}
+
+int32 UCityAcquisitionManager::ResolveTutorialCompanyKeyInState(int32 PreferredKey, EAcqState State) const
+{
+    return PreferredKey > 0 && GetState(PreferredKey) == State ? PreferredKey : FindFirstCompanyKeyInState(State);
 }
 
 int32 UCityAcquisitionManager::FindFirstCompanyKeyInState(EAcqState State) const
@@ -208,8 +262,20 @@ bool UCityAcquisitionManager::CanAcquire(int32 Key) const
     if (GetState(Key) != EAcqState::NotAcquired) { return false; }
     FCityCompanyData D;
     if (!TableMgr() || !TableMgr()->GetCityCompanyData(Key, D)) { return false; }
-    if (!ResMgr() || !ResMgr()->HasResource(EResourceType::Money, D.AcquisitionCost)) { return false; }
+    if (!ResMgr() || !ResMgr()->HasResource(EResourceType::Money, GetEffectiveAcquisitionCost(Key))) { return false; }
     return true; // 인접 부지 게이트 제거 — 돈만 되면 어디든 인수 (사용자 결정 2026-06-28)
+}
+
+int64 UCityAcquisitionManager::GetEffectiveAcquisitionCost(int32 Key) const
+{
+    FCityCompanyData D;
+    if (!TableMgr() || !TableMgr()->GetCityCompanyData(Key, D)) { return 0; }
+    const UGameInstance* CostGI = GetWorld() ? GetWorld()->GetGameInstance() : nullptr;
+    const UMissionManagerSubsystem* Missions = CostGI ? CostGI->GetSubsystem<UMissionManagerSubsystem>() : nullptr;
+    const bool bTutorialFirstAcquire = Missions
+        && Missions->GetActiveConditionType() == EMissionConditionType::AcquireFirstCompany;
+    return ResolveTutorialAcquisitionCost(bTutorialFirstAcquire, D.AcquisitionCost,
+        ResMgr() ? ResMgr()->GetResourceAmount(EResourceType::Money) : 0);
 }
 
 bool UCityAcquisitionManager::StepDrip(int32 Key, FCityAcqRuntime& R, const FCityCompanyData& D, bool bSilent, bool& bOutDripped)
@@ -280,19 +346,6 @@ int32 UCityAcquisitionManager::GetSkipDiamondCost(int32 Key) const
     return FSkipCostRules::Diamonds(D.Tier, double(R->RRemaining) / double(R->RTotal));
 }
 
-bool UCityAcquisitionManager::SkipRecovery(int32 Key)
-{
-    FCityAcqRuntime* R = Runtime.Find(Key);
-    if (!R || R->State != EAcqState::Milking) { return false; }
-
-    const int32 Cost = GetSkipDiamondCost(Key);
-    UResourceItemManager* Res = ResMgr();
-    if (!Res || !Res->HasResource(EResourceType::Diamond, Cost)) { return false; }
-    Res->SpendResource(EResourceType::Diamond, Cost, /*bShouldSave=*/false);
-
-    return ApplySkipRecoveryEffect(Key);
-}
-
 bool UCityAcquisitionManager::ApplySkipRecoveryEffect(int32 Key)
 {
     // 서버 왕복 사이에 고갈·철거됐을 수 있다 — 포인터를 다시 찾고 상태를 재검사한다
@@ -329,6 +382,32 @@ bool UCityAcquisitionManager::ApplySkipRecoveryEffect(int32 Key)
     OnCompanyProgressChanged.Broadcast(Key);
     SaveToGame();
     return true;
+}
+
+bool UCityAcquisitionManager::ApplySkipRecoveryAfterCityLeft(UGameInstance* GI, int32 Key)
+{
+    const UCGGameInstance* CGI = Cast<UCGGameInstance>(GI);
+    if (!CGI) { return false; }
+
+    // 방문 중의 매니저는 남의 도시 상태를 들고 있고 내 세이브는 저장되지 않는다 ― 귀환 로드가 디스크에서 다시 읽는다
+    if (CGI->IsVisitMode())
+    {
+        UE_LOG(LogTemp, Error, TEXT("[Acq] 즉시 완료 응답이 다른 도시 방문 중에 왔다 ― 반영할 수 없다. key=%d"), Key);
+        return false;
+    }
+
+    UWorld* CurrentWorld = GI->GetWorld();
+    UCityAcquisitionManager* Current = CurrentWorld ? CurrentWorld->GetSubsystem<UCityAcquisitionManager>() : nullptr;
+    if (!Current) { return false; }
+
+    // 지금 월드의 매니저는 로드 때 세이브의 회수 상태를 받았다 ― 같은 압축을 거기서 돌리면 그 매니저의 저장이 결과를 싣는다
+    const bool bApplied = Current->ApplySkipRecoveryEffect(Key);
+    if (bApplied)
+    {
+        UE_LOG(LogTemp, Warning, TEXT("[Acq] 도시를 떠난 뒤 온 즉시 완료 응답을 현재 월드(%s)에 반영했다. key=%d"),
+            *CurrentWorld->GetMapName(), Key);
+    }
+    return bApplied;
 }
 
 // ===== 서버 권위 즉시 완료 =====
@@ -396,19 +475,27 @@ void UCityAcquisitionManager::RequestSkipRecovery(int32 Key, FOnCloudEconomyOpDo
     FCloudMeta Meta;
     Meta.Add(TEXT("companyKey"), FCloudMetaValue::FromInt(Key));
 
+    // 응답 전에 도시를 떠나 이 매니저가 사라져도 pending 키는 풀어야 한다 ― 계정 수명 서브시스템에 남으면
+    // 세션 끝까지 이 회사의 즉시 완료가 "진행 중"으로 막힌다
+    TWeakObjectPtr<UCityAcquisitionManager> WeakThis(this);
+    TWeakObjectPtr<UCloudEconomySubsystem> WeakCloud(Cloud);
     Cloud->RequestSpend(CloudCurrency::Diamond, Cost, GetSkipRecoverySpendReason(), Meta,
-        UCloudEconomySubsystem::FOnCloudOp::CreateWeakLambda(this,
-            [this, Key, ActionKey, Done](const FCloudOpResult& OpResult)
+        UCloudEconomySubsystem::FOnCloudOp::CreateLambda(
+            [WeakThis, WeakCloud, Key, ActionKey, Done](const FCloudOpResult& OpResult)
     {
+        UCityAcquisitionManager* Self = WeakThis.Get();
+        UCloudEconomySubsystem* CloudEnd = WeakCloud.Get();
         bool bApplied = false;
         FName FailureCode = OpResult.Code;
         if (OpResult.bOk)
         {
             // 압축은 멱등이 아니지만 되돌릴 것도 없다(Milking -> Depleted 단방향) — 재검사가 이중 실행을 막는다
-            bApplied = ApplySkipRecoveryEffect(Key);
+            bApplied = Self
+                ? Self->ApplySkipRecoveryEffect(Key)
+                : ApplySkipRecoveryAfterCityLeft(CloudEnd ? CloudEnd->GetGameInstance() : nullptr, Key);
             if (!bApplied)
             {
-                UE_LOG(LogTemp, Error, TEXT("[Acq] 보석은 나갔는데 스킵 조건이 사라졌다. key=%d"), Key);
+                UE_LOG(LogTemp, Error, TEXT("[Acq] 보석은 나갔는데 스킵 조건이 사라졌다. key=%d left=%d"), Key, Self ? 0 : 1);
                 // 서버는 성공했는데 로컬이 못 따라갔다 — "부족" 이 아니라 내부 오류다
                 FailureCode = CloudErr::Internal;
             }
@@ -419,7 +506,7 @@ void UCityAcquisitionManager::RequestSkipRecovery(int32 Key, FOnCloudEconomyOpDo
                 *OpResult.Code.ToString(), OpResult.HttpStatus);
         }
 
-        if (UCloudEconomySubsystem* CloudEnd = CloudEconomy())
+        if (CloudEnd)
         {
             CloudEnd->EndPendingAction(ActionKey);
         }
@@ -433,8 +520,16 @@ void UCityAcquisitionManager::Demolish(int32 Key)
     if (!R) { return; }
     if (R->State != EAcqState::Milking && R->State != EAcqState::Depleted) { return; }
     const int64 Pot = R->RTotal - R->RRemaining;
-    if (Pot > 0 && ResMgr()) { ResMgr()->StoreResource(EResourceType::Money, Pot, /*bShouldSave=*/false); } // 캐시아웃 — 유일한 지갑 지급 지점 (D8)
-    UE_LOG(LogTemp, Log, TEXT("[Acq] cashout key=%d pot=%lld state=%d"), Key, Pot, (int32)R->State);
+    // 회수금 중 원금(인수 때 낸 돈)은 돌려받은 것이지 번 돈이 아니다 ― 넘는 몫만 사업 매출(누적·주간)로 기록한다. 손실이면 0
+    const int64 PaidCost = R->PaidCost;
+    const int64 Profit = FMath::Max<int64>(0, Pot - PaidCost);
+    if (Pot > 0 && ResMgr())
+    {
+        // 지급 방송의 리스너가 저장을 일으켜도 매출이 같은 스냅샷에 실리도록 지급보다 먼저 기록한다
+        ResMgr()->RecordRevenue(Profit);
+        ResMgr()->StoreResource(EResourceType::Money, Pot, /*bShouldSave=*/false); // 캐시아웃 — 유일한 지갑 지급 지점 (D8)
+    }
+    UE_LOG(LogTemp, Log, TEXT("[Acq] cashout key=%d pot=%lld paid=%lld profit=%lld state=%d"), Key, Pot, PaidCost, Profit, (int32)R->State);
     R->State = EAcqState::Cleared;
 	bool bVisualEventDeferred = false;
 	if (AActor* A = GetCompanyActor(Key))
@@ -566,14 +661,7 @@ void UCityAcquisitionManager::PlayDripFeedback(int32 Key, bool bCrit)
         }
     }
 
-    // 코인 음 — 클립 미배정이면 무음(죽은 태그 아님)
-    if (UGameInstance* GI = GetWorld()->GetGameInstance())
-    {
-        if (USoundManagerSubsystem* SoundMgr = GI->GetSubsystem<USoundManagerSubsystem>())
-        {
-            SoundMgr->PlaySoundAtLocation(FName("City_Drip"), Top);
-        }
-    }
+    // 드립은 회사마다 1초 간격으로 반복돼 소리를 붙이지 않는다 — 피드백은 코인 VFX 만
 }
 
 bool UCityAcquisitionManager::Acquire(int32 Key)
@@ -581,7 +669,11 @@ bool UCityAcquisitionManager::Acquire(int32 Key)
     if (!CanAcquire(Key)) { return false; }
     FCityCompanyData D;
     TableMgr()->GetCityCompanyData(Key, D);
-    ResMgr()->SpendResource(EResourceType::Money, D.AcquisitionCost, /*bShouldSave=*/false);
+    const int64 Paid = FMath::Max<int64>(0, GetEffectiveAcquisitionCost(Key));
+    if (Paid > 0)
+    {
+        ResMgr()->SpendResource(EResourceType::Money, Paid, /*bShouldSave=*/false);
+    }
     int32 Pct = FMath::RandRange(D.YieldMinPct, D.YieldMaxPct);
     if (const UGameInstance* PctGI = GetWorld() ? GetWorld()->GetGameInstance() : nullptr)
     {
@@ -598,6 +690,7 @@ bool UCityAcquisitionManager::Acquire(int32 Key)
     R.State = EAcqState::Milking;
     R.RTotal = (int64)(D.AcquisitionCost * Pct / 100.0);
     R.RRemaining = R.RTotal;
+    R.PaidCost = Paid;
     Runtime.Add(Key, R);
     SaveToGame();
 
@@ -609,18 +702,21 @@ bool UCityAcquisitionManager::Acquire(int32 Key)
             MissionMgr->NotifyCompanyAcquired(Key);
         }
 
-        // 인수 성공 보너스 — 상위 테이블 확정 롤 (스케일 기준 = 인수가)
-        // ⚠ 여기만 bSaveAfterGrant 기본값(저장 O) 유지 — 위 SaveToGame() 이 롤보다 앞서라 끄면 지급 아이템이 미저장으로 남는다
+        // 인수 성공 보너스 — 상위 테이블 확정 롤 (스케일 기준 = 인수가). 서버 경제는 회사 키당 1회 출처로 받는다
+        // ⚠ 여기만 지급 뒤 저장 — 위 SaveToGame() 이 롤보다 앞서라 끄면 지급 아이템(+ 서버 저널)이 미저장으로 남는다
         if (ULaunchLootManagerSubsystem* Loot = GI->GetSubsystem<ULaunchLootManagerSubsystem>())
         {
-            Loot->RollAndGrant(FName(TEXT("High")), Loot->GetProgressionTierContext(), D.AcquisitionCost);
+            Loot->GrantLoot(Loot->RollLoot(FName(TEXT("High")), Loot->GetProgressionTierContext(), D.AcquisitionCost),
+                CloudRewardSource::Acquisition(Key), /*bSave=*/true);
         }
     }
     return true;
 }
 
-void UCityAcquisitionManager::SaveToGame()
+void UCityAcquisitionManager::SaveToGame(bool bPersist)
 {
+    // 방문 중의 상태는 남의 도시 것이다 ― 내 세이브 캐시에 쓰면 돌아온 뒤 철거 기록이 바뀐다
+    if (IsVisitingOtherCity(GetWorld())) { return; }
     USaveLoadManager* S = GetWorld()->GetGameInstance()->GetSubsystem<USaveLoadManager>();
     if (!S || !S->GetCurrentSaveData()) { return; }
     FGameSaveData& G = S->GetCurrentSaveData()->GameData;
@@ -631,13 +727,31 @@ void UCityAcquisitionManager::SaveToGame()
         Rec.State = (uint8)It.Value.State;
         Rec.RTotal = It.Value.RTotal;
         Rec.RRemaining = It.Value.RRemaining;
+        Rec.PaidCost = It.Value.PaidCost;
         G.CityAcq.Add(It.Key, Rec);
     }
-    S->SaveGameData();
+    if (bPersist)
+    {
+        S->SaveGameData();
+    }
 }
 
 void UCityAcquisitionManager::LoadFromGame()
 {
+    if (IsVisitingOtherCity(GetWorld()))
+    {
+        Runtime.Empty();
+        const UCGGameInstance* Visit = Cast<UCGGameInstance>(GetWorld()->GetGameInstance());
+        for (const int32 Key : Visit->GetVisitCitySnapshot().ClearedCompanyKeys)
+        {
+            FCityAcqRuntime R;
+            R.State = EAcqState::Cleared;
+            Runtime.Add(Key, R);
+            if (AActor* A = GetCompanyActor(Key)) { A->SetActorHiddenInGame(true); A->SetActorEnableCollision(false); }
+        }
+        UE_LOG(LogTemp, Log, TEXT("[Acq] 방문 도시 철거 입주사 %d곳 적용"), Runtime.Num());
+        return;
+    }
     USaveLoadManager* S = GetWorld()->GetGameInstance()->GetSubsystem<USaveLoadManager>();
     if (!S || !S->GetCurrentSaveData()) { return; }
     const FGameSaveData& G = S->GetCurrentSaveData()->GameData;
@@ -648,6 +762,7 @@ void UCityAcquisitionManager::LoadFromGame()
         R.State = (EAcqState)It.Value.State;
         R.RTotal = It.Value.RTotal;
         R.RRemaining = It.Value.RRemaining;
+        R.PaidCost = It.Value.PaidCost;
         // 세이브의 State 는 uint8 원본이라 열거형 범위 밖 값이 들어올 수 있다(폐지된 상태가 적힌 세이브 등).
         // 방치하면 클릭 switch·GetCompanyProgress·Demolish·부지 게이트가 전부 그 값에서 빠져나가
         // 건물이 못 사라지고 그 부지가 영구 잠긴다. 잔여가 남았으면 회수를 이어가는 쪽으로 되돌린다.
@@ -681,7 +796,8 @@ void UCityAcquisitionManager::SettleOffline(float /*TotalGained*/, float Offline
         if (Accrue > 0) { R.RRemaining -= Accrue; } // 금고 적립만 — 오프라인도 지갑 직행 없음 (D8)
         if (R.RRemaining <= 0) { R.State = EAcqState::Depleted; } // 오프라인 고갈 -> 수동 철거 대기
     }
-    SaveToGame();
+    // 캐시에만 반영한다 ― 오프라인 정산을 일으킨 쪽(세션 열기 적용·로컬 정산·프리셋 시드)이 이 방송의 리스너까지 끝난 뒤 한 스냅샷으로 저장한다
+    SaveToGame(/*bPersist=*/false);
 }
 
 void UCityAcquisitionManager::OnCompanyClicked(int32 Key)

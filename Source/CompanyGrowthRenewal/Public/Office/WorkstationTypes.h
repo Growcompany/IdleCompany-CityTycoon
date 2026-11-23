@@ -146,28 +146,7 @@ FORCEINLINE bool TryGetMaxVariantCounterpart(EComputerSetupLevel Level, ECompute
 	return false;
 }
 
-// FWorkstationItemSkinData, FComputerSetupLevelData DataTable 구조체들은 Table/WorkstationTable.h로 이동됨
-
-/**
- * 슬롯 스킨 상태
- */
-USTRUCT(BlueprintType)
-struct FSlotSkinState
-{
-	GENERATED_BODY()
-
-	// 슬롯이 활성화되어 있는지
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "State")
-	bool bIsActive = false;
-
-	// 현재 적용된 스킨 ID
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "State")
-	FName CurrentSkinID;
-
-	FSlotSkinState()
-		: bIsActive(false)
-	{}
-};
+// FComputerSetupLevelData 등 DataTable 구조체는 Table/WorkstationTable.h
 
 /**
  * 의자 슬롯 상태 (의자는 여러 개일 수 있음)
@@ -176,10 +155,6 @@ USTRUCT(BlueprintType)
 struct FChairSlotState
 {
 	GENERATED_BODY()
-
-	// 현재 적용된 스킨 ID
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "State")
-	FName CurrentSkinID;
 
 	// 배정된 직원 EmployeeID (-1이면 미배정)
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "State")
@@ -214,10 +189,6 @@ struct FWorkstationSaveData
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Save")
 	TMap<EWorkstationUpgradeType, int32> UpgradeLevels;
-
-	// 각 슬롯별 스킨 상태 (노트북, 모니터, 키보드마우스 등)
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Save")
-	TMap<EWorkstationSlot, FSlotSkinState> SlotStates;
 
 	// 의자 슬롯별 상태 (여러 개)
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Save")

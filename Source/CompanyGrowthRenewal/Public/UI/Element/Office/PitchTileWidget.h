@@ -38,9 +38,7 @@ struct FPitchTileData
 	bool bManufacturing = false;
 	bool bManufacturingResearchInProgress = false;
 	bool bManufacturingQuantitySecured = false;
-	// 제조 상태 띠 숫자 ― 이 건물의 확보 잔량 합 / 지금 포인트로 확보 가능한 최대 / 최초 개발 진행률(0~1).
-	int32 ManufacturingSecuredQuantity = 0;
-	int32 ManufacturingMaxReservable = 0;
+	// 제조 최초 개발 진행률(0~1).
 	float ManufacturingResearchFraction = 0.f;
 };
 
@@ -93,12 +91,10 @@ protected:
 	UPROPERTY(meta = (BindWidgetOptional))
 	UCommonTextBlock* Text_Combo;
 
-	UPROPERTY(meta = (BindWidget))
-	UCommonTextBlock* Text_ReleaseState;
-
-	// 상태 글자의 외곽선은 WBP가 저작하고 색만 출시 이력에 맞춘다.
+	// 프로젝트 표지 아래 폭 가득 상태 띠 ― 0 미개발 / 1 개발 완료. 띠 글자는 WBP 정적 글자라 C++ 는 인덱스와 보임만 정한다.
+	// 이 바인딩이 있으면 판은 WBP 가 구운 면 그대로 쓴다(판정 워시 없음).
 	UPROPERTY(meta = (BindWidgetOptional))
-	UBorder* ReleaseStampFrame;
+	TObjectPtr<UWidgetSwitcher> ProjectStatusSwitcher;
 
 	UPROPERTY(meta = (BindWidgetOptional))
 	UBorder* ManufacturingStatusFrame;
@@ -120,15 +116,14 @@ protected:
 	UPROPERTY(meta = (BindWidgetOptional))
 	TObjectPtr<UCommonTextBlock> ProductBandProgressText;
 
-	// 「확보 가능」 라벨 ― 확보 가능 수량이 0 이면 접고 값 칸에 부족 안내를 쓴다.
 	UPROPERTY(meta = (BindWidgetOptional))
-	TObjectPtr<UCommonTextBlock> ProductBandReservableLabel;
+	TObjectPtr<UWidgetSwitcher> ProductStageSwitcher;
 
-	UPROPERTY(meta = (BindWidgetOptional))
-	TObjectPtr<UCommonTextBlock> ProductBandReservableText;
+	UPROPERTY(EditAnywhere, Category = "Style|Color")
+	FLinearColor ProductNameColor = FLinearColor::FromSRGBColor(FColor(0xEC, 0xEE, 0xF0));
 
-	UPROPERTY(meta = (BindWidgetOptional))
-	TObjectPtr<UCommonTextBlock> ProductBandSecuredText;
+	UPROPERTY(EditAnywhere, Category = "Style|Color")
+	FLinearColor ProductUndevelopedNameColor = FLinearColor::FromSRGBColor(FColor(0x8E, 0x9A, 0xAB));
 
 	// 출시 기록이 있을 때만 표시하는 등급 한 글자 배지.
 	UPROPERTY(meta = (BindWidget))
@@ -136,6 +131,10 @@ protected:
 
 	UPROPERTY(meta = (BindWidget))
 	UCommonTextBlock* Text_Badge;
+
+	// 미개발 프로젝트의 등급 칸 「?」 판 ― 등급 배지와 같은 자리를 써서 행 끝 칸이 비지 않게 한다.
+	UPROPERTY(meta = (BindWidgetOptional))
+	TObjectPtr<UWidget> GradeUnknownPlate;
 
 	// 추천 표시와 장식. 미저작 WBP에서는 해당 연출만 생략한다.
 	UPROPERTY(meta = (BindWidgetOptional))
@@ -161,11 +160,9 @@ protected:
 	UPROPERTY(EditAnywhere, Category = "Style|Color")
 	FLinearColor PlateUnreleasedColor = FLinearColor::FromSRGBColor(FColor(0xD3, 0xDD, 0xE2));
 
+	// 제조 상태 글자의 「개발 완료」 잉크(프로젝트 도장은 상태 띠로 대체됐다).
 	UPROPERTY(EditAnywhere, Category = "Style|Color")
 	FLinearColor DevelopedStampColor = FLinearColor::FromSRGBColor(FColor(0x38, 0x6D, 0x70));
-
-	UPROPERTY(EditAnywhere, Category = "Style|Color")
-	FLinearColor UndevelopedStampColor = FLinearColor::FromSRGBColor(FColor(0x78, 0x88, 0x95));
 
 	// 선택 = 액센트 블루 #3D9BE0 (linear)
 	UPROPERTY(EditAnywhere, Category = "Style|Color")
@@ -181,6 +178,10 @@ protected:
 
 	UPROPERTY(EditAnywhere, Category = "Style|Grade", meta = (ClampMin = "0.0", ClampMax = "1.0"))
 	float GradeReflectionScale = 0.35f;
+
+	// 미개발 표지 모자이크의 선형 밝기 ― 출시 원본보다 어둡되 그림은 읽히게.
+	UPROPERTY(EditAnywhere, Category = "Style|Cover")
+	float UnreleasedMosaicBright = 0.55f;
 
 	// 판정 워시 3색 — 크림 위에 얹는 낮은 알파 오버레이 (알파 = 블렌드 강도)
 	UPROPERTY(EditAnywhere, Category = "Style|Color")

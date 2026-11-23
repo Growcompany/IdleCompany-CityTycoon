@@ -187,4 +187,88 @@ bool FCGRPlotPaddingTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FCGROwnedPlotUnionTest,
+	"CGR.Building.OwnedPlotUnion",
+	EAutomationTestFlags::ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FCGROwnedPlotUnionTest::RunTest(const FString& Parameters)
+{
+	const FBox2D First(FVector2D(0.0, 0.0), FVector2D(10.0, 10.0));
+	const FBox2D Second(FVector2D(10.0, 0.0), FVector2D(20.0, 10.0));
+	const FBox2D Third(FVector2D(20.0, 0.0), FVector2D(30.0, 10.0));
+	const FBox2D WideFootprint(FVector2D(5.0, 2.0), FVector2D(25.0, 8.0));
+	const TArray<FBox2D> One = { First };
+	const TArray<FBox2D> Two = { First, Second };
+	const TArray<FBox2D> Three = { First, Second, Third };
+	TestTrue(TEXT("A footprint wholly inside one owned plot is covered"),
+		FPlotPlacementRules::IsRectangleCovered(FBox2D(FVector2D(1.0, 1.0), FVector2D(9.0, 9.0)), One));
+	TestFalse(TEXT("One plot cannot hold a footprint extending through two neighbours"),
+		FPlotPlacementRules::IsRectangleCovered(WideFootprint, One));
+	TestFalse(TEXT("Two plots cannot hold a footprint extending into a third"),
+		FPlotPlacementRules::IsRectangleCovered(WideFootprint, Two));
+	TestTrue(TEXT("Three edge-adjacent plots cover the entire footprint"),
+		FPlotPlacementRules::IsRectangleCovered(WideFootprint, Three));
+	TestTrue(TEXT("A footprint may meet the outer plot boundary exactly"),
+		FPlotPlacementRules::IsRectangleCovered(FBox2D(FVector2D(0.0, 0.0), FVector2D(20.0, 10.0)), Two));
+
+	const TArray<FBox2D> Gapped = {
+		First, FBox2D(FVector2D(10.1, 0.0), FVector2D(20.1, 10.0))
+	};
+	TestFalse(TEXT("An unowned stripe between owned plots is not covered"),
+		FPlotPlacementRules::IsRectangleCovered(FBox2D(FVector2D(5.0, 2.0), FVector2D(15.0, 8.0)), Gapped));
+
+	const TArray<FBox2D> LShape = {
+		First, FBox2D(FVector2D(10.0, 0.0), FVector2D(20.0, 5.0))
+	};
+	TestFalse(TEXT("An L shape cannot cover its missing upper-right area"),
+		FPlotPlacementRules::IsRectangleCovered(FBox2D(FVector2D(5.0, 2.0), FVector2D(15.0, 8.0)), LShape));
+
+	const TArray<FBox2D> Ring = {
+		FBox2D(FVector2D(0.0, 0.0), FVector2D(10.0, 3.0)),
+		FBox2D(FVector2D(0.0, 7.0), FVector2D(10.0, 10.0)),
+		FBox2D(FVector2D(0.0, 3.0), FVector2D(3.0, 7.0)),
+		FBox2D(FVector2D(7.0, 3.0), FVector2D(10.0, 7.0))
+	};
+	TestFalse(TEXT("Four covered corners cannot hide an unowned interior hole"),
+		FPlotPlacementRules::IsRectangleCovered(FBox2D(FVector2D(1.0, 1.0), FVector2D(9.0, 9.0)), Ring));
+
+	const TArray<FBox2D> Invalid = { FBox2D(FVector2D(0.0, 0.0), FVector2D(0.0, 10.0)) };
+	TestFalse(TEXT("A zero-width owned rectangle is rejected"),
+		FPlotPlacementRules::IsRectangleCovered(First, Invalid));
+	TestFalse(TEXT("A zero-width footprint is rejected"),
+		FPlotPlacementRules::IsRectangleCovered(FBox2D(FVector2D(5.0, 2.0), FVector2D(5.0, 8.0)), One));
+
+	TestTrue(TEXT("Positive-length shared edge connects owned regions"),
+		FPlotPlacementRules::AreRegionsConnected(First, Second));
+	TestTrue(TEXT("Positive-area overlap connects owned regions"),
+		FPlotPlacementRules::AreRegionsConnected(First, FBox2D(FVector2D(9.0, 9.0), FVector2D(19.0, 19.0))));
+	TestFalse(TEXT("Corner-only contact does not connect owned regions"),
+		FPlotPlacementRules::AreRegionsConnected(First, FBox2D(FVector2D(10.0, 10.0), FVector2D(20.0, 20.0))));
+	TestTrue(TEXT("A partial shared edge connects owned regions"),
+		FPlotPlacementRules::AreRegionsConnected(First, FBox2D(FVector2D(10.0, 4.0), FVector2D(20.0, 14.0))));
+	TestFalse(TEXT("A visible gap does not connect owned regions"),
+		FPlotPlacementRules::AreRegionsConnected(First, Gapped[1]));
+
+	FVector2D Center(-1.0, -1.0);
+	TestTrue(TEXT("Nearest center exists in the joined plots"),
+		FPlotPlacementRules::FindNearestCoveredCenter(FVector2D(13.0, 5.0), FVector2D(6.0, 2.0), Two, Center));
+	TestEqual(TEXT("Valid desired center is preserved across an internal boundary"), Center, FVector2D(13.0, 5.0));
+	TestTrue(TEXT("Nearest valid center exists outside the joined plots"),
+		FPlotPlacementRules::FindNearestCoveredCenter(FVector2D(25.0, 5.0), FVector2D(6.0, 2.0), Two, Center));
+	TestEqual(TEXT("Nearest clamp uses the union outer edge, not an internal plot edge"), Center, FVector2D(14.0, 5.0));
+	TestTrue(TEXT("Rotated rectangular half extent uses the current orientation"),
+		FPlotPlacementRules::FindNearestCoveredCenter(FVector2D(25.0, 5.0), FVector2D(2.0, 4.0), Two, Center));
+	TestEqual(TEXT("Rotated current orientation has a different outer clamp"), Center, FVector2D(18.0, 5.0));
+	TestTrue(TEXT("Nearest center can move into an L shape's covered lower arm"),
+		FPlotPlacementRules::FindNearestCoveredCenter(FVector2D(15.0, 8.0), FVector2D(3.0, 2.0), LShape, Center));
+	TestEqual(TEXT("The lower arm is nearer than retreating into the left arm"), Center, FVector2D(15.0, 3.0));
+	TestFalse(TEXT("No center can span a disconnected pair when either plot is too narrow"),
+		FPlotPlacementRules::FindNearestCoveredCenter(FVector2D(10.05, 5.0), FVector2D(6.0, 2.0), Gapped, Center));
+	TestFalse(TEXT("A zero-width footprint cannot produce a placement center"),
+		FPlotPlacementRules::FindNearestCoveredCenter(FVector2D(5.0, 5.0), FVector2D(0.0, 2.0), One, Center));
+
+	return true;
+}
+
 #endif // WITH_DEV_AUTOMATION_TESTS

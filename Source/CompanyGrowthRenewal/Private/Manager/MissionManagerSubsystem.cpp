@@ -1,7 +1,10 @@
 #include "Manager/MissionManagerSubsystem.h"
+#include "Utils/CGTimerUtils.h"
 #include "Manager/ContentGuideStep.h"
+#include "Global/GlobalUtilFunctions.h"
 #include "Components/PanelWidget.h"
 #include "Components/ScrollBox.h"
+#include "Components/TextBlock.h"
 #include "Manager/MissionGuidePhases.h"
 #include "Manager/GuideGestureRules.h"
 #include "Manager/DevPresetSeeder.h"
@@ -11,6 +14,7 @@
 #include "Manager/OverseasActions.h"
 #include "Manager/QuestSubsystem.h"
 #include "Manager/ResourceItemManager.h"
+#include "Manager/GameClockSubsystem.h"
 #include "Manager/UIManagerSubsystem.h"
 #include "UI/UIBase.h"
 #include "UI/Panel/BuildOpenWidget.h"
@@ -18,10 +22,15 @@
 #include "UI/Panel/OfficeWorkstationPanelWidget.h"
 #include "UI/Panel/PlotPurchasePanelWidget.h"
 #include "UI/Panel/ProjectReportWidget.h"
+#include "UI/Panel/OperationAccelerationWidget.h"
 #include "UI/Panel/BuildingManagePanelWidget.h"
 #include "UI/Panel/FactoryPanelWidget.h"
 #include "UI/Panel/WorldMapPanelWidget.h"
 #include "UI/Panel/CountryDetailWidget.h"
+#include "UI/Element/Trade/DrawerPageToggleWidget.h"
+#include "UI/Panel/MinePickerWidget.h"
+#include "UI/Element/Common/ModalFrameWidget.h"
+#include "UI/Panel/ProductionStartPopupWidget.h"
 #include "UI/Element/Common/PanelHeaderWidget.h"
 #include "UI/Element/Buttons/CloseButtonWidget.h"
 #include "UI/Element/Trade/CountryNameWidget.h"
@@ -36,9 +45,12 @@
 #include "Data/TutorialMissionCompletionRules.h"
 #include "Data/TutorialMissionAtomicCommitRules.h"
 #include "Data/TutorialMissionRestoreRules.h"
-#include "Data/TutorialRevenueCompletionRules.h"
 #include "Data/TutorialCompletionStateRules.h"
 #include "Data/TutorialDerivedMissionRules.h"
+#include "Data/GrowthGoalRules.h"
+#include "Data/TierLayout.h"
+#include "Data/TutorialAcquisitionRules.h"
+#include "Table/CityPlotData.h"
 #include "Data/TutorialEnhancementGateRules.h"
 #include "Manager/PanelIntroSubsystem.h"
 #include "Manager/EmployeeEquipmentManagerSubsystem.h"
@@ -76,8 +88,11 @@
 #include "UI/Panel/OfficeEmployeePanelWidget.h"
 #include "UI/Panel/HQManagePanelWidget.h"
 #include "UI/Panel/HQLevelUpCelebrationWidget.h"
+#include "UI/Panel/WorkstationPromotionWidget.h"
 #include "UI/Panel/CityCompanyManageWidget.h"
 #include "UI/Panel/CityCompanyInfoWidget.h"
+#include "UI/Panel/CityMapPanelWidget.h"
+#include "UI/Element/CityMap/CityMinimapWidget.h"
 #include "UI/Panel/EquipmentGachaPanelWidget.h"
 #include "UI/Panel/GachaPanelBaseWidget.h"
 #include "UI/Panel/OfficeDecorationPanelWidget.h"
@@ -99,6 +114,9 @@
 #include "Data/RecruitEmployeesMissionRules.h"
 #include "Data/WorkstationCapacityRules.h"
 #include "Global/CGDevSettings.h"
+#include "Manager/CloudEconomySubsystem.h"
+#include "Data/CloudEconomyData.h"
+#include "Data/RewardGrant.h"
 #include "Enum/WidgetType.h"
 #include "Enum/NotificationType.h"
 #include "CommonActivatableWidget.h"
@@ -106,16 +124,92 @@
 #include "Blueprint/UserWidget.h"
 #include "Components/Overlay.h"
 #include "Components/OverlaySlot.h"
+#include "Components/CheckBox.h"
 #include "Components/VerticalBox.h"
 #include "Components/VerticalBoxSlot.h"
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/Pawn.h"
 #include "TimerManager.h"
 #include "Engine/World.h"
+#include "Widgets/SWidget.h"
+#include "Framework/Application/SlateApplication.h"
 #include "MoviePlayer.h"
 
 namespace
 {
+	// 장착·교체 문구는 상세 버튼이 실제 표시하는 이름을 따른다.
+	FText GetTutorialButtonLabel(UWidget* Target)
+	{
+		const UUserWidget* ActionWidget = Cast<UUserWidget>(Target);
+		const UTextBlock* ActionLabel = ActionWidget ? Cast<UTextBlock>(ActionWidget->GetWidgetFromName(TEXT("ButtonText"))) : nullptr;
+		return ActionLabel ? ActionLabel->GetText() : FText::GetEmpty();
+	}
+
+	// 성장 목표 StepLines 번호 중 튜토리얼 걸음 상수(MissionGuidePhases.h)에 없는 것 — DT_Goal 행과 짝
+	namespace GrowthGoalLine
+	{
+		constexpr int32 BuildPlace = 3;            // G3·G6·G19·G21 배치 [확인]
+		constexpr int32 PaintingPlace = 2;         // G7 그림 배치 [확인]
+		constexpr int32 MineWrongCountry = 4;      // G32·G35 필요한 원료를 못 캐는 나라
+		// G32·G35 채광 목표 ― {Material} 원료 이름, 기다림은 목표 진행도 {Have}/{Need}
+		constexpr int32 MinePickCountry = 5;
+		constexpr int32 MineOpenRow = 6;
+		constexpr int32 MinePickCard = 7;
+		constexpr int32 MinePressInstall = 8;
+		constexpr int32 MineWaitIntake = 9;
+		constexpr int32 MineInstallNext = 11;
+		constexpr int32 FactoryInstallNext = 20;
+		// G33·G36 제품 목표 ― {Material} 모자란 원료와 제품 1개 분량 {Have}/{Need}, {Country} 공장 나라
+		constexpr int32 FactoryMineCountry = 6;
+		constexpr int32 FactoryGoToStart = 7;
+		constexpr int32 FactoryGoToCollect = 8;
+		constexpr int32 FactoryPickCard = 9;
+		constexpr int32 FactoryPressInstall = 10;
+		constexpr int32 FactoryWaitMine = 11;
+		constexpr int32 FactoryOpenMineRow = 12;
+		constexpr int32 FactoryMaterialDone = 13;
+		constexpr int32 FactoryCloseReady = 14;
+		constexpr int32 FactoryWaitProduct = 15;
+		constexpr int32 FactoryCollectProduct = 17;
+		constexpr int32 FactoryPopupStart = 19;
+		constexpr int32 FactoryCheckMine = 18;
+		// 남은 시간을 못 잴 때 막힌 원료를 짚는다 ― 캘 곳이 없거나, 창고 한도가 레시피 분량보다 작다
+		constexpr int32 FactoryMaterialStalled = 21;
+		constexpr int32 FactoryStorageShort = 22;
+		constexpr int32 FactoryOpenProductionPage = 23; // 공장 칸이 강화 페이지면 [생산]부터
+		constexpr int32 MineCheckIntake = 10;
+		constexpr int32 RecruitTapFullCompany = 10;
+		constexpr int32 ProductReserveQuantity = 6;
+		constexpr int32 ProductPrepareTeam = 7;
+		constexpr int32 ProductOpenFactory = 8;
+		constexpr int32 ProductPickResearched = 9;
+		constexpr int32 FactoryPopupMin = 16;      // 생산 설정 창 ― 목표 남은 수보다 많이 골랐으면 [최소]부터
+		constexpr int32 LaunchReopenResult = 14;   // 닫힌 출시 창은 사무실에 다시 들어오면 뜬다
+		constexpr int32 HQOpenBuild = 5;           // 본사 목표(G2·G_HQ*) — 빌딩 부족
+		constexpr int32 HQPickBuilding = 6;
+		constexpr int32 HQPlaceBuilding = 7;
+		constexpr int32 HQGoToSeat = 8;            // 직원 부족 — 빈자리 회사로
+		constexpr int32 HQRecruit = 9;
+		constexpr int32 HQPlaceDesk = 10;
+		constexpr int32 HQRaiseFloor = 11;         // 모든 회사 정원이 참
+		constexpr int32 HQWaitMoney = 12;
+		constexpr int32 HQCloseForShortfall = 13;
+		constexpr int32 HQPickDesk = 14;           // 빈 책상 — 목록에서 고르기 / 배치 [확인]
+		constexpr int32 HQConfirmDesk = 15;
+		// 같은 본사 걸음에서 짚는 대상에 맞춰 고르는 문구 — 실제 걸음 번호는 유지한다
+		constexpr int32 HQExitForSeatLine = 16;
+		constexpr int32 HQEnterOfficeLine = 17;
+		constexpr int32 HQPullSingleLine = 18;
+		constexpr int32 HQExitForFloorLine = 19;
+		constexpr int32 HQPickFloorCompanyLine = 20;
+		constexpr int32 HQOpenEnhancementLine = 21;
+		constexpr int32 HQBrickOpenFactory = 23;
+		constexpr int32 HQBrickUpgrade = 24;
+		constexpr int32 HQBrickCloseFactory = 25;
+		constexpr int32 HQBrickSingleMode = 26;
+		constexpr int32 BuildPickCard = 4;         // G19·G21 목표 산업이 골라진 건설 창 — 추천 카드
+	}
+
 	// 모드는 확정 직후 프리뷰를 옮기는 프레임에도 유지된다(연속 배치) — 프리뷰 유무보다 안정적이다
 	EPlacementMode GetTutorialPlacementMode(const UGameInstance* GI)
 	{
@@ -125,13 +219,53 @@ namespace
 		return Handler ? Handler->GetCurrentPlacementMode() : EPlacementMode::None;
 	}
 
-	// 튜토리얼에서 철거한 회사가 있던 부지 ― 부지 설명 걸음의 대상
-	ACityPlotActor* FindTutorialClearedPlot(const UWorld* World)
+	// 튜토리얼 부지 구매(M30) 대상. 부지 액터가 없는 맵(사무실)에서는 전부 nullptr
+	struct FTutorialPlotPurchaseTarget
 	{
+		// 튜토리얼에서 철거한 회사의 부지와 그 회사 건물(숨겨져도 자리는 남는다)
+		ACityPlotActor* ClearedPlot = nullptr;
+		AActor* ClearedCompany = nullptr;
+		// 지금 살 부지 ― 철거한 부지를 살 수 없으면 살 수 있는 가장 싼 부지
+		ACityPlotActor* TargetPlot = nullptr;
+	};
+
+	FTutorialPlotPurchaseTarget ResolveTutorialPlotPurchaseTarget(const UWorld* World, int32 PreferredKey)
+	{
+		FTutorialPlotPurchaseTarget Result;
 		const UCityAcquisitionManager* AcqMgr = World ? World->GetSubsystem<UCityAcquisitionManager>() : nullptr;
 		const USpawnManager* Spawns = World ? World->GetSubsystem<USpawnManager>() : nullptr;
-		const int32 ClearedKey = AcqMgr ? AcqMgr->FindFirstCompanyKeyInState(EAcqState::Cleared) : INDEX_NONE;
-		return Spawns && ClearedKey != INDEX_NONE ? Spawns->FindPlotByOccupantKey(ClearedKey) : nullptr;
+		const UGameInstance* GI = World ? World->GetGameInstance() : nullptr;
+		const UTableManagerSubsystem* Tables = GI ? GI->GetSubsystem<UTableManagerSubsystem>() : nullptr;
+		if (!AcqMgr || !Spawns || !Tables)
+		{
+			return Result;
+		}
+		const int32 ClearedKey = AcqMgr->ResolveTutorialCompanyKeyInState(PreferredKey, EAcqState::Cleared);
+		if (ClearedKey != INDEX_NONE)
+		{
+			Result.ClearedPlot = Spawns->FindPlotByOccupantKey(ClearedKey);
+			Result.ClearedCompany = AcqMgr->GetCompanyActor(ClearedKey);
+		}
+		TArray<ACityPlotActor*> Reachable;
+		Spawns->GetAdjacentUnownedPlots(Reachable);
+		TArray<FTutorialPlotOption> Options;
+		for (const ACityPlotActor* Plot : Reachable)
+		{
+			if (!IsValid(Plot))
+			{
+				continue;
+			}
+			bool bFound = false;
+			const FCityPlotData PlotData = Tables->GetCityPlotData(Plot->GetPlotId(), bFound);
+			FTutorialPlotOption& Option = Options.AddDefaulted_GetRef();
+			Option.PlotId = Plot->GetPlotId();
+			Option.Price = PlotData.MoneyPrice;
+			Option.bBuyable = bFound && AcqMgr->ArePlotOccupantsCleared(Option.PlotId);
+		}
+		const FName TargetId = FTutorialAcquisitionRules::ResolvePlotTarget(
+			Result.ClearedPlot ? Result.ClearedPlot->GetPlotId() : NAME_None, Options);
+		Result.TargetPlot = TargetId.IsNone() ? nullptr : Spawns->GetSpawnedPlotById(TargetId);
+		return Result;
 	}
 
 	int32 CountPlacedSeats(UWorld* World)
@@ -145,6 +279,23 @@ namespace
 			}
 		}
 		return Seats;
+	}
+
+	int32 CountVacantSeats(UWorld* World)
+	{
+		int32 Vacant = 0;
+		if (UOfficeManager* Office = World ? World->GetSubsystem<UOfficeManager>() : nullptr)
+		{
+			for (AWorkstationActorBase* Desk : Office->GetPlacedWorkstations())
+			{
+				if (!IsValid(Desk)) continue;
+				for (int32 Seat = 0; Seat < Desk->GetChairCount(); ++Seat)
+				{
+					Vacant += Desk->GetAssignedEmployeeID(Seat) < 0 ? 1 : 0;
+				}
+			}
+		}
+		return Vacant;
 	}
 
 	bool HasVacantWorkstation(UWorld* World)
@@ -252,6 +403,12 @@ namespace
 		}
 		return false;
 	}
+
+	// 전체 화면 축하 창(본사 레벨업·등급 승급, 책상 승급) — 튜토리얼은 둘 다 결과 화면이자 「먼저 닫을 창」으로 본다
+	bool IsFullScreenCelebrationPrompt(const UCommonActivatableWidget* Prompt)
+	{
+		return Prompt && (Prompt->IsA<UHQLevelUpCelebrationWidget>() || Prompt->IsA<UWorkstationPromotionWidget>());
+	}
 }
 
 void UMissionManagerSubsystem::Initialize(FSubsystemCollectionBase& Collection)
@@ -265,7 +422,7 @@ void UMissionManagerSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 	// UIManager 선초기화 필수 (아래 OnLevelLayerReady 구독)
 	// 누락 시 GetSubsystem null → 구독 스킵 → 트래커 미표시 회귀 있었음
 	Collection.InitializeDependency<UUIManagerSubsystem>();
-	// M7 OnRevenueCollected 구독용 선초기화 (순서 누락 시 구독 스킵)
+	// 명시 수금 퀘스트 신호 구독용 선초기화
 	Collection.InitializeDependency<UProjectOperationManager>();
 	Collection.InitializeDependency<UMineManager>();
 	Collection.InitializeDependency<UWorldFactoryManager>();
@@ -301,16 +458,15 @@ void UMissionManagerSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 	{
 		TraitMgr->OnTraitGachaCompleted.AddUObject(this, &UMissionManagerSubsystem::HandleTraitGachaPulled);
 	}
-	// M7 — 수익 수집 완료 신호 구독 (CollectFirstRevenue 완료 판정)
+	// 명시 수금 퀘스트 카운터 신호 구독
 	if (UProjectOperationManager* OpMgr = GetGameInstance()->GetSubsystem<UProjectOperationManager>())
 	{
-		OpMgr->OnRevenueCollected.AddDynamic(this, &UMissionManagerSubsystem::HandleRevenueCollected);
 		// 퀘스트 카운터는 명시 수거 전용 신호로만 — OnRevenueCollected 는 틱 적립도 타서 초당 1회 들어온다
 		OpMgr->OnStoredRevenueCollected.AddUObject(this, &UMissionManagerSubsystem::HandleStoredRevenueCollected);
 	}
 	if (UMineManager* MineMgr = GetGameInstance()->GetSubsystem<UMineManager>())
 	{
-		MineMgr->OnResourceClaimed.AddDynamic(this, &UMissionManagerSubsystem::HandleMineResourceClaimed);
+		MineMgr->OnResourceIntake.AddDynamic(this, &UMissionManagerSubsystem::HandleMineResourceIntake);
 	}
 	if (UWorldFactoryManager* FactoryMgr = GetGameInstance()->GetSubsystem<UWorldFactoryManager>())
 	{
@@ -323,9 +479,12 @@ void UMissionManagerSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 		EmpMgr->OnEmployeeLevelUp.AddUObject(this, &UMissionManagerSubsystem::HandleEmployeeLevelUp);
 		EmpMgr->OnEmployeeStatPointAllocated.AddUObject(this, &UMissionManagerSubsystem::HandleEmployeeStatPointAllocated);
 	}
-	if (UPanelIntroSubsystem* IntroMgr = GetGameInstance()->GetSubsystem<UPanelIntroSubsystem>())
+	// 오버레이 걸음 재사용 구간 = 슬레이트 위젯 틱·그리기. 입력 처리는 이 구간 앞에서 끝난다
+	if (FSlateApplication::IsInitialized())
 	{
-		IntroMgr->OnIntroCompleted.AddUObject(this, &UMissionManagerSubsystem::HandlePanelIntroCompleted);
+		FSlateApplication& SlateApp = FSlateApplication::Get();
+		SlatePreTickHandle = SlateApp.OnPreTick().AddUObject(this, &UMissionManagerSubsystem::HandleSlatePreTick);
+		SlatePostTickHandle = SlateApp.OnPostTick().AddUObject(this, &UMissionManagerSubsystem::HandleSlatePostTick);
 	}
 
 	UE_LOG(LogTemp, Log, TEXT("[MissionManager] Initialized (OnGameDataLoaded subscribed)"));
@@ -333,10 +492,6 @@ void UMissionManagerSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 
 void UMissionManagerSubsystem::Deinitialize()
 {
-	if (IsExplainPhaseActive())
-	{
-		ReleaseExplainPresentation();
-	}
 	if (USaveLoadManager* SaveMgr = GetGameInstance()->GetSubsystem<USaveLoadManager>())
 	{
 		SaveMgr->OnGameDataLoaded.RemoveAll(this);
@@ -359,13 +514,13 @@ void UMissionManagerSubsystem::Deinitialize()
 	}
 	if (UProjectOperationManager* OpMgr = GetGameInstance()->GetSubsystem<UProjectOperationManager>())
 	{
-		OpMgr->OnRevenueCollected.RemoveDynamic(this, &UMissionManagerSubsystem::HandleRevenueCollected);
 		OpMgr->OnStoredRevenueCollected.RemoveAll(this);
 	}
 	if (UMineManager* MineMgr = GetGameInstance()->GetSubsystem<UMineManager>())
 	{
-		MineMgr->OnResourceClaimed.RemoveDynamic(this, &UMissionManagerSubsystem::HandleMineResourceClaimed);
+		MineMgr->OnResourceIntake.RemoveDynamic(this, &UMissionManagerSubsystem::HandleMineResourceIntake);
 	}
+	if (FTimerManager* Timers = CGTimer::GetLive(GetGameInstance())) Timers->ClearTimer(MineIntakeFlushHandle);
 	if (UWorldFactoryManager* FactoryMgr = GetGameInstance()->GetSubsystem<UWorldFactoryManager>())
 	{
 		FactoryMgr->OnLineClaimed.RemoveDynamic(this, &UMissionManagerSubsystem::HandleFactoryLineClaimed);
@@ -375,10 +530,6 @@ void UMissionManagerSubsystem::Deinitialize()
 		EmpMgr->OnEmployeeEnhanced.RemoveAll(this);
 		EmpMgr->OnEmployeeLevelUp.RemoveAll(this);
 		EmpMgr->OnEmployeeStatPointAllocated.RemoveAll(this);
-	}
-	if (UPanelIntroSubsystem* IntroMgr = GetGameInstance()->GetSubsystem<UPanelIntroSubsystem>())
-	{
-		IntroMgr->OnIntroCompleted.RemoveAll(this);
 	}
 	// 미션판 G4/G5 — WorldSubsystem 이라 GetSubsystem 로 재조회하지 않고 마지막으로 구독한 인스턴스를 직접 해제
 	if (UCityAcquisitionManager* AcqMgr = CityAcqMgrWeak.Get())
@@ -393,6 +544,15 @@ void UMissionManagerSubsystem::Deinitialize()
 	}
 	// 해제 = 래치 리셋 (불변식을 코드로 자명하게)
 	bGoalBoardWidgetHookBound = false;
+	if (FSlateApplication::IsInitialized())
+	{
+		FSlateApplication& SlateApp = FSlateApplication::Get();
+		SlateApp.OnPreTick().Remove(SlatePreTickHandle);
+		SlateApp.OnPostTick().Remove(SlatePostTickHandle);
+	}
+	SlatePreTickHandle.Reset();
+	SlatePostTickHandle.Reset();
+	OpenPaintPass = 0;
 	DestroyMissionWidgets();
 	Super::Deinitialize();
 }
@@ -420,7 +580,7 @@ void UMissionManagerSubsystem::HandleResourceChanged(EResourceType Type, int64 N
 		return;
 	}
 
-	// 첫 배달 뒤 현재 정원을 채우고 증축한다. 복원도 실제 인원과 정원을 따른다.
+	// 고용과 증축 안내는 벽돌 수량 대신 실제 인원과 정원을 따른다.
 	int32 LaborerCount = 0;
 	int32 LaborerCapacity = 0;
 	int32 ExpansionLevel = 1;
@@ -456,7 +616,6 @@ void UMissionManagerSubsystem::HandleGameDataLoaded()
 	const FName SavedMissionID = Save ? Save->GameData.CurrentMissionID : NAME_None;
 	const int32 SavedMissionProgress = Save ? Save->GameData.CurrentMissionProgress : 0;
 	const bool bSavedClaimReady = Save && Save->GameData.bCurrentMissionReadyToClaim;
-	const bool bSavedRevenueReceived = Save && Save->GameData.bCurrentMissionRevenueReceived;
 	const bool bSavedTutorialCompleted = Save && Save->GameData.bTutorialCompleted;
 
 	UE_LOG(LogTemp, Log, TEXT("[MissionManager] OnGameDataLoaded: Save=%s SavedMissionID=%s"),
@@ -485,15 +644,17 @@ void UMissionManagerSubsystem::HandleGameDataLoaded()
 	// 진행 중 미션이 None 으로 지워지거나(스킵) 이전 단계로 되돌려진다(점프) → 미션이 끊긴다.
 	// 첫 로드 이후엔 세이브의 CurrentMissionID 를 그대로 복원해 M3→M5 진행을 유지한다.
 	bool bDidDevJump = false;
+	bool bDevStartSkippedTutorial = false;
 	if (!bDevStartHandled)
 	{
 		bDevStartHandled = true;
 
 		if (DevMode != ECGStartMode::FullTutorial)
 		{
-			// SkipTutorial / Sandbox — 오프닝 체인 진입 차단 (미션 없이 시작)
+			// SkipTutorial / Sandbox / MidGamePreset — 오프닝 체인 진입 차단 (미션 없이 시작)
 			UE_LOG(LogTemp, Warning, TEXT("[MissionManager] dev StartMode=%d → 튜토리얼 스킵 (미션 없이 시작)"), static_cast<int32>(DevMode));
 			Restored = NAME_None;
+			bDevStartSkippedTutorial = true;
 		}
 
 #if !UE_BUILD_SHIPPING
@@ -518,11 +679,20 @@ void UMissionManagerSubsystem::HandleGameDataLoaded()
 		DevMode != ECGStartMode::FullTutorial,
 		bDevTutorialJumpSessionActive);
 
+	// dev 시작 모드가 튜토리얼을 끝낸 상태로 세션을 열면 정상 완료(체인 끝 커밋)와 같이 미션판도 연다.
+	// 미션판은 이 방송에서 세이브의 잠금 상태를 받고, 복원 중에는 저장이 미뤄지므로 다음 틱에 연다(이미 열려 있으면 그대로)
+	if (bDevStartSkippedTutorial && bTutorialCompleted)
+	{
+		GetGameInstance()->GetTimerManager().SetTimerForNextTick(FTimerDelegate::CreateWeakLambda(this, [this]()
+		{
+			if (UGoalBoardSubsystem* GoalMgr = GetGameInstance()->GetSubsystem<UGoalBoardSubsystem>())
+			{
+				GoalMgr->UnlockBoard();
+			}
+		}));
+	}
+
 	SetActiveMission(Restored);
-	bTutorialRevenueReceived = FTutorialRevenueCompletionRules::RestoreReceipt(
-		bSavedRevenueReceived, SavedMissionID, ActiveMissionID,
-		HasActiveMission() && (ActiveMissionRow.ConditionType == EMissionConditionType::CollectFirstRevenue
-			|| ActiveMissionRow.ConditionType == EMissionConditionType::LaunchFirstInHouseProject));
 
 	DeskPlaceProgress = FWorkstationMissionProgressRules::ResolveRestoredProgress(
 		SavedMissionID,
@@ -612,10 +782,7 @@ void UMissionManagerSubsystem::ApplyDevModeCheat()
 	bDevTutorialJumpSessionActive = false;
 	bGuideSuspendedForLaunchReward = false;
 
-	if (UWorld* World = GetWorld())
-	{
-		World->GetTimerManager().ClearTimer(PollTimerHandle);
-	}
+	// 폴은 끄지 않는다 ― 체인이 끝난 뒤의 성장 목표 안내(카메라 이동·밴드)가 이 폴에 실려 있다(CompleteActiveMission 과 같은 규칙)
 
 	// 트래커는 완료 연출로 스스로 숨는 경로를 안 타므로(중도 종료) 여기서 직접 재settle 시킨다.
 	if (UMissionTrackerWidget* Tracker = GetActiveTracker())
@@ -707,18 +874,17 @@ void UMissionManagerSubsystem::SeedTutorialPrereqs(FName TargetMissionID)
 			return;
 		}
 
-		// 자원 듬뿍 — M1 벽돌 노가다/M2 건설비용을 통째로 제거 (가장 큰 테스트 고통 해소)
+		// 개발 점프에서 자원 대기로 검증이 막히지 않게 한다.
 		if (UResourceItemManager* Res = GI->GetSubsystem<UResourceItemManager>())
 		{
 			Res->GrantTestResourcesExceptDiamond(TEXT("Rich"));
 		}
 
-		// 빌딩 선행: M1/M2(빌딩 만들기 전·중) 외 미션은 지어진 빌딩이 있어야 의미가 있다.
+		// 빌딩 선행: M1/M3(빌딩 만들기 전·중) 외 미션은 지어진 빌딩이 있어야 의미가 있다.
 		// 빌딩 자동 스폰은 유효 플롯 확보가 필요해 v1 범위 밖 — 빌딩이 없으면 명확히 안내.
-		// (개발 워크플로: 한 번 건설하면 세이브에 남아 이후 M3+ 점프를 빌딩 재건설 없이 반복 가능)
+		// (개발 워크플로: 한 번 건설하면 세이브에 남아 이후 M4+ 점프를 빌딩 재건설 없이 반복 가능)
 		const bool bNeedsBuilding =
 			TargetMissionID != TEXT("M1_CollectBricks") &&
-			TargetMissionID != TEXT("M2_UpgradeFactory") &&
 			TargetMissionID != TEXT("M3_BuildFirstCompany");
 		if (bNeedsBuilding)
 		{
@@ -774,12 +940,6 @@ void UMissionManagerSubsystem::DevJumpToMission(FName MissionID)
 
 void UMissionManagerSubsystem::SetActiveMission(FName NewMissionID)
 {
-	const bool bCarryFirstProjectReceipt = bTutorialRevenueReceived
-		&& ActiveMissionRow.ConditionType == EMissionConditionType::LaunchFirstInHouseProject;
-	if (IsExplainPhaseActive())
-	{
-		ReleaseExplainPresentation();
-	}
 	ActiveMissionID = NAME_None;
 	ActiveMissionRow = FMissionTable();
 	if (URecruitmentManagerSubsystem* RecruitMgr = GetGameInstance()->GetSubsystem<URecruitmentManagerSubsystem>())
@@ -791,18 +951,20 @@ void UMissionManagerSubsystem::SetActiveMission(FName NewMissionID)
 	TransitionMissCount = 0;
 	DeskPlaceProgress = 0;
 	bRecruitJobSelected = false;
+	bPitchExpectationsExplained = false;
+	bReinvestPanelVisited = false;
+	AcquireIncomeShownAt = -1.0;
 	bBuildIndustrySelected = false;
 	bDerivedBuildIndustryPicked = false;
 	bReadyToClaim = false;
-	bTutorialRevenueReceived = false;
 	FactoryBoostStartedAt = -1.0;
 	DerivedMissionLatches.Reset();
 	DerivedFloorSignalAt = -1.0;
 	DerivedDemolishSignalAt = -1.0;
-	DerivedPlotDialogOpenedAt = -1.0;
+	DerivedPlotOwnedSignalAt = -1.0;
+	DerivedPurchasedPlotId = NAME_None;
 	DerivedHQLevelSignalAt = -1.0;
 	bDerivedEvaluatedOnce = false;
-	DerivedIntroPanelWeak.Reset();
 
 	if (NewMissionID.IsNone())
 	{
@@ -821,8 +983,7 @@ void UMissionManagerSubsystem::SetActiveMission(FName NewMissionID)
 
 	ActiveMissionID = NewMissionID;
 	ActiveMissionRow = Row;
-	bTutorialRevenueReceived = bCarryFirstProjectReceipt
-		&& Row.ConditionType == EMissionConditionType::CollectFirstRevenue;
+	GuidePhase = Row.ConditionType == EMissionConditionType::CollectBricks ? BrickGuide::OpenFactory : 0;
 
 	// 튜토리얼 채용(M5 첫 채용·M14·M24 목표 직능 채용)만 직능을 맞춘다. 미션 복원 경로도 이 함수를 지나므로 저장 없이 idempotent.
 	if (ActiveMissionRow.ConditionType == EMissionConditionType::RecruitEmployees
@@ -886,13 +1047,7 @@ void UMissionManagerSubsystem::TryStartMissionChain()
 		return;
 	}
 
-	// 레이어 재준비가 Explain 도중 재호출될 수 있다. 직접 리셋 전에 예약 게이지/카메라 포커스를 놓아
-	// 운영 종료로 설명을 건너뛰는 분기에서도 이전 프레젠테이션이 남지 않게 한다.
-	if (IsExplainPhaseActive())
-	{
-		ReleaseExplainPresentation();
-	}
-	GuidePhase = 0;
+	GuidePhase = ActiveMissionRow.ConditionType == EMissionConditionType::CollectBricks ? BrickGuide::OpenFactory : 0;
 	PhaseEnteredAt = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
 	TransitionMissCount = 0;
 
@@ -925,59 +1080,6 @@ void UMissionManagerSubsystem::TryStartMissionChain()
 		SetReadyToClaim();
 	}
 
-	// M7 CollectFirstRevenue — 사무실 [뒤로]로 MainMap 도착 → 실제 운영 수익과 수집 경로를 설명한다.
-	if (HasActiveMission()
-		&& ActiveMissionRow.ConditionType == EMissionConditionType::CollectFirstRevenue
-		&& GuidePhase == CollectGuide::ExitOffice
-		&& bMainMap)
-	{
-		const int32 TargetIdx = UCGGameInstance::GetInstance() ? UCGGameInstance::GetInstance()->GetCurrentManagedBuildingIndex() : INDEX_NONE;
-		if (UEntityManager* EntityMgr = World->GetSubsystem<UEntityManager>())
-		{
-			if (ABuildingBaseActor* TargetBuilding = EntityMgr->GetBuildingByIndex(TargetIdx))
-			{
-				TutorialFirstBuildingWeak = TargetBuilding;
-			}
-		}
-		if (!TutorialFirstBuildingWeak.IsValid())
-		{
-			TutorialFirstBuildingWeak = PickGuideBuilding();
-		}
-		UProjectOperationManager* OpMgr = GetGameInstance()->GetSubsystem<UProjectOperationManager>();
-
-		// 운영조회·포커스·설명타겟이 서로 다른 건물을 보면 그물이 안 닫힌다.
-		ABuildingBaseActor* ExplainBuilding = TutorialFirstBuildingWeak.Get();
-		const int32 ExplainIdx = ExplainBuilding ? ExplainBuilding->GetBuildingIndex() : INDEX_NONE;
-
-		// 자리를 비운 사이 운영이 끝났으면 진행 Bar 가 없어 설명이 성립하지 않는다.
-		// 그대로 Explain 에 들어가면 타겟이 영영 안 모여 페이즈를 넘길 수단이 사라진다 — 건너뛴다.
-		// HasActiveOperation 은 선형 스캔이라 INDEX_NONE 도 안전하게 false 를 낸다 — 건물 유효성은 아래에서 한 번만 본다
-		const bool bHasOperation = OpMgr && OpMgr->HasActiveOperation(ExplainIdx);
-		const bool bCanExplain = ExplainBuilding != nullptr && bHasOperation;
-		// 설명을 건너뛰면 화면이 통째로 달라지는데 조용히 갈라지면 원인을 못 찾는다.
-		// 두 인덱스를 함께 찍어 축이 어긋난 세이브도 로그만으로 드러나게 한다
-		UE_LOG(LogTemp, Log, TEXT("[MissionManager] M7 도착: Building=%d(설명대상=%d) 운영=%s -> %s"),
-			TargetIdx, ExplainIdx,
-			bHasOperation ? TEXT("있음") : TEXT("없음"),
-			bCanExplain ? TEXT("Explain") : TEXT("WatchIncome(설명 건너뜀)"));
-		// 운영 진행 게이지가 이 건물 위에 있다 ― 화면 밖이거나 줌이 멀면 설명이 무의미해진다.
-		if (bCanExplain)
-		{
-			if (UUIManagerSubsystem* UIMgr = GetGameInstance()->GetSubsystem<UUIManagerSubsystem>())
-			{
-				if (UInGameLayerWidget* Layer = UIMgr->GetInGameLayer())
-				{
-					Layer->ReserveTutorialVaultGauge(ExplainIdx);
-				}
-			}
-			if (APlayerCamera* Cam = FindPlayerCamera(World))
-			{
-				Cam->FocusOnBuilding(ExplainBuilding);
-			}
-		}
-
-		SetGuidePhase(bCanExplain ? CollectGuide::Explain : CollectGuide::WatchIncome);
-	}
 }
 
 void UMissionManagerSubsystem::RegisterBuildOpenWidget(UBuildOpenWidget* Widget)
@@ -1062,6 +1164,7 @@ void UMissionManagerSubsystem::UnregisterFactoryPanel(UFactoryPanelWidget* Panel
 	if (FactoryPanelWeak.Get() == Panel)
 	{
 		FactoryPanelWeak.Reset();
+		HQBrickUpgradeHint.Dismiss();
 	}
 }
 
@@ -1069,6 +1172,11 @@ void UMissionManagerSubsystem::NotifyFactoryUpgradePurchased(EFactoryUpgradeType
 {
 	if (PurchasedLevels > 0)
 	{
+		if (UpgradeType == EFactoryUpgradeType::HoldProductionAmount || UpgradeType == EFactoryUpgradeType::HoldProductionSpeed
+			|| UpgradeType == EFactoryUpgradeType::LaborerCount)
+		{
+			HQBrickUpgradeHint.Dismiss();
+		}
 		OnConditionSignal.Broadcast(EMissionConditionType::UpgradeFactoryStats, PurchasedLevels);
 		if (UpgradeType == EFactoryUpgradeType::HoldProductionAmount)
 		{
@@ -1184,6 +1292,13 @@ void UMissionManagerSubsystem::SetRecruitmentPresentationActive(bool bActive)
 		}
 	}
 	if (!bActive) { bGuideOverlayVisibilitySavedForRecruitment = false; }
+}
+
+void UMissionManagerSubsystem::SetOfficeDevelopmentFocusActive(bool bActive)
+{
+	if (bOfficeDevelopmentFocusActive == bActive) { return; }
+	bOfficeDevelopmentFocusActive = bActive;
+	RefreshTrackerPresentationSuppression();
 }
 
 bool UMissionManagerSubsystem::IsClaimPresentable() const
@@ -1327,19 +1442,23 @@ void UMissionManagerSubsystem::HandleRewardSplashClosed(TWeakObjectPtr<UUserWidg
 
 void UMissionManagerSubsystem::RefreshTrackerPresentationSuppression()
 {
-	if (UMissionTrackerWidget* ActiveTracker = GetActiveTracker()) { ActiveTracker->SetPresentationSuppressed(bRecruitmentPresentationActive); }
+	if (UMissionTrackerWidget* ActiveTracker = GetActiveTracker())
+	{
+		ActiveTracker->SetFocusHidden(bOfficeDevelopmentFocusActive);
+		ActiveTracker->SetPresentationSuppressed(bRecruitmentPresentationActive);
+	}
 	if (GoalTrackerWidget) { GoalTrackerWidget->SetPresentationSuppressed(ShouldHideGoalTracker()); }
 }
 
 bool UMissionManagerSubsystem::ShouldHideGoalTracker() const
 {
-	if (bRecruitmentPresentationActive || IsRewardSplashShown())
+	if (bOfficeDevelopmentFocusActive || bRecruitmentPresentationActive || IsRewardSplashShown())
 	{
 		return true;
 	}
 	const UUIManagerSubsystem* UIMgr = GetGameInstance()->GetSubsystem<UUIManagerSubsystem>();
 	const UUIBase* UIBase = UIMgr ? UIMgr->GetUIBase() : nullptr;
-	return UIBase && UIBase->GetPromptStackCount() > 0;
+	return UIMgr && (UIMgr->IsTutorialEndSequencePending() || (UIBase && UIBase->GetPromptStackCount() > 0));
 }
 
 // 배치 완료 직후 현장 호출 훅. 조건 판정은 매니저 한 곳에
@@ -1416,6 +1535,12 @@ void UMissionManagerSubsystem::NotifyOfficeRecruitmentModalOpened(UOfficeRecruit
 	if (HasActiveMission() && ActiveMissionRow.ConditionType == EMissionConditionType::RecruitEmployees
 		&& GuidePhase == RecruitGuide::OpenRecruit)
 	{
+		const UCommonButtonBase* RequiredJobButton = Modal && GetRequiredRecruitDiscipline() == EProductionDiscipline::Dev
+			? Cast<UCommonButtonBase>(Modal->GetJobSelectionWidget(EProductionDiscipline::Dev)) : nullptr;
+		if (RequiredJobButton && RequiredJobButton->GetSelected())
+		{
+			bRecruitJobSelected = true;
+		}
 		SetGuidePhase(bRecruitJobSelected ? RecruitGuide::PressPull : RecruitGuide::PickJob);
 	}
 }
@@ -1553,7 +1678,7 @@ void UMissionManagerSubsystem::RegisterPitchBoard(UPitchBoardWidget* Widget)
 		&& ActiveMissionRow.ConditionType == EMissionConditionType::LaunchFirstInHouseProject
 		&& GuidePhase == InHouseGuide::OpenBoard)
 	{
-		SetGuidePhase(InHouseGuide::PickInHouse);
+		SetGuidePhase(InHouseGuide::ResolveBoardPhase(true, bPitchExpectationsExplained));
 	}
 }
 
@@ -1636,34 +1761,37 @@ void UMissionManagerSubsystem::NotifyProjectOperationCompleted()
 	}
 }
 
-// ===== M7 CollectFirstRevenue =====
-void UMissionManagerSubsystem::HandleRevenueCollected(int64 Amount)
-{
-	// 지급 사실을 먼저 보존하고, 완료 전이는 설명과 수익 관찰이 끝난 뒤 폴에서 처리한다.
-	if (HasActiveMission()
-		&& (ActiveMissionRow.ConditionType == EMissionConditionType::CollectFirstRevenue
-			|| (ActiveMissionRow.ConditionType == EMissionConditionType::LaunchFirstInHouseProject && HasLaunchedRequiredProject()))
-		&& FTutorialRevenueCompletionRules::IsPositiveCollection(Amount) && !bTutorialRevenueReceived)
-	{
-		bTutorialRevenueReceived = true;
-		if (USaveLoadManager* SaveMgr = GetGameInstance()->GetSubsystem<USaveLoadManager>())
-		{
-			SaveMgr->RequestDeferredSave();
-		}
-	}
-}
-
 void UMissionManagerSubsystem::HandleStoredRevenueCollected(int64 Amount)
 {
 	// "수익 N회 수거" 원장은 명시 수거 1회 = 1 이어야 한다. 초당 적립이 여기로 들어오면 데일리/위클리가 자동 완성된다.
 	if (Amount > 0) ReportQuestCounter(EQuestCounter::RevenueCollect);
 }
 
-void UMissionManagerSubsystem::HandleMineResourceClaimed(ECountryType /*Country*/, EResourceType /*Resource*/, int64 ClaimedQty)
+void UMissionManagerSubsystem::HandleMineResourceIntake(ECountryType /*Country*/, EResourceType /*Resource*/, int64 Qty)
 {
-	if (ClaimedQty > 0)
+	if (Qty <= 0)
 	{
-		OnConditionSignal.Broadcast(EMissionConditionType::CollectMineResource, ClaimedQty);
+		return;
+	}
+	if (const int64 Now = MineIntakeThrottle.Add(Qty, FPlatformTime::Seconds()); Now > 0)
+	{
+		OnConditionSignal.Broadcast(EMissionConditionType::CollectMineResource, Now);
+	}
+	// 간격 안에 모인 양은 입고가 멈춰도(창고 가득) 남지 않게 간격 끝에 한 번 보낸다.
+	FTimerManager& Timers = GetGameInstance()->GetTimerManager();
+	if (MineIntakeThrottle.Pending > 0 && !Timers.IsTimerActive(MineIntakeFlushHandle))
+	{
+		const double Wait = MineIntakeThrottle.LastFlushSec + MineIntakeSignal::FlushIntervalSec - FPlatformTime::Seconds();
+		Timers.SetTimer(MineIntakeFlushHandle, this, &UMissionManagerSubsystem::FlushMineIntakeSignal,
+			static_cast<float>(FMath::Max(Wait, 0.1)), false);
+	}
+}
+
+void UMissionManagerSubsystem::FlushMineIntakeSignal()
+{
+	if (const int64 Qty = MineIntakeThrottle.Flush(FPlatformTime::Seconds()); Qty > 0)
+	{
+		OnConditionSignal.Broadcast(EMissionConditionType::CollectMineResource, Qty);
 	}
 }
 
@@ -1710,15 +1838,6 @@ void UMissionManagerSubsystem::UnregisterGachaReveal(UGachaRevealPresentationWid
 	}
 }
 
-// 특성 흐름은 미션판 G10 으로 이관돼 페이즈 전진이 없다 — 훅은 다른 시스템의 신호원으로 유지한다.
-void UMissionManagerSubsystem::NotifyGachaRevealConfirmed()
-{
-}
-
-void UMissionManagerSubsystem::NotifyTraitTabOpened()
-{
-}
-
 void UMissionManagerSubsystem::HandleTraitGachaPulled(const FBuildingTraitGachaResult& Result)
 {
 	// 방금 뽑은 특성 ID 는 계속 기억한다 — 미션판 안내가 카드를 지목할 때 쓸 수 있는 유일한 단서
@@ -1750,10 +1869,18 @@ void UMissionManagerSubsystem::NotifyBuildingFloorUpgraded()
 }
 
 // ===== 미션판 G11 AcquireFirstPlot =====
-void UMissionManagerSubsystem::NotifyPlotAcquired()
+void UMissionManagerSubsystem::NotifyPlotAcquired(FName PlotId)
 {
 	ReportQuestCounter(EQuestCounter::PlotAcquire);
 	OnConditionSignal.Broadcast(EMissionConditionType::AcquireFirstPlot, 1);
+	// 내 부지로 바뀌는 모습을 보여 줄 시간의 기준점 ― 완료는 관찰 뒤로 미룬다(M30)
+	if (IsDerivedGuideActive() && ActiveMissionRow.ConditionType == EMissionConditionType::AcquireFirstPlot)
+	{
+		DerivedPlotOwnedSignalAt = GetWorld() ? GetWorld()->GetTimeSeconds() : -1.0;
+		DerivedPurchasedPlotId = PlotId;
+		AddDerivedLatch(TutorialDerivedLatch::PlotPurchased);
+	}
+	EvaluateDerivedMissionCompletion();
 }
 
 // ===== 미션판 G2 HQLevel =====
@@ -1767,6 +1894,11 @@ void UMissionManagerSubsystem::NotifyHQLevelChanged()
 		DerivedHQLevelSignalAt = GetWorld() ? GetWorld()->GetTimeSeconds() : -1.0;
 	}
 	EvaluateDerivedMissionCompletion();
+}
+
+void UMissionManagerSubsystem::NotifySkylineLobbyOpened()
+{
+	OnConditionSignal.Broadcast(EMissionConditionType::OpenSkylineLobby, 1);
 }
 
 // ===== 강화 모달 등록 (미션판 G9 안내 확장 여지) =====
@@ -1795,6 +1927,22 @@ void UMissionManagerSubsystem::BindCityAcquisitionDelegates(UWorld* World)
 	AcqMgr->OnCompanyCleared.RemoveAll(this);
 	AcqMgr->OnCompanyCleared.AddUObject(this, &UMissionManagerSubsystem::HandleCompanyCleared);
 	CityAcqMgrWeak = AcqMgr;
+}
+
+void UMissionManagerSubsystem::NotifyCityMapCompanyLocated(int32 Key)
+{
+	if (!IsDerivedGuideActive() || GetActiveConditionType() != EMissionConditionType::AcquireFirstCompany)
+	{
+		return;
+	}
+	UWorld* CurrentWorld = GetWorld();
+	const UCityAcquisitionManager* Acquisitions = CurrentWorld ? CurrentWorld->GetSubsystem<UCityAcquisitionManager>() : nullptr;
+	if (Acquisitions && Key != INDEX_NONE
+		&& Key == Acquisitions->ResolveTutorialAcquireTargetKey(ActiveMissionRow.TutorialAcquireCompanyKey))
+	{
+		AddDerivedLatch(TutorialDerivedLatch::CityMapCompanyLocated);
+		DerivedFocusedSpotWeak = Acquisitions->GetCompanyActor(Key);
+	}
 }
 
 void UMissionManagerSubsystem::NotifyCompanyAcquired(int32 /*Key*/)
@@ -1998,11 +2146,9 @@ bool UMissionManagerSubsystem::CompleteActiveMission()
 	const bool bTutorialCompletedBeforeCommit = bTutorialCompleted;
 	const bool bDevJumpSessionBeforeCommit = bDevTutorialJumpSessionActive;
 	const int32 GuidePhaseBeforeCommit = GuidePhase;
-	const int32 ExplainStepBeforeCommit = ExplainStep;
 	const int32 TransitionMissCountBeforeCommit = TransitionMissCount;
 	const int32 DeskPlaceProgressBeforeCommit = DeskPlaceProgress;
 	const double PhaseEnteredAtBeforeCommit = PhaseEnteredAt;
-	const bool bRevenueReceivedBeforeCommit = bTutorialRevenueReceived;
 	const TArray<FName> DerivedLatchesBeforeCommit = DerivedMissionLatches;
 
 	bCompletingMission = true;
@@ -2012,10 +2158,17 @@ bool UMissionManagerSubsystem::CompleteActiveMission()
 			bRequiresDurableCommit,
 			/*bSaveSucceeded=*/false);
 
+	// 서버 경제: 서버가 들고 있는 몫(다이아·아이템)은 미션 출처로 서버가 지급하고 응답 state 로 들어온다.
+	// 저널은 현재 세이브 캐시에 들어가 아래 단일 저장에 함께 실리고, 저장 실패 롤백이면 캐시 복원과 함께 사라진다.
+	UCloudEconomySubsystem* CloudEconomy = GetGameInstance()->GetSubsystem<UCloudEconomySubsystem>();
+	const bool bServerRewards = UCGDevSettings::IsServerEconomy() && FRewardGrant::HasServerShare(CompletedRow.Rewards)
+		&& CloudEconomy && CloudEconomy->RequestRewardClaim({ CloudRewardSource::Mission(CompletedID) });
+
 	// 지급별 자동 저장을 끄고, 다음 미션/클레임 상태까지 전환한 뒤 아래에서 한 번만 저장한다.
 	for (const FMissionReward& Reward : CompletedRow.Rewards)
 	{
-		if (ResMgr && Reward.ResourceType != EResourceType::None && Reward.Amount > 0)
+		const bool bServerResource = bServerRewards && FCloudEconomyData::IsServerTrackedResource(Reward.ResourceType);
+		if (ResMgr && Reward.ResourceType != EResourceType::None && Reward.Amount > 0 && !bServerResource)
 		{
 			ResMgr->StoreResource(
 				Reward.ResourceType,
@@ -2023,7 +2176,7 @@ bool UMissionManagerSubsystem::CompleteActiveMission()
 				/*bShouldSave=*/false,
 				PrepareBroadcastDecision.bBroadcastDuringPrepare);
 		}
-		if (ItemMgr && Reward.ItemType != EItemType::None && Reward.ItemAmount > 0)
+		if (ItemMgr && Reward.ItemType != EItemType::None && Reward.ItemAmount > 0 && !bServerRewards)
 		{
 			ItemMgr->AddItem(
 				Reward.ItemType,
@@ -2061,11 +2214,9 @@ bool UMissionManagerSubsystem::CompleteActiveMission()
 
 		SetActiveMission(CompletedID);
 		GuidePhase = GuidePhaseBeforeCommit;
-		ExplainStep = ExplainStepBeforeCommit;
 		TransitionMissCount = TransitionMissCountBeforeCommit;
 		DeskPlaceProgress = DeskPlaceProgressBeforeCommit;
 		PhaseEnteredAt = PhaseEnteredAtBeforeCommit;
-		bTutorialRevenueReceived = bRevenueReceivedBeforeCommit;
 		DerivedMissionLatches = DerivedLatchesBeforeCommit;
 		bTutorialCompleted = bTutorialCompletedBeforeCommit;
 		bDevTutorialJumpSessionActive = bDevJumpSessionBeforeCommit;
@@ -2141,11 +2292,8 @@ bool UMissionManagerSubsystem::CompleteActiveMission()
 	}
 	else
 	{
-		// 체인 끝 — 폴링만 멈추고 위젯은 완료 연출 후 스스로 숨는다
-		if (UWorld* World = GetWorld())
-		{
-			World->GetTimerManager().ClearTimer(PollTimerHandle);
-		}
+		// 체인 끝 — 위젯은 완료 연출 후 스스로 숨는다. 폴은 끄지 않는다: 미션 없이 레벨을 시작할 때처럼
+		// 성장 목표 안내(같은 목표 안에서 바뀐 월드 대상으로 카메라 이동·밴드)가 이 폴에 실려 있다
 
 		// 체인 종료 = 미션판 언락 (스펙 2026-08-02 §5)
 		if (GoalMgr)
@@ -2159,7 +2307,7 @@ bool UMissionManagerSubsystem::CompleteActiveMission()
 
 	bCompletingMission = false;
 
-	// 체인 끝이면 폴링이 멈추므로 상주 알림을 여기서 직접 정리 (다음 미션이 있으면 폴링이 갱신)
+	// 상주 알림은 다음 폴을 기다리지 않고 여기서 바로 정리한다
 	UpdateGuideNotification();
 
 	// 다음 미션이 이미 충족 상태면 연쇄 완료 (재귀 깊이 = 체인 길이로 유계)
@@ -2271,12 +2419,6 @@ void UMissionManagerSubsystem::SetGuidePhase(int32 NewPhase)
 		return;
 	}
 
-	// 설명 페이즈를 벗어나면 포커스를 놓는다 — 안 놓으면 가림 고스트가 남는다(카메라 SOT).
-	// 페이즈 전이가 여기 한 곳뿐이라 탈출 경로(탭/타임아웃/운영없음 스킵)를 모두 덮는다
-	if (IsExplainPhaseActive())
-	{
-		ReleaseExplainPresentation();
-	}
 	GuidePhase = NewPhase;
 	FactoryBoostStartedAt = -1.0;
 	// 증축 관찰과 저장된 강화 복원의 Hold 안내에서는 열린 패널을 닫아 공장 외형을 보여준다.
@@ -2288,33 +2430,11 @@ void UMissionManagerSubsystem::SetGuidePhase(int32 NewPhase)
 			Panel->RequestClose();
 		}
 	}
-	bExplainAdvancePending = false;
-	ExplainAdvancePendingAt = 0.0;
-	// 설명 페이즈에 들어올 때마다 첫 설명부터 — 스텝은 세션 상태라 재진입이면 지난 값이 이어진다
-	if (IsExplainPhaseActive())
-	{
-		ExplainStep = 0;
-	}
 	PhaseEnteredAt = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
 	TransitionMissCount = 0;
 
 	OnGuidePhaseChanged.Broadcast();
 	UpdateGuideNotification();
-}
-
-void UMissionManagerSubsystem::ReleaseExplainPresentation()
-{
-	if (UUIManagerSubsystem* UIMgr = GetGameInstance()->GetSubsystem<UUIManagerSubsystem>())
-	{
-		if (UInGameLayerWidget* Layer = UIMgr->GetInGameLayer())
-		{
-			Layer->ReleaseTutorialVaultGauge();
-		}
-	}
-	if (APlayerCamera* Cam = FindPlayerCamera(GetWorld()))
-	{
-		Cam->ClearFocusTarget();
-	}
 }
 
 bool UMissionManagerSubsystem::UsesDelayedHint() const
@@ -2346,7 +2466,12 @@ void UMissionManagerSubsystem::PollGuideProgress()
 {
 	// 상주 알림 리프레시 — 스포트라이트 대상(공장) 캐시가 첫 틱에 늦게 잡히는 타이밍 흡수 (멱등)
 	UpdateGuideNotification();
-	// 도출형(M8~M31)은 아래 M1~M7 페이즈 보정과 섞지 않는다 — 걸음은 매번 상태에서 다시 구한다
+	if (!HasActiveMission())
+	{
+		// 같은 목표 안에서도 배치·채용 뒤 월드 대상이 바뀌므로 추적 목표 변경 신호만으로는 부족하다
+		FocusGuideSpotOnce(bRecruitmentPresentationActive ? nullptr : GetTrackedGoalStep().Spot, true);
+	}
+	// 도출형 튜토리얼은 아래 M1~M7 페이즈 보정과 섞지 않는다 — 걸음은 매번 상태에서 다시 구한다
 	if (IsDerivedGuideActive())
 	{
 		if (!bReadyToClaim)
@@ -2355,12 +2480,11 @@ void UMissionManagerSubsystem::PollGuideProgress()
 		}
 		return;
 	}
-	if (HasActiveMission() && !bReadyToClaim && !bGuideSuspendedForLaunchReward
-		&& ActiveMissionRow.ConditionType == EMissionConditionType::CollectFirstRevenue
-		&& GuidePhase == CollectGuide::ExitOffice && GetWorld()->GetMapName().Contains(TEXT("MainMap")))
+	// M5~M7 을 도시에서 이어 하면 카메라가 공장을 보고 있어 회사가 화면 밖일 수 있다
+	FGoalGuideStep CityStep;
+	if (ResolveOfficeMissionCityStep(CityStep))
 	{
-		TryStartMissionChain();
-		return;
+		FocusGuideSpotOnce(CityStep.Spot);
 	}
 	if (HasActiveMission() && ActiveMissionRow.ConditionType == EMissionConditionType::CollectBricks
 		&& GuidePhase == BrickGuide::ObserveLaborers)
@@ -2400,13 +2524,6 @@ void UMissionManagerSubsystem::PollGuideProgress()
 				TryCompleteByResources();
 			}
 		}
-	}
-	if (HasActiveMission() && !bReadyToClaim && !bGuideSuspendedForLaunchReward
-		&& ActiveMissionRow.ConditionType == EMissionConditionType::CollectFirstRevenue
-		&& FTutorialRevenueCompletionRules::CanFinish(bTutorialRevenueReceived,
-			GuidePhase == CollectGuide::WatchIncome, GetPhaseElapsedSeconds()))
-	{
-		SetReadyToClaim();
 	}
 	// (폴백→임베드 승격 로직 제거 — OnLevelLayerReady 신호 뒤에 EnsureMissionWidgets 가 돌므로 레이어가 항상 준비된 상태라
 	//  임베드 트래커를 처음부터 직접 잡는다. 폴백은 레이어에 임베드가 아예 없을 때만 생기는 최후수단으로, 승격 불요.)
@@ -2491,8 +2608,13 @@ void UMissionManagerSubsystem::PollGuideProgress()
 			switch (StageMgr->GetLifecycle())
 			{
 			case EProjectLifecycle::Idle:
-				SetGuidePhase(PitchBoardWeak.IsValid() && PitchBoardWeak->IsActivated()
-					? InHouseGuide::PickInHouse : InHouseGuide::OpenBoard);
+				if (IsGuideExplainStep() && InHouseGuide::ShouldSkipExplain(
+					GuideOverlayWidget && GuideOverlayWidget->GetExplainTapTargetWidget(), GetPhaseElapsedSeconds()))
+				{
+					UE_LOG(LogTemp, Warning, TEXT("[MissionGuide] M7 예상치 설명 12초 경과 ― 착수 안내로 이동합니다."));
+					bPitchExpectationsExplained = true;
+				}
+				SetGuidePhase(InHouseGuide::ResolveBoardPhase(PitchBoardWeak.IsValid() && PitchBoardWeak->IsActivated(), bPitchExpectationsExplained));
 				break;
 			case EProjectLifecycle::Developing:
 				SetGuidePhase(InHouseGuide::WatchStrip);
@@ -2672,6 +2794,12 @@ bool UMissionManagerSubsystem::IsGuideTargetActionable(UWidget* Target, FString&
 		OutReason = TEXT("Disabled");
 		return false;
 	}
+	// 수량 칸 같은 공용 버튼은 막을 때 상호작용만 끈다(SetIsInteractionEnabled) ― GetIsEnabled 만 보면 못 누르는 버튼을 짚는다
+	if (const UCommonButtonBase* CommonTarget = Cast<UCommonButtonBase>(EnableCheckTarget); CommonTarget && !CommonTarget->IsInteractionEnabled())
+	{
+		OutReason = TEXT("Disabled");
+		return false;
+	}
 
 	const FVector2D TargetSize = Target->GetCachedGeometry().GetLocalSize();
 	if (TargetSize.X <= KINDA_SMALL_NUMBER || TargetSize.Y <= KINDA_SMALL_NUMBER)
@@ -2709,6 +2837,27 @@ bool UMissionManagerSubsystem::IsGuideTargetActionable(UWidget* Target, FString&
 
 	OutReason.Reset();
 	return true;
+}
+
+EResourceType UMissionManagerSubsystem::GetGuideCostShortfall(const UWidget* Target)
+{
+	const UCostActionButtonWidget* CostButton = Cast<UCostActionButtonWidget>(Target);
+	if (!CostButton || CostButton->CanAfford() || CostButton->GetCurrentCost() <= 0)
+	{
+		return EResourceType::None;
+	}
+	// 래퍼는 늘 켜져 있다 ― 잠금은 안쪽 버튼(신형 Btn·구형 UpgradeButton)에서 읽는다
+	const UWidget* InnerButton = CostButton->GetWidgetFromName(TEXT("Btn"));
+	if (!InnerButton)
+	{
+		InnerButton = CostButton->GetWidgetFromName(TEXT("UpgradeButton"));
+	}
+	if (InnerButton && !InnerButton->GetIsEnabled())
+	{
+		return EResourceType::None;
+	}
+	const EResourceType Resource = CostButton->GetCurrentCostResource();
+	return Resource == EResourceType::Money || Resource == EResourceType::Brick ? Resource : EResourceType::None;
 }
 
 bool UMissionManagerSubsystem::IsInputGated() const
@@ -2778,7 +2927,14 @@ bool UMissionManagerSubsystem::IsInputGated() const
 	{
 		const FGoalGuideStep Step = GetDerivedGuideTargets();
 		return Step.Anchor != nullptr && !Step.bObserve
-			&& !FTutorialDerivedMissionRules::IsPlacementConfirmStep(ActiveMissionRow.ConditionType, Step.Index);
+			&& !FTutorialDerivedMissionRules::IsPlacementConfirmStep(ActiveMissionRow.ConditionType, Step.Index)
+			&& !FTutorialDerivedMissionRules::IsTapAnywhereStep(ActiveMissionRow.ConditionType, Step.Index);
+	}
+
+	FGoalGuideStep CityStep;
+	if (ResolveOfficeMissionCityStep(CityStep))
+	{
+		return CityStep.Anchor != nullptr;
 	}
 
 	// 드래그/배치 확정 서브페이즈만 자유 조작(게이트 OFF) — 월드로 드래그·카메라 조작이 필요.
@@ -2805,15 +2961,45 @@ bool UMissionManagerSubsystem::IsInputGated() const
 	case EMissionConditionType::RecruitEmployees:
 		// 채용 뒤 모달이 스스로 닫히는 동안은 누를 대상이 없다 ― 구멍 없는 딤으로 화면을 잠그지 않는다
 		return GuidePhase != RecruitGuide::PressCloseRecruit || GetCurrentHighlightTarget() != nullptr;
-	case EMissionConditionType::CollectFirstRevenue:
-		return GuidePhase != CollectGuide::WatchIncome;
 	case EMissionConditionType::LaunchFirstInHouseProject:
-		// 스트립은 누를 수 없는 표시용 위젯 — 게이트를 켜면 개발 중 유일한 선택지인 부스트 도박 모달까지 막혀 타임아웃된다.
+		// 배속 선택과 x2 관찰은 자유 조작으로 둔다.
 		// PickInHouse 도 OFF — 3안 중 무엇을 고를지는 플레이어 몫이라 카드 한 장으로 구멍을 좁히지 않는다.
 		return GuidePhase != InHouseGuide::WatchStrip && GuidePhase != InHouseGuide::PickInHouse;
 	default:
 		return true;
 	}
+}
+
+bool UMissionManagerSubsystem::IsGuideGateBlocking() const
+{
+	return GuideOverlayWidget && GuideOverlayWidget->IsInViewport() && GuideOverlayWidget->IsGateBlocking();
+}
+
+bool UMissionManagerSubsystem::IsLockedUntilTutorialMission(EMissionConditionType TeachingCondition) const
+{
+	const UGameInstance* GI = GetGameInstance();
+	const UTableManagerSubsystem* TableMgr = GI ? GI->GetSubsystem<UTableManagerSubsystem>() : nullptr;
+	if (!HasActiveMission() || !TableMgr || ActiveMissionRow.ConditionType == TeachingCondition)
+	{
+		return false;
+	}
+	TSet<FName> Visited;
+	for (FName MissionID = ActiveMissionRow.NextMissionID; !MissionID.IsNone() && !Visited.Contains(MissionID);)
+	{
+		Visited.Add(MissionID);
+		bool bFound = false;
+		const FMissionTable Mission = TableMgr->GetMissionData(MissionID, bFound);
+		if (!bFound)
+		{
+			return false;
+		}
+		if (Mission.ConditionType == TeachingCondition)
+		{
+			return true;
+		}
+		MissionID = Mission.NextMissionID;
+	}
+	return false;
 }
 
 bool UMissionManagerSubsystem::IsGuideObserveStep() const
@@ -2826,7 +3012,57 @@ bool UMissionManagerSubsystem::IsGuideObserveStep() const
 	{
 		return GetDerivedGuideTargets().bObserve;
 	}
-	return ActiveMissionRow.ConditionType == EMissionConditionType::LaunchFirstInHouseProject && GuidePhase == InHouseGuide::WatchStrip;
+	if (ActiveMissionRow.ConditionType != EMissionConditionType::LaunchFirstInHouseProject || GuidePhase != InHouseGuide::WatchStrip)
+	{
+		return false;
+	}
+	const UOfficeStageProgressManager* Stage = GetWorld() ? GetWorld()->GetSubsystem<UOfficeStageProgressManager>() : nullptr;
+	return !Stage || Stage->GetLifecycle() != EProjectLifecycle::Developing
+		|| !OfficeMainWeak.IsValid() || OfficeMainWeak->GetDevSpeedMultiplier() > 1.5f;
+}
+
+bool UMissionManagerSubsystem::IsGuideExplainStep() const
+{
+	return HasActiveMission() && !bReadyToClaim && !bGuideSuspendedForLaunchReward && !bRecruitmentPresentationActive
+		&& ActiveMissionRow.ConditionType == EMissionConditionType::LaunchFirstInHouseProject
+		&& GuidePhase == InHouseGuide::ExplainExpectations;
+}
+
+void UMissionManagerSubsystem::AdvanceExplainPhase()
+{
+	if (!IsGuideExplainStep() || GetCurrentGuideLine().IsEmpty()) return;
+	FString Reason;
+	const bool bTargetsReady = IsGuideTargetActionable(GetCurrentHighlightTarget(), Reason)
+		&& IsGuideTargetActionable(GetCurrentSecondaryHighlightTarget(), Reason);
+	const int32 NextPhase = InHouseGuide::PhaseAfterExplainTap(GuidePhase, bTargetsReady);
+	if (NextPhase != GuidePhase)
+	{
+		bPitchExpectationsExplained = true;
+		SetGuidePhase(NextPhase);
+	}
+}
+
+bool UMissionManagerSubsystem::IsTutorialSingleDeskStep() const
+{
+	if (HasActiveMission())
+	{
+		return !bReadyToClaim && IsDerivedGuideActive()
+			&& ActiveMissionRow.ConditionType == EMissionConditionType::RecruitGoalDiscipline
+			&& GetDerivedStep().Index == RecruitDisciplineGuide::ConfirmVacantDesk;
+	}
+	const UGoalBoardSubsystem* GoalMgr = GetGameInstance()->GetSubsystem<UGoalBoardSubsystem>();
+	const UTableManagerSubsystem* TableMgr = GetGameInstance()->GetSubsystem<UTableManagerSubsystem>();
+	const FName TrackedID = GoalMgr ? GoalMgr->GetTrackedGoalID() : NAME_None;
+	FGoalTable Row;
+	if (TrackedID.IsNone() || !TableMgr || !TableMgr->GetGoalData(TrackedID, Row))
+	{
+		return false;
+	}
+	const int32 StepIndex = GetTrackedGoalStep().Index;
+	return (Row.ConditionType == EMissionConditionType::RecruitGoalDiscipline && (StepIndex == RecruitDisciplineGuide::PlaceVacantDesk
+			|| StepIndex == RecruitDisciplineGuide::PickVacantDesk || StepIndex == RecruitDisciplineGuide::ConfirmVacantDesk))
+		|| (Row.ConditionType == EMissionConditionType::ReachHQLevel && (StepIndex == GrowthGoalLine::HQPlaceDesk
+			|| StepIndex == GrowthGoalLine::HQPickDesk || StepIndex == GrowthGoalLine::HQConfirmDesk));
 }
 
 UWidget* UMissionManagerSubsystem::GetClaimSpotlightTarget() const
@@ -2851,13 +3087,25 @@ UWidget* UMissionManagerSubsystem::GetClaimSpotlightTarget() const
 
 UWidget* UMissionManagerSubsystem::GetCurrentSecondaryHighlightTarget() const
 {
+	if (IsGuideExplainStep())
+		return PitchBoardWeak.IsValid() ? PitchBoardWeak->GetOperationEstimateWidget() : nullptr;
 	if (!HasActiveMission() || bReadyToClaim || bGuideSuspendedForLaunchReward
 		|| ActiveMissionRow.ConditionType != EMissionConditionType::LaunchFirstInHouseProject
-		|| GuidePhase != InHouseGuide::WatchStrip)
+		|| GuidePhase != InHouseGuide::WatchStrip || !IsGuideObserveStep())
 	{
 		return nullptr;
 	}
 	return OfficeMainWeak.IsValid() ? OfficeMainWeak->GetStripRequirementRowWidget() : nullptr;
+}
+
+UWidget* UMissionManagerSubsystem::GetCurrentGuideTooltipAnchor() const
+{
+	// 비도출 미션(M1~M7 고정 페이즈)은 링 대상 옆에만 말풍선을 붙인다
+	if (!HasActiveMission() || bReadyToClaim || bGuideSuspendedForLaunchReward || !IsDerivedGuideActive())
+	{
+		return nullptr;
+	}
+	return GetDerivedGuideTargets().TooltipAnchor;
 }
 
 UWidget* UMissionManagerSubsystem::GetCurrentHighlightTarget() const
@@ -2870,6 +3118,11 @@ UWidget* UMissionManagerSubsystem::GetCurrentHighlightTarget() const
 	if (IsDerivedGuideActive())
 	{
 		return GetDerivedGuideTargets().Anchor;
+	}
+	FGoalGuideStep CityStep;
+	if (ResolveOfficeMissionCityStep(CityStep))
+	{
+		return CityStep.Anchor;
 	}
 
 	// 벽돌 생산 유도 — 공장 버튼과 인부 추가 슬롯만 링으로 표시한다.
@@ -2947,29 +3200,22 @@ UWidget* UMissionManagerSubsystem::GetCurrentHighlightTarget() const
 	{
 		if (GuidePhase == InHouseGuide::OpenBoard)
 			return OfficeMainWeak.IsValid() ? OfficeMainWeak->GetOpenBoardButtonWidget() : nullptr;
+		if (GuidePhase == InHouseGuide::ExplainExpectations)
+			return PitchBoardWeak.IsValid() ? PitchBoardWeak->GetExpectationWidget() : nullptr;
 		// 앵커는 추천 카드 CTA 하나 — 타일 12칸 중 하나를 지목하면 선택을 대신해 버린다(스펙 §6.3)
 		if (GuidePhase == InHouseGuide::PickInHouse)
 			return PitchBoardWeak.IsValid() ? PitchBoardWeak->GetRecommendCardCtaWidget() : nullptr;
 		if (GuidePhase == InHouseGuide::WatchStrip)
-			return OfficeMainWeak.IsValid() ? OfficeMainWeak->GetStripRequirementRowWidget() : nullptr;
+		{
+			const UOfficeStageProgressManager* Stage = GetWorld() ? GetWorld()->GetSubsystem<UOfficeStageProgressManager>() : nullptr;
+			if (!Stage || Stage->GetLifecycle() != EProjectLifecycle::Developing || !OfficeMainWeak.IsValid()) return nullptr;
+			return OfficeMainWeak->GetDevSpeedMultiplier() > 1.5f
+				? OfficeMainWeak->GetProcessTimeColumnWidget() : OfficeMainWeak->GetStripSpeedButtonWidget();
+		}
 		if (GuidePhase == InHouseGuide::PressLaunch)
 			return LaunchConfirmWeak.IsValid() ? LaunchConfirmWeak->GetConfirmButtonWidget() : nullptr;
 		if (GuidePhase == InHouseGuide::DiscardFailed)
 			return LaunchConfirmWeak.IsValid() ? LaunchConfirmWeak->GetDiscardButtonWidget() : nullptr;
-		return nullptr;
-	}
-
-	// M7 CollectFirstRevenue — p0 사무실 [뒤로] / p1 순차 설명 / p2 수익 관찰(타겟 없음)
-	if (ActiveMissionRow.ConditionType == EMissionConditionType::CollectFirstRevenue)
-	{
-		if (GuidePhase == CollectGuide::ExitOffice)
-			return OfficeLayerWeak.IsValid() ? OfficeLayerWeak->GetBackButtonWidget() : nullptr;
-		if (GuidePhase == CollectGuide::WatchIncome)
-		{
-			UUIManagerSubsystem* UIMgr = GetGameInstance()->GetSubsystem<UUIManagerSubsystem>();
-			UInGameLayerWidget* Layer = UIMgr ? UIMgr->GetInGameLayer() : nullptr;
-			return Layer ? Layer->GetRevenueRateChipWidget() : nullptr;
-		}
 		return nullptr;
 	}
 
@@ -3009,11 +3255,16 @@ AActor* UMissionManagerSubsystem::GetCurrentSpotlightActor() const
 	{
 		return GetDerivedGuideTargets().Spot;
 	}
+	FGoalGuideStep CityStep;
+	if (ResolveOfficeMissionCityStep(CityStep))
+	{
+		return CityStep.Spot;
+	}
 
 	// 자동 생산 관찰과 홀드 학습에서 공장을 밝힌다. 관찰 단계의 손 제스처는 표시하지 않는다.
 	if (ActiveMissionRow.ConditionType == EMissionConditionType::CollectBricks
 		&& (GuidePhase == BrickGuide::ObserveLaborers || GuidePhase == BrickGuide::WatchExpansion
-			|| GuidePhase == BrickGuide::BoostLaborers))
+			|| GuidePhase == BrickGuide::BoostLaborers || GuidePhase == BrickGuide::CollectBricks))
 	{
 		if (!BrickFactoryWeak.IsValid())
 		{
@@ -3044,7 +3295,16 @@ EGestureHintKind UMissionManagerSubsystem::GetCurrentGesture() const
 		{
 			return EGestureHintKind::Drag;
 		}
+		if (Step.Spot && GuideGestureRules::IsFactoryHoldPhase(ActiveMissionRow.ConditionType, Step.Index))
+		{
+			return EGestureHintKind::Hold;
+		}
 		return Step.Spot && !Step.bObserve ? EGestureHintKind::Tap : EGestureHintKind::None;
+	}
+	FGoalGuideStep CityStep;
+	if (ResolveOfficeMissionCityStep(CityStep))
+	{
+		return CityStep.Spot ? EGestureHintKind::Tap : EGestureHintKind::None;
 	}
 	return GuideGestureRules::ResolveGesture(ActiveMissionRow.ConditionType, GuidePhase);
 }
@@ -3052,12 +3312,33 @@ EGestureHintKind UMissionManagerSubsystem::GetCurrentGesture() const
 float UMissionManagerSubsystem::GetGuideDimScale() const
 {
 	if (!HasActiveMission() || bReadyToClaim) return 1.f;
+	if (IsGuideResultScreenShown()) return 0.f;
 	if (IsDerivedGuideActive())
 	{
 		const FGoalGuideStep Step = GetDerivedGuideTargets();
-		return Step.bObserve || FTutorialDerivedMissionRules::IsPlacementConfirmStep(ActiveMissionRow.ConditionType, Step.Index) ? 0.f : 1.f;
+		return GuideGestureRules::ResolveDerivedDimScale(Step.Spot != nullptr
+			&& !FTutorialDerivedMissionRules::IsPlacementConfirmStep(ActiveMissionRow.ConditionType, Step.Index), Step.bObserve);
 	}
 	return GuideGestureRules::ResolveDimScale(ActiveMissionRow.ConditionType, GuidePhase);
+}
+
+bool UMissionManagerSubsystem::IsGuideResultScreenShown() const
+{
+	if (LaunchConfirmWeak.IsValid() && LaunchConfirmWeak->IsActivated()) return true;
+	if (bRecruitmentPresentationActive) return true;
+	if (const UEmployeeGachaPresentationWidget* Card = GachaPresentationWeak.Get())
+	{
+		if (Card->IsInViewport() || Card->GetParent() != nullptr) return true;
+	}
+	if (const UGachaRevealPresentationWidget* Reveal = GachaRevealWeak.Get())
+	{
+		if (Reveal->IsInViewport() || Reveal->GetParent() != nullptr) return true;
+	}
+	const UUIManagerSubsystem* UIMgr = GetGameInstance()->GetSubsystem<UUIManagerSubsystem>();
+	const UUIBase* UIBase = UIMgr ? UIMgr->GetUIBase() : nullptr;
+	const UCommonActivatableWidget* TopPrompt = UIBase ? UIBase->GetActivePromptWidget() : nullptr;
+	return TopPrompt && (TopPrompt->IsA<UProjectReportWidget>() || TopPrompt->IsA<UHQLevelUpCelebrationWidget>()
+		|| IsFullScreenCelebrationPrompt(TopPrompt));
 }
 
 AActor* UMissionManagerSubsystem::GetCurrentGestureAnchorActor() const
@@ -3071,6 +3352,11 @@ AActor* UMissionManagerSubsystem::GetCurrentGestureAnchorActor() const
 			return FindPlacementPreviewActor(GetGameInstance());
 		}
 		return Step.Spot;
+	}
+	FGoalGuideStep CityStep;
+	if (ResolveOfficeMissionCityStep(CityStep))
+	{
+		return CityStep.Spot;
 	}
 	switch (GuideGestureRules::ResolveAnchor(ActiveMissionRow.ConditionType, GuidePhase))
 	{
@@ -3086,156 +3372,6 @@ AActor* UMissionManagerSubsystem::GetCurrentGestureAnchorActor() const
 		return FindPlacementPreviewActor(GetGameInstance());
 	default:
 		return nullptr;
-	}
-}
-
-bool UMissionManagerSubsystem::IsExplainPhaseActive() const
-{
-	return HasActiveMission()
-		&& !bReadyToClaim
-		&& ActiveMissionRow.ConditionType == EMissionConditionType::CollectFirstRevenue
-		&& GuidePhase == CollectGuide::Explain;
-}
-
-bool UMissionManagerSubsystem::IsExplainCameraSettled() const
-{
-	// 카메라를 못 찾으면 기다리지 않는다 ― 못 찾는 상황에서 대기하면 타임아웃까지 화면이 딤인 채 멈춘다
-	const APlayerCamera* Cam = FindPlayerCamera(GetWorld());
-	return Cam == nullptr || Cam->IsFocusVisuallySettled();
-}
-
-bool UMissionManagerSubsystem::GetExplainTargetForStep(int32 Step, UWidget*& OutTarget, FGuideExplainCopy& OutCopy) const
-{
-	OutTarget = nullptr;
-	OutCopy = FGuideExplainCopy();
-
-	if (!IsExplainPhaseActive() || Step < 0 || Step >= ExplainStepCount)
-	{
-		return false;
-	}
-
-	UUIManagerSubsystem* UIMgr = GetGameInstance() ? GetGameInstance()->GetSubsystem<UUIManagerSubsystem>() : nullptr;
-	UInGameLayerWidget* Layer = UIMgr ? UIMgr->GetInGameLayer() : nullptr;
-	ABuildingBaseActor* Building = TutorialFirstBuildingWeak.Get();
-	if (!Layer || !Building)
-	{
-		return false;
-	}
-	const int32 Idx = Building->GetBuildingIndex();
-
-	// 스텝 순서 = 카피 순서. 한 번에 한 장만 뜨므로 방향이 서로 충돌하지 않는다
-	UWidget* const StepTargets[ExplainStepCount] = {
-		Layer->GetRevenueRateChipWidget(),
-		Layer->GetVaultGaugeWidgetForBuilding(Idx),
-	};
-	if (!ActiveMissionRow.ExplainLines.IsValidIndex(Step)
-		|| ActiveMissionRow.ExplainLines[Step].IsEmpty())
-	{
-		return false;
-	}
-
-	// 이 스텝 하나만 본다 — 둘을 한꺼번에 요구하면 Bar 하나가 없을 때 수입 설명까지 못 뜬다.
-	FString Reason;
-	if (!IsGuideTargetActionable(StepTargets[Step], Reason))
-	{
-		// 어느 스텝에서 막혔는지가 다음 진단의 출발점이다. 매 틱 찍으면 로그가 잠기므로 사유가 바뀔 때만 남긴다
-		static FString LastExplainTargetReason;
-		const FString Line = FString::Printf(TEXT("스텝 %d/%d X(%s)"), Step + 1, ExplainStepCount, *Reason);
-		if (Line != LastExplainTargetReason)
-		{
-			LastExplainTargetReason = Line;
-			UE_LOG(LogTemp, Log, TEXT("[MissionManager] 설명 타겟 미해결: %s"), *Line);
-		}
-		return false;
-	}
-
-	OutTarget = StepTargets[Step];
-	OutCopy.Body = ActiveMissionRow.ExplainLines[Step];
-	OutCopy.Dir = Step == 0 ? EGuideTooltipDir::Up : EGuideTooltipDir::Right;
-	return true;
-}
-
-void UMissionManagerSubsystem::AdvanceExplainPhase(bool bWaitForNextTarget)
-{
-	if (!IsExplainPhaseActive() || bExplainAdvancePending)
-	{
-		return;
-	}
-
-	const int32 NextStep = ResolveNextExplainStep(ExplainStep, ExplainStepCount);
-	if (!bWaitForNextTarget && NextStep != INDEX_NONE)
-	{
-		ExplainStep = NextStep;
-		return;
-	}
-	UWidget* NextTarget = nullptr;
-	FGuideExplainCopy NextCopy;
-	const bool bNextTargetReady = NextStep != INDEX_NONE
-		&& GetExplainTargetForStep(NextStep, NextTarget, NextCopy);
-
-	switch (ResolveGuideExplainAdvanceAction(ExplainStep, ExplainStepCount, bNextTargetReady))
-	{
-	case EGuideExplainAdvanceAction::FinishExplainPhase:
-		SetGuidePhase(CollectGuide::WatchIncome);
-		return;
-	case EGuideExplainAdvanceAction::CommitNextStep:
-		ExplainStep = NextStep;
-		return;
-	case EGuideExplainAdvanceAction::WaitForNextTarget:
-		bExplainAdvancePending = true;
-		ExplainAdvancePendingAt = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
-		return;
-	default:
-		return;
-	}
-}
-
-void UMissionManagerSubsystem::ResolvePendingExplainAdvance(float TimeoutSeconds)
-{
-	if (!bExplainAdvancePending)
-	{
-		return;
-	}
-	if (!IsExplainPhaseActive())
-	{
-		bExplainAdvancePending = false;
-		ExplainAdvancePendingAt = 0.0;
-		return;
-	}
-
-	const int32 NextStep = ResolveNextExplainStep(ExplainStep, ExplainStepCount);
-	UWidget* NextTarget = nullptr;
-	FGuideExplainCopy NextCopy;
-	const bool bNextTargetReady = NextStep != INDEX_NONE
-		&& GetExplainTargetForStep(NextStep, NextTarget, NextCopy);
-	if (ResolveGuideExplainAdvanceAction(ExplainStep, ExplainStepCount, bNextTargetReady)
-		== EGuideExplainAdvanceAction::CommitNextStep)
-	{
-		ExplainStep = NextStep;
-		bExplainAdvancePending = false;
-		ExplainAdvancePendingAt = 0.0;
-		return;
-	}
-
-	const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : ExplainAdvancePendingAt;
-	if (Now - ExplainAdvancePendingAt < TimeoutSeconds)
-	{
-		return;
-	}
-
-	UE_LOG(LogTemp, Warning,
-		TEXT("[MissionGuide] 다음 설명 타겟이 %.0f초간 준비되지 않아 해당 설명을 자동 통과합니다(스텝 %d)."),
-		TimeoutSeconds, NextStep + 1);
-	bExplainAdvancePending = false;
-	ExplainAdvancePendingAt = 0.0;
-	const int32 StepAfterSkipped = ResolveNextExplainStep(NextStep, ExplainStepCount);
-	if (StepAfterSkipped == INDEX_NONE)
-	{
-		SetGuidePhase(CollectGuide::WatchIncome);
-	}
-	else
-	{
-		ExplainStep = StepAfterSkipped;
 	}
 }
 
@@ -3281,7 +3417,60 @@ ABuildingBaseActor* UMissionManagerSubsystem::PickGuideBuilding() const
 	return EntityMgr->GetBuildingByIndex(LastIdx);
 }
 
-// ===== 도출형 튜토리얼 (M8~M31) =====
+bool UMissionManagerSubsystem::ResolveOfficeMissionCityStep(FGoalGuideStep& OutStep) const
+{
+	OutStep = FGoalGuideStep();
+	if (!HasActiveMission() || bReadyToClaim || bGuideSuspendedForLaunchReward || IsDerivedGuideActive())
+	{
+		return false;
+	}
+	const EMissionConditionType Condition = ActiveMissionRow.ConditionType;
+	if (Condition != EMissionConditionType::PlaceDesks && Condition != EMissionConditionType::RecruitEmployees
+		&& Condition != EMissionConditionType::LaunchFirstInHouseProject)
+	{
+		return false;
+	}
+	// 부팅은 늘 도시라 재접속·개발 관찰 중 이탈이면 여기로 온다 ― 이 걸음이 없으면 대상이 사무실 위젯뿐이라 안내가 끊긴다
+	const UCGGameInstance* CGInstance = Cast<UCGGameInstance>(GetGameInstance());
+	const UWorld* CurWorld = GetWorld();
+	if (!CGInstance || CGInstance->IsInOfficeMap() || !CurWorld || !CurWorld->GetMapName().Contains(TEXT("MainMap")))
+	{
+		return false;
+	}
+
+	ABuildingBaseActor* Company = TutorialFirstBuildingWeak.Get();
+	if (!Company)
+	{
+		Company = PickGuideBuilding();
+	}
+	if (!Company)
+	{
+		Company = FindTutorialCompanyActor(GetTutorialCompanyIndex());
+	}
+	UBuildingManagePanelWidget* Manage = ManagePanelWeak.Get();
+	if (Manage && !Manage->IsActivated())
+	{
+		Manage = nullptr;
+	}
+
+	if (Manage && Company && Manage->GetTargetBuilding() != Company)
+	{
+		OutStep.Anchor = Manage->GetCloseButtonWidget();
+	}
+	else if (Manage)
+	{
+		OutStep.Index = EnterOfficeGuide::PressEnter;
+		OutStep.Anchor = Manage->GetEnterOfficeButtonWidget();
+	}
+	else
+	{
+		OutStep.Index = EnterOfficeGuide::ClickBuilding;
+		OutStep.Spot = Company;
+	}
+	return true;
+}
+
+// ===== 도출형 튜토리얼 =====
 
 int32 UMissionManagerSubsystem::GetTutorialCompanyIndex(int32 Order) const
 {
@@ -3385,7 +3574,49 @@ FGoalGuideStep UMissionManagerSubsystem::GetDerivedGuideTargets() const
 	{
 		return FGoalGuideStep();
 	}
-	return GetDerivedStep();
+	return GetPaintPassDerivedStep();
+}
+
+FGoalGuideStep UMissionManagerSubsystem::GetPaintPassDerivedStep() const
+{
+	if (OpenPaintPass == 0)
+	{
+		return GetDerivedStep();
+	}
+	FDerivedStepCache& Cache = DerivedStepCache;
+	// 그사이 사라진 대상을 든 걸음은 다시 구한다 ― 약참조가 끊겼으면 원시 포인터를 넘기지 않는다
+	auto IsTargetAlive = [](const UObject* Raw, const auto& Weak) { return !Raw || Weak.IsValid(); };
+	const bool bReuse = Cache.PaintPass == OpenPaintPass && Cache.World.Get() == GetWorld()
+		&& Cache.MissionID == ActiveMissionID && Cache.Phase == GuidePhase
+		&& Cache.LatchCount == DerivedMissionLatches.Num()
+		&& IsTargetAlive(Cache.Step.Anchor, Cache.Anchor) && IsTargetAlive(Cache.Step.TooltipAnchor, Cache.TooltipAnchor)
+		&& IsTargetAlive(Cache.Step.Spot, Cache.Spot) && IsTargetAlive(Cache.Step.CameraFocus, Cache.CameraFocus);
+	if (!bReuse)
+	{
+		Cache.Step = GetDerivedStep();
+		Cache.Anchor = Cache.Step.Anchor;
+		Cache.TooltipAnchor = Cache.Step.TooltipAnchor;
+		Cache.Spot = Cache.Step.Spot;
+		Cache.CameraFocus = Cache.Step.CameraFocus;
+		Cache.World = GetWorld();
+		Cache.MissionID = ActiveMissionID;
+		Cache.Phase = GuidePhase;
+		Cache.LatchCount = DerivedMissionLatches.Num();
+		Cache.PaintPass = OpenPaintPass;
+	}
+	return Cache.Step;
+}
+
+void UMissionManagerSubsystem::HandleSlatePreTick(float /*DeltaTime*/)
+{
+	OpenPaintPass = ++PaintPassSerial;
+	// 같은 프레임이라도 월드 틱(0.25초 폴)은 입력 처리보다 먼저 돈다 ― 그때 구한 추적 목표 걸음은 방금 누른 화면을 모르므로 그리기 구간에서 다시 구한다
+	TrackedStepCache.Frame = MAX_uint64;
+}
+
+void UMissionManagerSubsystem::HandleSlatePostTick(float /*DeltaTime*/)
+{
+	OpenPaintPass = 0;
 }
 
 bool UMissionManagerSubsystem::IsPanelIntroPlaying() const
@@ -3425,22 +3656,21 @@ void UMissionManagerSubsystem::AddDerivedLatch(const TCHAR* LatchName)
 	}
 }
 
-void UMissionManagerSubsystem::HandlePanelIntroCompleted(FName PanelKey)
-{
-	if (!IsDerivedGuideActive() || bReadyToClaim)
-	{
-		return;
-	}
-	if (const TCHAR* Latch = FTutorialDerivedMissionRules::ResolveIntroLatch(ActiveMissionRow.ConditionType, PanelKey))
-	{
-		AddDerivedLatch(Latch);
-		EvaluateDerivedMissionCompletion();
-	}
-}
-
 void UMissionManagerSubsystem::PollDerivedGuide()
 {
 	const FGoalGuideStep Step = GetDerivedStep();
+	if (GetActiveConditionType() == EMissionConditionType::AcquireFirstCompany
+		&& Step.Index == AcquireGuide::PickMapCompany)
+	{
+		const UUIManagerSubsystem* UIManager = GetGameInstance()->GetSubsystem<UUIManagerSubsystem>();
+		const UUIBase* UIBase = UIManager ? UIManager->GetUIBase() : nullptr;
+		UCityMapPanelWidget* MapPanel = UIBase ? Cast<UCityMapPanelWidget>(UIBase->GetActivePromptWidget()) : nullptr;
+		const UCityAcquisitionManager* Acquisitions = GetWorld() ? GetWorld()->GetSubsystem<UCityAcquisitionManager>() : nullptr;
+		if (MapPanel && Acquisitions)
+		{
+			MapPanel->ScrollCompanyIntoView(Acquisitions->ResolveTutorialAcquireTargetKey(ActiveMissionRow.TutorialAcquireCompanyKey));
+		}
+	}
 	if (UScrollBox* Scroll = FindGuideScrollBox(Step.Anchor))
 	{
 		Scroll->ScrollWidgetIntoView(Step.Anchor, true, EDescendantScrollDestination::IntoView);
@@ -3450,112 +3680,107 @@ void UMissionManagerSubsystem::PollDerivedGuide()
 	{
 		SetGuidePhase(Step.Index);
 	}
-	// 인수할 회사·철거한 부지는 첫 화면 밖에 있다 — 셰브론만 보고 찾아가게 두지 않고 대상이 바뀔 때 한 번 데려간다
-	if (Step.Spot != DerivedFocusedSpotWeak.Get())
+	// 인수할 회사·철거한 부지는 첫 화면 밖에 있다 — 셰브론만 보고 찾아가게 두지 않고 대상이 바뀔 때 한 번 데려간다.
+	// 공장은 대개 이미 보이는 자리라 화면 밖일 때만 옮긴다
+	if (Step.bKeepCamera)
 	{
-		const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
-		if (Step.Spot != DerivedPendingSpotWeak.Get())
-		{
-			DerivedPendingSpotWeak = Step.Spot;
-			DerivedSpotSeenAt = Now;
-		}
-		const bool bLoadingShown = IsMoviePlayerEnabled() && GetMoviePlayer()->IsMovieCurrentlyPlaying();
-		if (bLoadingShown)
-		{
-			DerivedSpotSeenAt = Now;
-		}
-		APlayerCamera* Camera = IsValid(Step.Spot) && !bLoadingShown && Now - DerivedSpotSeenAt >= 0.5
-			? FindPlayerCamera(GetWorld()) : nullptr;
-		if (!Step.Spot || Camera)
-		{
-			DerivedFocusedSpotWeak = Step.Spot;
-			if (Camera)
-			{
-				Camera->FocusOnActor(Step.Spot, 0.5f, false);
-			}
-		}
+		// 방금 본 변화의 결과만 짚는 걸음 — 카메라를 당기면 그 변화가 화면에서 멀어진다
+	}
+	else if (!Step.Spot && Step.CameraFocus)
+	{
+		FocusGuideSpotOnce(Step.CameraFocus);
+	}
+	else
+	{
+		FocusGuideSpotOnce(Step.Spot, Cast<ABrickFactory>(Step.Spot) != nullptr);
 	}
 	UpdateDerivedPresentation(Step);
 	EvaluateDerivedMissionCompletion();
 }
 
+void UMissionManagerSubsystem::FocusGuideSpotOnce(AActor* Spot, bool bOnlyIfOffscreen, bool bImmediate)
+{
+	if (!IsValid(Spot))
+	{
+		DerivedFocusedSpotWeak.Reset();
+		DerivedPendingSpotWeak.Reset();
+		DerivedSpotSeenAt = -1.0;
+		return;
+	}
+	if (Spot == DerivedFocusedSpotWeak.Get())
+	{
+		return;
+	}
+	const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+	if (Spot != DerivedPendingSpotWeak.Get())
+	{
+		DerivedPendingSpotWeak = Spot;
+		DerivedSpotSeenAt = Now;
+	}
+	const bool bLoadingShown = IsMoviePlayerEnabled() && GetMoviePlayer()->IsMovieCurrentlyPlaying();
+	if (bLoadingShown)
+	{
+		DerivedSpotSeenAt = Now;
+	}
+	// 시작 구도를 기다리는 0.5초는 다음 폴이 다시 불러야 지난다 ― 플레이어가 고른 안내는 기다리지 않는다(로딩 화면만 미룬다)
+	const bool bSpotSettled = bImmediate || Now - DerivedSpotSeenAt >= 0.5;
+	APlayerCamera* Camera = !bLoadingShown && bSpotSettled
+		? FindPlayerCamera(GetWorld()) : nullptr;
+	if (!Camera)
+	{
+		return;
+	}
+	if (bOnlyIfOffscreen)
+	{
+		APlayerController* GuideController = GetWorld()->GetFirstPlayerController();
+		int32 ViewportWidth = 0;
+		int32 ViewportHeight = 0;
+		if (!GuideController) { return; }
+		GuideController->GetViewportSize(ViewportWidth, ViewportHeight);
+		if (ViewportWidth <= 0 || ViewportHeight <= 0) { return; }
+		FVector GuideOrigin;
+		FVector GuideExtent;
+		Spot->GetActorBounds(false, GuideOrigin, GuideExtent);
+		if (const ABuildingBaseActor* GuideBuilding = Cast<ABuildingBaseActor>(Spot))
+		{
+			const FBox GuideBounds = GuideBuilding->GetBuildingWorldBounds();
+			if (GuideBounds.IsValid) { GuideOrigin = GuideBounds.GetCenter(); }
+		}
+		FVector2D ScreenPosition;
+		if (GuideController->ProjectWorldLocationToScreen(GuideOrigin, ScreenPosition, true)
+			&& ScreenPosition.X >= 0.0 && ScreenPosition.X < ViewportWidth
+			&& ScreenPosition.Y >= 0.0 && ScreenPosition.Y < ViewportHeight)
+		{
+			// 이미 보이는 대상도 처리한 것으로 남겨 수동 이동 뒤 다시 카메라를 끌어오지 않는다
+			DerivedFocusedSpotWeak = Spot;
+			return;
+		}
+	}
+	DerivedFocusedSpotWeak = Spot;
+	// 공장은 시작 구도와 같은 저작 거리로 — 높이 기반 구도는 공장 부속 범위에 따라 도시 끝까지 물러난다
+	const ABrickFactory* SpotFactory = Cast<ABrickFactory>(Spot);
+	Camera->FocusOnActor(Spot, 0.5f, false, SpotFactory ? SpotFactory->GetCameraFocusDistanceCm() : 0.f);
+}
+
 void UMissionManagerSubsystem::UpdateDerivedPresentation(const FGoalGuideStep& Step)
 {
-	UWorld* CurWorld = GetWorld();
-	const double Now = CurWorld ? CurWorld->GetTimeSeconds() : 0.0;
-
-	// 설명 패널이 닫혔으면 다시 열 때 코치마크를 처음부터 띄울 수 있게 기록을 지운다
-	const UCommonActivatableWidget* IntroPanel = Cast<UCommonActivatableWidget>(DerivedIntroPanelWeak.Get());
-	if (!IntroPanel || !IntroPanel->IsActivated())
-	{
-		DerivedIntroPanelWeak.Reset();
-	}
-
-	UUIManagerSubsystem* UIMgr = GetGameInstance()->GetSubsystem<UUIManagerSubsystem>();
-	UUIBase* UIBase = UIMgr ? UIMgr->GetUIBase() : nullptr;
-	UCommonActivatableWidget* TopPrompt = UIBase ? UIBase->GetActivePromptWidget() : nullptr;
-
-	// 설명 걸음에 들어오면 패널 코치마크를 한 번 띄운다. 기록 없이 끝나면(앵커 누락 등) 같은 패널에 무한 재생하지 않고 통과시킨다
-	// 보상 띠가 지나가는 동안 코치마크를 시작하면 첫 장이 띠 밑에서 지나간다 ― 띠가 걷힌 뒤 시작한다
-	const bool bRewardToastShown = UIMgr && UIMgr->IsRewardToastShown();
-	auto PlayIntroOnce = [this, bRewardToastShown](auto* Panel, const TCHAR* Latch)
-	{
-		if (!Panel || !Panel->IsActivated() || HasDerivedLatch(Latch) || Panel->IsPanelIntroPlaying() || bRewardToastShown)
-		{
-			return;
-		}
-		if (DerivedIntroPanelWeak.Get() == Panel)
-		{
-			UE_LOG(LogTemp, Warning, TEXT("[MissionGuide] 설명 코치마크가 완료 기록 없이 끝났습니다 ― %s %s 걸음을 통과로 처리합니다"),
-				*ActiveMissionID.ToString(), Latch);
-			AddDerivedLatch(Latch);
-			return;
-		}
-		DerivedIntroPanelWeak = Panel;
-		if (!Panel->PlayPanelIntro())
-		{
-			UE_LOG(LogTemp, Warning, TEXT("[MissionGuide] 설명 코치마크를 시작하지 못했습니다(DT_PanelIntro 확인) ― %s %s 걸음을 통과로 처리합니다"),
-				*ActiveMissionID.ToString(), Latch);
-			AddDerivedLatch(Latch);
-		}
-	};
-
 	switch (ActiveMissionRow.ConditionType)
 	{
-	case EMissionConditionType::ExplainPlot:
-	{
-		// 철거한 회사가 있던 부지의 구매 창을 일정 시간 읽어야 설명을 본 것으로 친다
-		ACityPlotActor* Plot = FindTutorialClearedPlot(CurWorld);
-		// 「이 땅의 회사를 모두 비우면」이 어느 땅인지 보이게 설명 내내 부지 바닥을 밝혀 둔다
-		if (Plot)
+	case EMissionConditionType::AcquireFirstPlot:
+		// 어느 땅을 사는지 보이게 살 때까지 부지 바닥을 밝혀 둔다
+		if (Step.Index == PlotPurchaseGuide::TapPlot || Step.Index == PlotPurchaseGuide::PressPurchase)
 		{
-			Plot->HoldSelectionHighlight();
-		}
-		if (!Plot || !Plot->IsPurchaseDialogOpen())
-		{
-			DerivedPlotDialogOpenedAt = -1.0;
-			break;
-		}
-		if (DerivedPlotDialogOpenedAt < 0.0)
-		{
-			DerivedPlotDialogOpenedAt = Now;
-		}
-		if (FTutorialDerivedMissionRules::ShouldLatchPlotExplain(DerivedPlotDialogOpenedAt, Now))
-		{
-			AddDerivedLatch(TutorialDerivedLatch::PlotDialogSeen);
-		}
-		break;
-	}
-	case EMissionConditionType::ReachHQLevel:
-		if (Step.Index == HQLevelUpGuide::Explain)
-		{
-			PlayIntroOnce(Cast<UHQManagePanelWidget>(TopPrompt), TutorialDerivedLatch::HQIntroDone);
+			if (ACityPlotActor* Plot = ResolveTutorialPlotPurchaseTarget(GetWorld(), ActiveMissionRow.TutorialAcquireCompanyKey).TargetPlot)
+			{
+				Plot->HoldSelectionHighlight();
+			}
 		}
 		break;
 	case EMissionConditionType::MenuTour:
-		if (Step.Index == MenuTourGuide::ExplainMenu)
+		// 메뉴를 한 번 연 뒤 닫으면 끝난다 ― 연 사실을 남겨 두어야 닫힌 화면이 「다시 열기」 걸음으로 돌아가지 않는다
+		if (Step.Index == MenuTourGuide::CloseMenu && !HasDerivedLatch(TutorialDerivedLatch::MenuSeen))
 		{
-			PlayIntroOnce(Cast<UMenuPanelWidget>(TopPrompt), TutorialDerivedLatch::MenuIntroDone);
+			AddDerivedLatch(TutorialDerivedLatch::MenuSeen);
 		}
 		break;
 	default:
@@ -3647,9 +3872,8 @@ bool UMissionManagerSubsystem::IsDerivedMissionConditionMet() const
 		const int32 FloorLevel = CompanyActor
 			? CompanyActor->GetEnhancementLevel(EBuildingEnhancementType::BuildingFloor)
 			: (CompanySave ? CompanySave->BuildingData.Body_Module_Copies : 0);
-		const UBuildingManagePanelWidget* Manage = ManagePanelWeak.Get();
-		return FTutorialDerivedMissionRules::IsFloorRaiseDone(
-			FloorLevel, Amount, DerivedFloorSignalAt, Now, Manage && Manage->IsActivated());
+		return FloorLevel >= Target && FTutorialDerivedMissionRules::HasPresentationElapsed(
+			DerivedFloorSignalAt, Now, FTutorialDerivedMissionRules::FloorRaiseWatchSeconds);
 	}
 	case EMissionConditionType::EnhanceBuildingStat:
 	{
@@ -3836,10 +4060,14 @@ bool UMissionManagerSubsystem::IsDerivedMissionConditionMet() const
 	case EMissionConditionType::DemolishFirstCompany:
 		return FTutorialDerivedMissionRules::IsDemolishDone(
 			HasCityCompanyInState(CurWorld, Save, EAcqState::Cleared), DerivedDemolishSignalAt, Now);
-	case EMissionConditionType::ExplainPlot:
-		// 열람 시각은 창이 닫히면 -1 로 돌아간다 — 다 읽고 닫았을 때 끝난다
-		return FTutorialDerivedMissionRules::IsPlotExplainDone(
-			HasDerivedLatch(TutorialDerivedLatch::PlotDialogSeen), DerivedPlotDialogOpenedAt >= 0.0);
+	case EMissionConditionType::AcquireFirstPlot:
+	{
+		const FTutorialPlotPurchaseTarget Plots = ResolveTutorialPlotPurchaseTarget(CurWorld, ActiveMissionRow.TutorialAcquireCompanyKey);
+		// 철거한 부지가 이 맵에 실재하는데 그곳도 다른 곳도 살 수 없으면 기다리지 않는다 ― 액터가 없는 맵은 판단하지 않는다
+		return FTutorialDerivedMissionRules::IsPlotPurchaseDone(Plots.ClearedPlot && Plots.ClearedPlot->IsOwned(),
+			HasDerivedLatch(TutorialDerivedLatch::PlotPurchased), Plots.ClearedPlot && !Plots.TargetPlot,
+			DerivedPlotOwnedSignalAt, Now);
+	}
 	case EMissionConditionType::ReachHQLevel:
 	{
 		// 축하 창을 닫을 때까지 머문다 ― 다음 미션이 「먼저 이 창을 닫아요」로 해금 소식을 덮지 않게
@@ -3855,8 +4083,27 @@ bool UMissionManagerSubsystem::IsDerivedMissionConditionMet() const
 		UUIBase* UIBase = UIMgr ? UIMgr->GetUIBase() : nullptr;
 		UCommonActivatableWidget* TopPrompt = UIBase ? UIBase->GetActivePromptWidget() : nullptr;
 		return FTutorialDerivedMissionRules::IsMenuTourDone(
-			HasDerivedLatch(TutorialDerivedLatch::MenuIntroDone),
+			HasDerivedLatch(TutorialDerivedLatch::MenuSeen),
 			TopPrompt != nullptr);
+	}
+	case EMissionConditionType::AccelerateOperation:
+	{
+		const UProjectOperationManager* Operations = GI ? GI->GetSubsystem<UProjectOperationManager>() : nullptr;
+		const bool bStillOperating = !Operations || CompanyIndex == INDEX_NONE || Operations->HasActiveOperation(CompanyIndex);
+		// 그 회사 사무실이면 결산을 닫을 때까지 머문다. 밖에서 끝났으면 결산은 다음 입장 때 흐름 밖 창으로 뜬다
+		const UOfficeStageProgressManager* Stage = LiveOffice ? CurWorld->GetSubsystem<UOfficeStageProgressManager>() : nullptr;
+		return FTutorialDerivedMissionRules::IsOperationWrapUpDone(bStillOperating,
+			Stage && Stage->GetLifecycle() == EProjectLifecycle::ReportPending);
+	}
+	case EMissionConditionType::ReinvestFactory:
+	{
+		if (!BrickFactoryWeak.IsValid() && CurWorld && !(CGInstance && CGInstance->IsInOfficeMap()))
+		{
+			BrickFactoryWeak = UGameplayStatics::GetActorOfClass(CurWorld, ABrickFactory::StaticClass());
+		}
+		const UResourceItemManager* ReinvestResources = GetGameInstance()->GetSubsystem<UResourceItemManager>();
+		return ReinvestResources && FTutorialDerivedMissionRules::IsFactoryReinvested(
+			ReinvestResources->GetResourceAmount(EResourceType::Brick), Amount, FactoryPanelWeak.IsValid());
 	}
 	default:
 		return false;
@@ -3876,6 +4123,17 @@ bool UMissionManagerSubsystem::IsDerivedShortfallStep(const FGoalGuideStep& Step
 	// 레이아웃 전 1프레임(ZeroSize)은 부족이 아니다 — 꺼진 버튼만 부족으로 읽는다
 	FString Reason;
 	return !IsGuideTargetActionable(Step.Anchor, Reason) && Reason == TEXT("Disabled");
+}
+
+bool UMissionManagerSubsystem::IsGuideShortfallStep() const
+{
+	// GetCurrentGuideLine 이 부족 문구를 고르는 조건과 같다(그 함수의 앞선 조기 반환은 도출형에서 이 조건과 겹치지 않는다)
+	if (!HasActiveMission() || bReadyToClaim || bGuideSuspendedForLaunchReward || bRecruitmentPresentationActive
+		|| !IsDerivedGuideActive() || ActiveMissionRow.ShortfallLine.IsEmpty())
+	{
+		return false;
+	}
+	return IsDerivedShortfallStep(GetDerivedGuideTargets());
 }
 
 void UMissionManagerSubsystem::SeedDerivedJumpPrereqs(FName TargetMissionID)
@@ -4034,7 +4292,42 @@ int32 ResolveRaiseFloorStep(bool bInOffice, bool bManagePanelOpen, bool bEnhance
 }
 }
 
+namespace
+{
+	UWidget* FindGrowthPanelCloseButton(const UCommonActivatableWidget* Panel);
+	const FGoalTable* ResolveHQIncomeGuide(const UCGGameInstance* GI, FContentGuideSpec& IncomeSpec,
+		bool bCostShortfall = false, FName* OutCopyGoalID = nullptr);
+}
+
 FGoalGuideStep UMissionManagerSubsystem::GetTrackedGoalStep() const
+{
+	const UGoalBoardSubsystem* CacheGoals = GetGameInstance()->GetSubsystem<UGoalBoardSubsystem>();
+	const FName CacheTrackedID = CacheGoals ? CacheGoals->GetTrackedGoalID() : NAME_None;
+	FTrackedGoalStepCache& Cache = TrackedStepCache;
+	// 그사이 사라진 대상을 든 걸음은 다시 구한다 ― 약참조가 끊겼으면 원시 포인터를 넘기지 않는다
+	auto IsTargetAlive = [](const UObject* Raw, const auto& Weak) { return !Raw || Weak.IsValid(); };
+	const bool bReuse = Cache.Frame == GFrameCounter && Cache.World.Get() == GetWorld()
+		&& Cache.TrackedID == CacheTrackedID && Cache.ReturnGuideID == ReadyGoalCloseGuideID
+		&& Cache.bRecruitmentPresentation == bRecruitmentPresentationActive
+		&& IsTargetAlive(Cache.Step.Anchor, Cache.Anchor) && IsTargetAlive(Cache.Step.TooltipAnchor, Cache.TooltipAnchor)
+		&& IsTargetAlive(Cache.Step.Spot, Cache.Spot) && IsTargetAlive(Cache.Step.CameraFocus, Cache.CameraFocus);
+	if (!bReuse)
+	{
+		Cache.Step = ResolveTrackedGoalStep();
+		Cache.Anchor = Cache.Step.Anchor;
+		Cache.TooltipAnchor = Cache.Step.TooltipAnchor;
+		Cache.Spot = Cache.Step.Spot;
+		Cache.CameraFocus = Cache.Step.CameraFocus;
+		Cache.World = GetWorld();
+		Cache.TrackedID = CacheTrackedID;
+		Cache.ReturnGuideID = ReadyGoalCloseGuideID;
+		Cache.bRecruitmentPresentation = bRecruitmentPresentationActive;
+		Cache.Frame = GFrameCounter;
+	}
+	return Cache.Step;
+}
+
+FGoalGuideStep UMissionManagerSubsystem::ResolveTrackedGoalStep() const
 {
 	FGoalGuideStep Step;
 
@@ -4046,14 +4339,37 @@ FGoalGuideStep UMissionManagerSubsystem::GetTrackedGoalStep() const
 		return Step;
 	}
 	const FName TrackedID = GoalMgr->GetTrackedGoalID();
-	FGoalTable Row;
-	if (TrackedID.IsNone() || !TableMgr->GetGoalData(TrackedID, Row))
+	if (TrackedID.IsNone())
 	{
+		GoalMoneyRecoveryID = NAME_None;
+		GoalMoneyRecoveryCost = 0;
+	}
+	const FName GuideID = TrackedID.IsNone() ? ReadyGoalCloseGuideID : TrackedID;
+	FGoalTable Row;
+	if (GuideID.IsNone() || !TableMgr->GetGoalData(GuideID, Row))
+	{
+		GoalMoneyRecoveryID = NAME_None;
+		GoalMoneyRecoveryCost = 0;
 		return Step;
 	}
-	const EGoalState GoalState = GoalMgr->GetGoalState(TrackedID, Row);
-	if (GoalState != EGoalState::InProgress)
+	const EGoalState GoalState = GoalMgr->GetGoalState(GuideID, Row);
+	if (TrackedID.IsNone() && GoalState == EGoalState::ReadyToClaim
+		&& GoalMgr->GetRecommendedGoalID() == GuideID)
 	{
+		const UUIManagerSubsystem* ReturnUI = GetGameInstance()->GetSubsystem<UUIManagerSubsystem>();
+		const UUIBase* ReturnBase = ReturnUI ? ReturnUI->GetUIBase() : nullptr;
+		const UWorldMapPanelWidget* ReturnMap = ReturnBase ? Cast<UWorldMapPanelWidget>(ReturnBase->GetActivePromptWidget()) : nullptr;
+		if (ReturnMap)
+		{
+			const UCommonActivatableWidget* ReturnDrawer = ReturnMap->GetActiveDrawerWidget();
+			Step.Anchor = FindGrowthPanelCloseButton(ReturnDrawer ? ReturnDrawer : ReturnMap);
+		}
+		return Step;
+	}
+	if (TrackedID.IsNone() || GoalState != EGoalState::InProgress)
+	{
+		GoalMoneyRecoveryID = NAME_None;
+		GoalMoneyRecoveryCost = 0;
 		return Step;
 	}
 
@@ -4064,7 +4380,32 @@ FGoalGuideStep UMissionManagerSubsystem::GetTrackedGoalStep() const
 	Spec.Discipline = Row.RequiredDiscipline;
 	Spec.TargetProjectIndex = Row.TargetProjectIndex;
 	Spec.Industry = Row.CompanyType;
-	return ResolveContentStep(Spec);
+	Step = ResolveContentStep(Spec);
+	const UResourceItemManager* MoneyResources = GI->GetSubsystem<UResourceItemManager>();
+	const int64 CurrentMoney = MoneyResources ? MoneyResources->GetResourceAmount(EResourceType::Money) : 0;
+	if (GoalMoneyRecoveryID != TrackedID)
+	{
+		GoalMoneyRecoveryID = TrackedID;
+		GoalMoneyRecoveryCost = 0;
+	}
+	const UCostActionButtonWidget* MoneyButton = Cast<UCostActionButtonWidget>(Step.Anchor);
+	if (MoneyButton && MoneyButton->GetCurrentCostResource() != EResourceType::Money) { MoneyButton = nullptr; }
+	const int64 ObservedMoneyCost = MoneyButton && (GoalMoneyRecoveryCost > 0
+		|| GetGuideCostShortfall(Step.Anchor) == EResourceType::Money) ? MoneyButton->GetCurrentCost() : 0;
+	GoalMoneyRecoveryCost = CGRGoalGuideStep::ResolveMoneyRecoveryTarget(GoalMoneyRecoveryCost, ObservedMoneyCost, CurrentMoney);
+	if (GoalMoneyRecoveryCost > 0 && Spec.Condition != EMissionConditionType::LaunchGoalProject)
+	{
+		FContentGuideSpec IncomeSpec;
+		FName IncomeCopyID;
+		if (ResolveHQIncomeGuide(GI, IncomeSpec, true, &IncomeCopyID))
+		{
+			Step = ResolveContentStep(IncomeSpec);
+			Step.CopyGoalID = IncomeCopyID;
+		}
+	}
+	// 채용 연출이 입력과 안내를 가리는 동안 다음 버튼은 누를 곳이 아니라 기다릴 기준점이다
+	Step.bObserve |= bRecruitmentPresentationActive;
+	return Step;
 }
 
 namespace
@@ -4077,9 +4418,10 @@ namespace
 		if (Prompt->IsA<UEquipmentGachaPanelWidget>()) return EGuidePromptKind::EquipmentGacha;
 		if (Prompt->IsA<UBuildModalWidget>()) return EGuidePromptKind::BuildModal;
 		if (Prompt->IsA<UCityCompanyInfoWidget>()) return EGuidePromptKind::CompanyInfo;
+		if (Prompt->IsA<UCityMapPanelWidget>()) return EGuidePromptKind::CityMap;
 		if (Prompt->IsA<UConfirmCancelWidget>()) return EGuidePromptKind::ConfirmCancel;
 		if (Prompt->IsA<UHQManagePanelWidget>()) return EGuidePromptKind::HQPanel;
-		if (Prompt->IsA<UHQLevelUpCelebrationWidget>()) return EGuidePromptKind::HQLevelUpCelebration;
+		if (IsFullScreenCelebrationPrompt(Prompt)) return EGuidePromptKind::HQLevelUpCelebration;
 		if (Prompt->IsA<UMenuPanelWidget>()) return EGuidePromptKind::MenuPanel;
 		if (Prompt->IsA<UShopPanelWidget>()) return EGuidePromptKind::ShopPanel;
 		if (Prompt->IsA<UEnhanceStarforceModalWidget>()) return EGuidePromptKind::StarforceModal;
@@ -4089,6 +4431,7 @@ namespace
 	// 닫기 게터가 있는 창만 짚는다 — 없으면 대상 없이 풀어 두어 플레이어가 직접 닫게 한다(가두지 않는 쪽)
 	UWidget* FindTutorialPanelCloseButton(const UCommonActivatableWidget* Panel)
 	{
+		if (const UCityMapPanelWidget* MapPanel = Cast<UCityMapPanelWidget>(Panel)) return MapPanel->GetCloseButtonWidget();
 		if (const UGachaPanelBaseWidget* Gacha = Cast<UGachaPanelBaseWidget>(Panel)) return Gacha->GetCloseButtonWidget();
 		if (const UEquipmentGachaPanelWidget* EquipGacha = Cast<UEquipmentGachaPanelWidget>(Panel)) return EquipGacha->GetCloseButtonWidget();
 		if (const UMenuPanelWidget* Menu = Cast<UMenuPanelWidget>(Panel)) return Menu->GetCloseButtonWidget();
@@ -4096,7 +4439,11 @@ namespace
 		if (const UWorkstationInfoWidget* DeskInfo = Cast<UWorkstationInfoWidget>(Panel)) return DeskInfo->GetCloseButtonWidget();
 		if (const UBuildingManagePanelWidget* CompanyPanel = Cast<UBuildingManagePanelWidget>(Panel)) return CompanyPanel->GetCloseButtonWidget();
 		if (const UHQManagePanelWidget* HQPanel = Cast<UHQManagePanelWidget>(Panel)) return HQPanel->GetCloseButtonWidget();
-		if (const UHQLevelUpCelebrationWidget* Celebration = Cast<UHQLevelUpCelebrationWidget>(Panel)) return Celebration->GetCloseTargetWidget();
+		if (IsFullScreenCelebrationPrompt(Panel))
+		{
+			const UHQLevelUpCelebrationWidget* Celebration = Cast<UHQLevelUpCelebrationWidget>(Panel);
+			return Celebration ? Celebration->GetCloseTargetWidget() : CastChecked<UWorkstationPromotionWidget>(Panel)->GetCloseTargetWidget();
+		}
 		if (const UFactoryPanelWidget* Factory = Cast<UFactoryPanelWidget>(Panel)) return Factory->GetCloseButtonWidget();
 		if (const UEnhanceStarforceModalWidget* Starforce = Cast<UEnhanceStarforceModalWidget>(Panel)) return Starforce->GetCloseButtonWidget();
 		if (const UProjectReportWidget* Report = Cast<UProjectReportWidget>(Panel)) return Report->GetCloseTargetWidget();
@@ -4112,19 +4459,386 @@ namespace
 	bool IsTutorialBottomPanelInFlow(EMissionConditionType Condition, const UCommonActivatableWidget* Bottom)
 	{
 		if (!Bottom) return true;
-		if (Bottom->IsA<UFactoryPanelWidget>()) return Condition == EMissionConditionType::UpgradeFactoryStats;
+		if (Bottom->IsA<UFactoryPanelWidget>())
+			return Condition == EMissionConditionType::UpgradeFactoryStats || Condition == EMissionConditionType::ReinvestFactory;
 		if (Bottom->IsA<UCityCompanyManageWidget>())
 			return Condition == EMissionConditionType::SkipCompanyRecovery || Condition == EMissionConditionType::DemolishFirstCompany;
-		if (Bottom->IsA<UPlotPurchasePanelWidget>()) return Condition == EMissionConditionType::ExplainPlot;
+		if (Bottom->IsA<UPlotPurchasePanelWidget>()) return Condition == EMissionConditionType::AcquireFirstPlot;
 		if (Bottom->IsA<UOfficeEmployeePanelWidget>())
 			return Condition == EMissionConditionType::LevelUpFirstEmployee || Condition == EMissionConditionType::AllocateEmployeeStatPoint
 				|| Condition == EMissionConditionType::EnhanceFirstEmployee || Condition == EMissionConditionType::EquipFirstEquipment;
 		if (Bottom->IsA<UOfficeDecorationPanelWidget>()) return Condition == EMissionConditionType::PlaceFirstPainting;
 		if (Bottom->IsA<UOfficeWorkstationPanelWidget>())
 			return Condition == EMissionConditionType::PlaceSecondDesk || Condition == EMissionConditionType::RecruitGoalDiscipline;
+		if (Bottom->IsA<UWorkstationInfoWidget>()) return Condition == EMissionConditionType::UpgradeFirstWorkstation;
 		return true;
 	}
 
+	// 아직 그려지지 않은 위젯은 안으로 본다 — 창이 열리는 첫 프레임에 닫기로 튀지 않게
+	bool IsSlateUnder(const UWidget* Child, const UWidget* Ancestor)
+	{
+		if (!Child || !Ancestor)
+		{
+			return false;
+		}
+		const TSharedPtr<SWidget> AncestorSlate = Ancestor->GetCachedWidget();
+		TSharedPtr<SWidget> Cur = Child->GetCachedWidget();
+		if (!AncestorSlate.IsValid() || !Cur.IsValid())
+		{
+			return true;
+		}
+		for (; Cur.IsValid(); Cur = Cur->GetParentWidget())
+		{
+			if (Cur == AncestorSlate)
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	// 오버레이의 그리기 판정과 같다 — 창 안이거나 UIBase 밖 오버레이면 보이고, 대상 없음·월드 액터는 가려진 것
+	bool IsGrowthAnchorAbove(const UWidget* Anchor, const UWidget* Panel, const UUIBase* UIBase)
+	{
+		return Anchor && (IsSlateUnder(Anchor, Panel) || !IsSlateUnder(Anchor, UIBase));
+	}
+
+	// 세계지도·국가 창·기획 보드는 필수 튜토리얼 흐름에 없어 성장 도움말만 닫게 한다
+	UWidget* FindGrowthPanelCloseButton(const UCommonActivatableWidget* Panel)
+	{
+		if (const UWorldMapPanelWidget* WorldMap = Cast<UWorldMapPanelWidget>(Panel))
+		{
+			return VisibleOrNull(WorldMap->GetCloseButtonWidget());
+		}
+		if (const UCountryDetailWidget* Country = Cast<UCountryDetailWidget>(Panel))
+		{
+			const UPanelHeaderWidget* Header = Cast<UPanelHeaderWidget>(Country->GetWidgetFromName(TEXT("PanelHeader")));
+			return Header ? VisibleOrNull(Header->GetCloseButton()) : nullptr;
+		}
+		if (const UPitchBoardWidget* Board = Cast<UPitchBoardWidget>(Panel))
+		{
+			return Board->GetCloseButtonWidget();
+		}
+		return FindTutorialPanelCloseButton(Panel);
+	}
+
+	bool IsGrowthBuildCondition(EMissionConditionType Condition)
+	{
+		return Condition == EMissionConditionType::BuildSecondBuilding || Condition == EMissionConditionType::BuildOnClearedPlot
+			|| Condition == EMissionConditionType::BuildIndustry;
+	}
+
+	// 모르는 창(Other)과 확인 창은 흐름 안으로 둔다 — 누구의 확인인지 가릴 수 없어 닫게 하지 않는다
+	bool IsGrowthPromptInFlow(EMissionConditionType Condition, const UCommonActivatableWidget* Prompt)
+	{
+		using CGRGoalGuideStep::EGuidePromptKind;
+		if (!Prompt)
+		{
+			return true;
+		}
+		// 운영 결산은 어느 목표 흐름에도 없다 — 운영이 끝나면 아무 걸음 위에나 뜬다
+		if (Prompt->IsA<UProjectReportWidget>())
+		{
+			return false;
+		}
+		if (Prompt->IsA<UWorldMapPanelWidget>() || Prompt->IsA<UCountryDetailWidget>())
+		{
+			return Condition == EMissionConditionType::CollectMineResource || Condition == EMissionConditionType::CollectFactoryProduct
+				|| Condition == EMissionConditionType::SellManufacturedProduct;
+		}
+		if (Prompt->IsA<UPitchBoardWidget>())
+		{
+			return Condition == EMissionConditionType::LaunchGoalProject || Condition == EMissionConditionType::ReserveManufacturingProduct;
+		}
+		switch (ClassifyTutorialGuidePrompt(Prompt))
+		{
+		case EGuidePromptKind::CompanyGacha:
+			return Condition == EMissionConditionType::EquipFirstTrait || Condition == EMissionConditionType::EquipFirstSkin;
+		case EGuidePromptKind::EquipmentGacha:
+			return Condition == EMissionConditionType::EquipFirstEquipment;
+		case EGuidePromptKind::BuildModal:
+			return IsGrowthBuildCondition(Condition) || Condition == EMissionConditionType::ReachHQLevel;
+		case EGuidePromptKind::CompanyInfo:
+		case EGuidePromptKind::CityMap:
+			return Condition == EMissionConditionType::AcquireFirstCompany || Condition == EMissionConditionType::SkipCompanyRecovery
+				|| Condition == EMissionConditionType::DemolishFirstCompany || Condition == EMissionConditionType::AcquireFirstPlot;
+		case EGuidePromptKind::HQPanel:
+		case EGuidePromptKind::HQLevelUpCelebration:
+			return Condition == EMissionConditionType::ReachHQLevel;
+		case EGuidePromptKind::MenuPanel:
+			return Condition == EMissionConditionType::MenuTour || Condition == EMissionConditionType::OpenSkylineLobby;
+		case EGuidePromptKind::ShopPanel:
+			return false;
+		case EGuidePromptKind::StarforceModal:
+			return Condition == EMissionConditionType::EnhanceFirstEmployee;
+		default:
+			return true;
+		}
+	}
+
+	// 성장 목표 걸음이 이 아래쪽 패널을 쓰는가 — 도크·배치 패널은 늘 흐름 안
+	bool IsGrowthBottomPanelInFlow(EMissionConditionType Condition, const UCommonActivatableWidget* Bottom)
+	{
+		if (!Bottom || Bottom->IsA<UBuildOpenWidget>() || Bottom->IsA<UOfficeMainWidget>() || Bottom->IsA<UBuildPlacementPanelWidget>())
+		{
+			return true;
+		}
+		if (Bottom->IsA<UBuildingManagePanelWidget>())
+		{
+			return Condition == EMissionConditionType::RaiseBuildingFloor || Condition == EMissionConditionType::EnhanceBuildingStat
+				|| Condition == EMissionConditionType::EquipFirstTrait || Condition == EMissionConditionType::EquipFirstSkin
+				|| Condition == EMissionConditionType::RecruitGoalDiscipline;
+		}
+		if (Bottom->IsA<UFactoryPanelWidget>())
+		{
+			return Condition == EMissionConditionType::UpgradeFactoryStats || Condition == EMissionConditionType::ReachFactoryProductionLevel
+				|| Condition == EMissionConditionType::ReinvestFactory;
+		}
+		if (Bottom->IsA<UCityCompanyManageWidget>())
+		{
+			return Condition == EMissionConditionType::AcquireFirstCompany || Condition == EMissionConditionType::SkipCompanyRecovery
+				|| Condition == EMissionConditionType::DemolishFirstCompany;
+		}
+		if (Bottom->IsA<UPlotPurchasePanelWidget>())
+		{
+			return Condition == EMissionConditionType::AcquireFirstPlot;
+		}
+		if (Bottom->IsA<UOfficeEmployeePanelWidget>())
+		{
+			return Condition == EMissionConditionType::LevelUpFirstEmployee || Condition == EMissionConditionType::AllocateEmployeeStatPoint
+				|| Condition == EMissionConditionType::EnhanceFirstEmployee || Condition == EMissionConditionType::EquipFirstEquipment
+				|| Condition == EMissionConditionType::LaunchGoalProject;
+		}
+		if (Bottom->IsA<UOfficeDecorationPanelWidget>())
+		{
+			return Condition == EMissionConditionType::PlaceFirstPainting;
+		}
+		if (Bottom->IsA<UOfficeWorkstationPanelWidget>())
+		{
+			return Condition == EMissionConditionType::RecruitGoalDiscipline || Condition == EMissionConditionType::UpgradeFirstWorkstation
+				|| Condition == EMissionConditionType::PromoteFirstWorkstation || Condition == EMissionConditionType::ReachHQLevel;
+		}
+		if (Bottom->IsA<UWorkstationInfoWidget>())
+		{
+			return Condition == EMissionConditionType::UpgradeFirstWorkstation || Condition == EMissionConditionType::PromoteFirstWorkstation
+				|| Condition == EMissionConditionType::LaunchGoalProject;
+		}
+		return true;
+	}
+
+	// 성장 목표 대상이 흐름 밖 창에 가려지면 그 창의 닫기 — 닫기 게터가 없으면 nullptr(걸음을 그대로 둔다)
+	UWidget* ResolveGrowthCloseFirst(EMissionConditionType Condition, const UUIBase* UIBase, const FGoalGuideStep& Step)
+	{
+		if (!UIBase)
+		{
+			return nullptr;
+		}
+		// 프롬프트가 있으면 아래쪽 패널은 그 뒤라 보지 않는다
+		if (const UCommonActivatableWidget* Prompt = UIBase->GetActivePromptWidget())
+		{
+			return !IsGrowthAnchorAbove(Step.Anchor, Prompt, UIBase) && !IsGrowthPromptInFlow(Condition, Prompt)
+				? FindGrowthPanelCloseButton(Prompt) : nullptr;
+		}
+		const UCommonActivatableWidget* Bottom = UIBase->GetActiveBottomWidget();
+		if (!Bottom || IsGrowthAnchorAbove(Step.Anchor, Bottom, UIBase))
+		{
+			return nullptr;
+		}
+		// 다른 회사 패널이 열린 채 회사를 눌러야 하는 걸음 — 층 올리기 걸음처럼 그 패널부터 닫는다
+		const UBuildingManagePanelWidget* CompanyPanel = Cast<UBuildingManagePanelWidget>(Bottom);
+		const bool bOtherCompanyPanel = CompanyPanel && Step.Spot && CompanyPanel->GetTargetBuilding() != Step.Spot;
+		return bOtherCompanyPanel || !IsGrowthBottomPanelInFlow(Condition, Bottom) ? FindGrowthPanelCloseButton(Bottom) : nullptr;
+	}
+
+	ABuildingBaseActor* FindCheapestHQFloorCompany(const UCGGameInstance* GI, UWorld* World)
+	{
+		USaveLoadManager* SaveMgr = GI ? GI->GetSubsystem<USaveLoadManager>() : nullptr;
+		const USaveGame_GameData* Save = SaveMgr ? SaveMgr->GetCurrentSaveData() : nullptr;
+		const UEmployeeManager* Staff = GI ? GI->GetSubsystem<UEmployeeManager>() : nullptr;
+		const UTableManagerSubsystem* Tables = GI ? GI->GetSubsystem<UTableManagerSubsystem>() : nullptr;
+		UEntityManager* Entities = World ? World->GetSubsystem<UEntityManager>() : nullptr;
+		FBuildingEnhancementDefinition FloorDefinition;
+		if (!Save || !Staff || !Entities || !Tables
+			|| !Tables->GetEnhancementDefinition(EBuildingEnhancementType::BuildingFloor, FloorDefinition)) { return nullptr; }
+		TArray<HQGrowthGuideRules::FFloorCandidate> Candidates;
+		for (const FBuildingEntitySaveData& Company : Save->GameData.Buildings)
+		{
+			const ABuildingBaseActor* Building = Entities->GetBuildingByIndex(Company.BuildingIndex);
+			if (!Building || !Building->IsEnhancementPurchaseAllowed(EBuildingEnhancementType::BuildingFloor)) { continue; }
+			const int32 FloorLevel = Building->GetEnhancementLevel(EBuildingEnhancementType::BuildingFloor);
+			if (FloorLevel < 0 || FloorLevel >= MAX_int32
+				|| (FloorDefinition.MaxLevel > 0 && FloorLevel >= FloorDefinition.MaxLevel)) { continue; }
+			const int32 CurrentCapacity = Staff->GetBuildingEmployeeCapacityAtFloors(Company.BuildingIndex, FloorLevel, false);
+			const int32 NextCapacity = Staff->GetBuildingEmployeeCapacityAtFloors(Company.BuildingIndex, FloorLevel + 1, false);
+			Candidates.Add({Company.BuildingIndex, Building->GetUpgradeCost(EBuildingEnhancementType::BuildingFloor),
+				CurrentCapacity > 0 && NextCapacity > CurrentCapacity});
+		}
+		return Entities->GetBuildingByIndex(HQGrowthGuideRules::PickCheapestFloorCompany(Candidates));
+	}
+
+	// 본사 레벨업 조건 중 먼저 채울 것 — CanLevelUpHQ 와 같은 값을 읽는다. 자금은 건물·직원 준비 뒤에 확인한다
+	enum class EHQGoalShortfall : uint8 { None, Buildings, Employees, Other, Money };
+
+	EHQGoalShortfall ResolveHQGoalShortfall(const UGameInstance* GI)
+	{
+		USaveLoadManager* SaveMgr = GI ? GI->GetSubsystem<USaveLoadManager>() : nullptr;
+		const UTableManagerSubsystem* Tables = GI ? GI->GetSubsystem<UTableManagerSubsystem>() : nullptr;
+		const UResourceItemManager* Resources = GI ? GI->GetSubsystem<UResourceItemManager>() : nullptr;
+		const USaveGame_GameData* Save = SaveMgr ? SaveMgr->GetCurrentSaveData() : nullptr;
+		if (!Save || !Tables || !Resources)
+		{
+			return EHQGoalShortfall::None;
+		}
+		bool bFound = false;
+		const FHQLevelData Next = Tables->GetHQLevelData(Save->GameData.HQLevel + 1, bFound);
+		if (!bFound)
+		{
+			return EHQGoalShortfall::None;
+		}
+		if (Save->GameData.Buildings.Num() < Next.RequiredBuildingCount)
+		{
+			return EHQGoalShortfall::Buildings;
+		}
+		int32 TotalEmployees = 0;
+		for (const TPair<int32, FOfficeSaveData>& Office : Save->GameData.OfficeDataMap)
+		{
+			TotalEmployees += Office.Value.EmployeeList.Num();
+		}
+		if (TotalEmployees < Next.RequiredEmployeeCount)
+		{
+			return EHQGoalShortfall::Employees;
+		}
+		const bool bTierShort = Next.RequiredTier > 0 && Next.RequiredTierBuildingCount > 0
+			&& SaveMgr->CountBuildingsAtTier(Next.RequiredTier) < Next.RequiredTierBuildingCount;
+		const bool bMarketCapShort = Next.RequiredMarketCap > 0
+			&& Resources->GetResourceAmount(EResourceType::MarketCap) < Next.RequiredMarketCap;
+		if (bTierShort || bMarketCapShort)
+		{
+			return EHQGoalShortfall::Other;
+		}
+		if (Next.MoneyCost > 0 && Resources->GetResourceAmount(EResourceType::Money) < Next.MoneyCost)
+		{
+			return EHQGoalShortfall::Money;
+		}
+		return EHQGoalShortfall::None;
+	}
+
+	void ResolveProjectDevelopmentGuide(bool bForcedTutorial, UOfficeMainWidget* DevelopmentDock, FGoalGuideStep& Step)
+	{
+		const bool bDoubleSpeed = DevelopmentDock && DevelopmentDock->GetDevSpeedMultiplier() > 1.5f;
+		Step.Index = CGRGoalGuideStep::ResolveDevelopingProjectStep(bForcedTutorial, bDoubleSpeed);
+		Step.Anchor = !DevelopmentDock ? nullptr : bDoubleSpeed
+			? DevelopmentDock->GetProcessTimeColumnWidget() : DevelopmentDock->GetStripSpeedButtonWidget();
+		Step.bObserve = bDoubleSpeed;
+		Step.bTooltipBelow = true;
+	}
+
+	void ResolveProjectOperationGuide(const UGameInstance* GI, bool bForcedTutorial,
+		UOfficeMainWidget* OperationDock, FGoalGuideStep& Step)
+	{
+		const UCGGameInstance* Instance = Cast<UCGGameInstance>(GI);
+		const UProjectOperationManager* Operations = GI ? GI->GetSubsystem<UProjectOperationManager>() : nullptr;
+		UOperationAccelerationWidget* Acceleration = OperationDock ? OperationDock->GetOperationAccelerationWindow() : nullptr;
+		UWidget* UseTarget = Acceleration ? Acceleration->GetTutorialUseTargetWidget() : nullptr;
+		const UModalFrameWidget* AccelerationFrame = Acceleration
+			? Cast<UModalFrameWidget>(Acceleration->GetWidgetFromName(TEXT("ModalFrame"))) : nullptr;
+		const bool bCanAccelerate = Acceleration ? UseTarget != nullptr : Instance && Operations
+			&& Operations->GetAccelerationQuote(Instance->GetCurrentManagedBuildingIndex(), false).bCanUse;
+		Step.Index = CGRGoalGuideStep::ResolveBusyOperationStep(bForcedTutorial, Acceleration != nullptr, bCanAccelerate);
+		Step.Anchor = Acceleration ? (UseTarget ? UseTarget : AccelerationFrame ? AccelerationFrame->GetCloseButton() : nullptr)
+			: !OperationDock ? nullptr : bCanAccelerate ? OperationDock->GetOperationAccelerationButtonWidget()
+				: OperationDock->GetStripOperationTimeWidget();
+		Step.bObserve = !Acceleration && !bCanAccelerate;
+		Step.bTooltipBelow = !Acceleration;
+	}
+
+	bool HasHQPassiveIncome(const UGameInstance* GI)
+	{
+		const UProjectOperationManager* Operations = GI ? GI->GetSubsystem<UProjectOperationManager>() : nullptr;
+		if (!Operations) { return false; }
+		for (const FOperationData& IncomeOperation : Operations->GetActiveOperations())
+		{
+			if ((IncomeOperation.State == EOperationState::Operating || IncomeOperation.State == EOperationState::Paused)
+				&& IncomeOperation.ElapsedTime < IncomeOperation.TotalOperationTime
+				&& Operations->GetBuildingDisplayNetPerSec(IncomeOperation.BuildingID) > 0.0f)
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	// 자금 부족은 쓸 수 있는 가속이나 쉬운 기획안으로 안내하며 대상과 문구를 함께 고른다.
+	const FGoalTable* ResolveHQIncomeGuide(const UCGGameInstance* GI, FContentGuideSpec& IncomeSpec,
+		bool bCostShortfall, FName* OutCopyGoalID)
+	{
+		if (!bCostShortfall && ResolveHQGoalShortfall(GI) != EHQGoalShortfall::Money) { return nullptr; }
+		const bool bHasPassiveIncome = HasHQPassiveIncome(GI);
+		const UProjectOperationManager* IncomeOperations = GI ? GI->GetSubsystem<UProjectOperationManager>() : nullptr;
+		USaveLoadManager* IncomeSaveMgr = GI ? GI->GetSubsystem<USaveLoadManager>() : nullptr;
+		const USaveGame_GameData* IncomeSave = IncomeSaveMgr ? IncomeSaveMgr->GetCurrentSaveData() : nullptr;
+		const UTableManagerSubsystem* IncomeTables = GI ? GI->GetSubsystem<UTableManagerSubsystem>() : nullptr;
+		const UEmployeeManager* IncomeStaff = GI ? GI->GetSubsystem<UEmployeeManager>() : nullptr;
+		if (!IncomeSave || !IncomeTables || !IncomeStaff) { return nullptr; }
+		const UUIManagerSubsystem* IncomeUI = GI->GetSubsystem<UUIManagerSubsystem>();
+		const UUIBase* IncomeBase = IncomeUI ? IncomeUI->GetUIBase() : nullptr;
+		const UPitchBoardWidget* IncomeBoard = IncomeBase ? Cast<UPitchBoardWidget>(IncomeBase->GetActivePromptWidget()) : nullptr;
+		const UOfficeMainWidget* IncomeDock = IncomeBase ? Cast<UOfficeMainWidget>(IncomeBase->GetActiveBottomWidget()) : nullptr;
+		const FGoalTable* IncomeCopy = nullptr;
+		FName IncomeCopyID = NAME_None;
+		int32 IncomeBuilding = INDEX_NONE;
+		const int32 ManagedIncomeBuilding = GI->GetCurrentManagedBuildingIndex();
+		for (const FBuildingEntitySaveData& IncomeCompany : IncomeSave->GameData.Buildings)
+		{
+			const ECompanyType IncomeIndustry = IncomeCompany.BuildingData.CompanyType;
+			const FOfficeSaveData* IncomeOffice = IncomeSave->GameData.OfficeDataMap.Find(IncomeCompany.BuildingIndex);
+			if (!IsProjectType(IncomeIndustry) || !IncomeOffice || IncomeOffice->EmployeeList.IsEmpty()) { continue; }
+			const bool bIncomeAccelerationOpen = IncomeDock && IncomeDock->GetOperationAccelerationWindow()
+				&& IncomeCompany.BuildingIndex == ManagedIncomeBuilding;
+			if (bHasPassiveIncome && !bIncomeAccelerationOpen && (!IncomeOperations
+				|| !IncomeOperations->GetAccelerationQuote(IncomeCompany.BuildingIndex, false).bCanUse)) { continue; }
+			int32 IncomeProjectIndex = INDEX_NONE;
+			const bool bIncomeBoardShown = GI->IsInOfficeMap() && IncomeCompany.BuildingIndex == ManagedIncomeBuilding && IncomeBoard;
+			for (const FProjectData& IncomeProject : IncomeTables->GetProjectsByCompanyTypeRef(IncomeIndustry))
+			{
+				const int32 IncomeTier = FTierLayout::GetTierForProject(IncomeProject.ProjectIndex);
+				const bool bIncomeProjectShown = bIncomeBoardShown ? IncomeBoard->GetProjectTileWidget(IncomeProject.ProjectIndex) != nullptr
+					: IncomeTier == IncomeOffice->TierProgress.CurrentTier;
+				if (IncomeProject.ProjectIndex > 0 && IncomeTier <= IncomeOffice->TierProgress.CurrentTier && bIncomeProjectShown
+					&& GrowthGoalRules::HasProjectStaff(IncomeProject, IncomeCompany.BuildingIndex, IncomeStaff->GetAllEmployeesRef())
+					&& (IncomeProjectIndex == INDEX_NONE || IncomeProject.ProjectIndex < IncomeProjectIndex))
+				{
+					IncomeProjectIndex = IncomeProject.ProjectIndex;
+				}
+			}
+			if (IncomeProjectIndex == INDEX_NONE) { continue; }
+			const FGoalTable* CompanyIncomeCopy = nullptr;
+			FName CompanyIncomeID = NAME_None;
+			for (const TPair<FName, FGoalTable>& IncomeGoal : IncomeTables->GetAllGoalData())
+			{
+				const FGoalTable& IncomeRow = IncomeGoal.Value;
+				if (IncomeRow.ConditionType == EMissionConditionType::LaunchGoalProject && IncomeRow.CompanyType == IncomeIndustry
+					&& IncomeRow.TargetProjectIndex > 0 && IncomeRow.StepLines.IsValidIndex(GrowthGoalLine::LaunchReopenResult)
+					&& (!CompanyIncomeCopy || IncomeRow.TargetProjectIndex < CompanyIncomeCopy->TargetProjectIndex))
+				{
+					CompanyIncomeCopy = &IncomeRow;
+					CompanyIncomeID = IncomeGoal.Key;
+				}
+			}
+			if (!CompanyIncomeCopy || (IncomeCopy && IncomeBuilding == ManagedIncomeBuilding)) { continue; }
+			if (IncomeCopy && IncomeCompany.BuildingIndex != ManagedIncomeBuilding && IncomeCompany.BuildingIndex > IncomeBuilding) { continue; }
+			IncomeCopy = CompanyIncomeCopy;
+			IncomeCopyID = CompanyIncomeID;
+			IncomeBuilding = IncomeCompany.BuildingIndex;
+			IncomeSpec.Condition = EMissionConditionType::LaunchGoalProject;
+			IncomeSpec.BuildingIndex = IncomeBuilding;
+			IncomeSpec.Industry = IncomeIndustry;
+			IncomeSpec.TargetProjectIndex = IncomeProjectIndex;
+		}
+		if (IncomeBoard && GI->IsInOfficeMap() && IncomeBuilding != ManagedIncomeBuilding) { return nullptr; }
+		if (OutCopyGoalID) { *OutCopyGoalID = IncomeCopyID; }
+		return IncomeCopy;
+	}
 
 	// 연출은 닫힐 때 부모에서 떨어진다 — 약참조가 GC 전까지 남아도 화면에 없으면 닫힌 것
 	bool IsTutorialGachaRevealShown(const UGachaRevealPresentationWidget* Reveal)
@@ -4137,6 +4851,42 @@ namespace
 	{
 		const UCostActionButtonWidget* CostButton = Cast<UCostActionButtonWidget>(Button);
 		return CostButton && !CostButton->CanAfford() ? nullptr : Button;
+	}
+
+	// 공장 창 루트는 화면을 덮어 바깥에 말풍선 자리가 없다 ― 오른쪽 도크의 강화 목록(강화 버튼을 담은 스크롤 상자)에 붙인다
+	UWidget* FindFactoryUpgradeListWidget(const UFactoryPanelWidget* Panel)
+	{
+		if (!Panel)
+		{
+			return nullptr;
+		}
+		UWidget* UpgradeButton = Panel->GetFirstAffordableUpgradeTarget(true);
+		if (!UpgradeButton)
+		{
+			UpgradeButton = Panel->GetLaborerUpgradeTarget();
+		}
+		return FindGuideScrollBox(UpgradeButton);
+	}
+
+	// 성장 도움말은 게이트가 없어 자금·벽돌만 모자란 버튼도 짚어 둔다 ― 잠긴 버튼·다른 재화 버튼은 비운다
+	UWidget* KeepGrowthAnchorIfWaitable(UWidget* Button)
+	{
+		const UCostActionButtonWidget* CostButton = Cast<UCostActionButtonWidget>(Button);
+		return !CostButton || CostButton->CanAfford()
+			|| UMissionManagerSubsystem::GetGuideCostShortfall(CostButton) != EResourceType::None ? Button : nullptr;
+	}
+
+	// 가격과 무관하게 올릴 성능이 남은 책상인가 ― 살 책상이 없을 때 자금을 기다릴 책상을 고른다
+	bool HasDeskUpgradeLeft(const AWorkstationActorBase* Desk)
+	{
+		if (!IsValid(Desk)) return false;
+		for (EWorkstationUpgradeType Type : { EWorkstationUpgradeType::Processing, EWorkstationUpgradeType::Tools,
+			EWorkstationUpgradeType::Environment })
+		{
+			FWorkstationUpgradeQuote Quote;
+			if (Desk->GetUpgradeQuote(Type, 1, false, Quote) && Quote.bValid && !Quote.bMaxed) return true;
+		}
+		return false;
 	}
 
 	// 직원 패널의 [장비 뽑기]는 보유 0개 부위의 빈 칸을 눌렀을 때만 뜬다 — 그런 부위가 있는지와 끼지 않은 장비가 있는지
@@ -4209,6 +4959,16 @@ bool UMissionManagerSubsystem::ResolveForcedTutorialStep(const FContentGuideSpec
 		return true;
 	}
 
+	// M34 는 그 회사 결산 창이 마지막 걸음이다 — 아래 흐름 밖 결산과 달리 미션 문구로 짚는다
+	if (Spec.Condition == EMissionConditionType::AccelerateOperation && bInTargetOffice)
+	{
+		if (const UProjectReportWidget* OwnReport = Cast<UProjectReportWidget>(TopPrompt))
+		{
+			Step.Index = ResolveAccelerateOperationStep(true, true, false);
+			Step.Anchor = VisibleOrNull(OwnReport->GetCloseTargetWidget());
+			return true;
+		}
+	}
 	// 운영 결산 창은 어느 미션 흐름에도 속하지 않는다 — 운영이 끝나면 아무 걸음 위에나 뜨므로 [확인]부터
 	if (const UProjectReportWidget* Report = Cast<UProjectReportWidget>(TopPrompt))
 	{
@@ -4292,17 +5052,83 @@ bool UMissionManagerSubsystem::ResolveForcedTutorialStep(const FContentGuideSpec
 		return true;
 	}
 
+	case EMissionConditionType::AccelerateOperation:
+	{
+		UOperationAccelerationWidget* Window = OfficeDock ? OfficeDock->GetOperationAccelerationWindow() : nullptr;
+		Step.Index = ResolveAccelerateOperationStep(bInTargetOffice, false, Window != nullptr);
+		switch (Step.Index)
+		{
+		case AccelerateOperationGuide::EnterOffice:      MoveToTargetOffice(AccelerateOperationGuide::EnterOffice); break;
+		case AccelerateOperationGuide::OpenAcceleration: Step.Anchor = OfficeDock ? OfficeDock->GetOperationAccelerationButtonWidget() : nullptr; break;
+		// 가속권이 모자라 둘 다 꺼져 있으면 부족 문구로 풀려 운영이 끝나기를 기다린다
+		default:                                         Step.Anchor = Window->GetTutorialUseTargetWidget(); break;
+		}
+		return true;
+	}
+
+	case EMissionConditionType::ReinvestFactory:
+	{
+		if (!BrickFactoryWeak.IsValid() && CurWorld && !bInOffice)
+		{
+			BrickFactoryWeak = UGameplayStatics::GetActorOfClass(CurWorld, ABrickFactory::StaticClass());
+		}
+		UFactoryPanelWidget* FactoryPanel = FactoryPanelWeak.Get();
+		const UResourceItemManager* ReinvestResources = GI ? GI->GetSubsystem<UResourceItemManager>() : nullptr;
+		const bool bBricksReached = ReinvestResources && FTutorialDerivedMissionRules::IsBrickTargetReached(
+			ReinvestResources->GetResourceAmount(EResourceType::Brick), Spec.ConditionAmount);
+		if (FactoryPanel)
+		{
+			bReinvestPanelVisited = true;
+		}
+		Step.Index = ResolveReinvestFactoryStep(bInOffice, FactoryPanel != nullptr, bBricksReached, bReinvestPanelVisited);
+		switch (Step.Index)
+		{
+		case ReinvestFactoryGuide::ExitOffice:  ExitOfficeAt(ReinvestFactoryGuide::ExitOffice); break;
+		case ReinvestFactoryGuide::OpenFactory:
+			Step.Anchor = Dock ? Dock->GetFactoryOpenButtonWidget() : CloseFirst(FindTutorialPanelCloseButton(TopBottom));
+			// 사무실에서 나오면 카메라는 회사 앞이다 — 먼저 공장을 보여 주고 하단 [공장]을 누르게 한다
+			Step.CameraFocus = BrickFactoryWeak.Get();
+			break;
+		case ReinvestFactoryGuide::ClosePanel:  Step.Anchor = FactoryPanel ? FactoryPanel->GetCloseButtonWidget() : nullptr; break;
+		case ReinvestFactoryGuide::HoldFactory: Step.Spot = BrickFactoryWeak.Get(); break;
+		default:
+			// 자금이 모자라 살 수 있는 강화가 하나도 없으면 꺼진 강화 버튼을 짚는다 ― 구매 걸음이라 부족 문구로 바뀌고 입력이 풀린다
+			if (UWidget* ShortUpgrade = (FactoryPanel && !FactoryPanel->GetFirstAffordableUpgradeTarget())
+				? FactoryPanel->GetFirstAffordableUpgradeTarget(/*bIncludeShort=*/true) : nullptr)
+			{
+				Step.Anchor = ShortUpgrade;
+				break;
+			}
+			// 패널 안의 강화 선택은 대표님에게 맡긴다 ― 누를 수 있는 범위는 [닫기]까지 패널 전체, 말풍선은 강화 목록 옆
+			Step.Anchor = FactoryPanel;
+			Step.TooltipAnchor = FindFactoryUpgradeListWidget(FactoryPanel);
+			break;
+		}
+		return true;
+	}
+
 	case EMissionConditionType::RaiseBuildingFloor:
 	{
 		const bool bFloorReached = Company && Company->GetEnhancementLevel(EBuildingEnhancementType::BuildingFloor) >= Target;
+		const UResourceItemManager* FloorResources = GI ? GI->GetSubsystem<UResourceItemManager>() : nullptr;
+		const bool bBricksShort = Company && FloorResources && !bFloorReached
+			&& FloorResources->GetResourceAmount(EResourceType::Brick) < Company->GetUpgradeCost(EBuildingEnhancementType::BuildingFloor);
 		Step.Index = ResolveForcedRaiseFloorStep(bInOffice, OtherPanel != nullptr, bCompanyPanel,
-			bCompanyPanel && Manage->IsEnhancementTabActive(), bFloorReached);
+			bCompanyPanel && Manage->IsEnhancementTabActive(), bFloorReached, bBricksShort);
 		switch (Step.Index)
 		{
 		case RaiseFloorGuide::ExitOffice:      ExitOfficeAt(RaiseFloorGuide::ExitOffice); break;
 		case RaiseFloorGuide::CloseOtherPanel: Step.Anchor = OtherPanel->GetCloseButtonWidget(); break;
+		case RaiseFloorGuide::CloseForBricks:  Step.Anchor = Manage->GetCloseButtonWidget(); break;
+		case RaiseFloorGuide::HoldFactory:
+			if (!BrickFactoryWeak.IsValid() && CurWorld)
+			{
+				BrickFactoryWeak = UGameplayStatics::GetActorOfClass(CurWorld, ABrickFactory::StaticClass());
+			}
+			Step.Spot = BrickFactoryWeak.Get();
+			break;
 		// 층은 패널 뒤 건물에서 오른다 — 잠시 지켜본 뒤 같은 패널에서 다음 미션(자금 강화)으로 이어진다
-		case RaiseFloorGuide::WatchFloorRise:  break;
+		case RaiseFloorGuide::WatchFloorRise:  Step.Spot = Company; Step.bObserve = true; Step.bKeepCamera = true; break;
 		case RaiseFloorGuide::TapCompany:      Step.Spot = Company; break;
 		case RaiseFloorGuide::OpenEnhanceTab:  Step.Anchor = Manage->GetEnhancementTabButtonWidget(); break;
 		default:                               Step.Anchor = KeepTutorialAnchorIfAffordable(Manage->GetBuildingFloorUpgradeButtonWidget()); break;
@@ -4382,14 +5208,19 @@ bool UMissionManagerSubsystem::ResolveForcedTutorialStep(const FContentGuideSpec
 		case TraitGuide::CloseGacha:    Step.Anchor = Shell->GetCloseButtonWidget(); break;
 		case TraitGuide::OpenTraitTab:
 			if (OtherPanel) Step.Anchor = CloseFirst(OtherPanel->GetCloseButtonWidget());
-			else if (bCompanyPanel) Step.Anchor = bTrait ? Manage->GetTraitTabButtonWidget() : Manage->GetSkinTabButtonWidget();
+			else if (bCompanyPanel)
+			{
+				Step.Index = bTrait ? TraitGuide::PressTraitTab : SkinGuide::PressSkinTab;
+				Step.Anchor = bTrait ? Manage->GetTraitTabButtonWidget() : Manage->GetSkinTabButtonWidget();
+			}
 			else Step.Spot = Company;
 			break;
 		default:
 			if (bTrait)
 			{
 				Step.Anchor = Manage->GetTraitEquipButtonIfOpen();
-				if (!Step.Anchor) Step.Anchor = Manage->GetEquippableTraitCardWidget(TutorialPulledTraitID);
+				if (Step.Anchor) Step.Index = TraitGuide::ConfirmEquip;
+				else Step.Anchor = Manage->GetEquippableTraitCardWidget(TutorialPulledTraitID);
 			}
 			else
 			{
@@ -4482,6 +5313,7 @@ bool UMissionManagerSubsystem::ResolveForcedTutorialStep(const FContentGuideSpec
 			break;
 		case EquipmentGuide::PickSlot:
 			Step.Anchor = Flags.bEquipmentTabActive ? EmpPanel->GetEmptyEquipmentSlotWidget() : EmpPanel->GetEquipmentTabButtonWidget();
+			if (Flags.bEquipmentTabActive) Step.Index = EquipmentGuide::PickEmptySlot;
 			break;
 		case EquipmentGuide::OpenGacha:
 			// 패널 안 진입이 없으면 도크 [장비] — 패널이 덮고 있으면 도크가 안 보이므로 대상 없이 둔다
@@ -4499,8 +5331,16 @@ bool UMissionManagerSubsystem::ResolveForcedTutorialStep(const FContentGuideSpec
 			break;
 		default:
 			Step.Anchor = EmpPanel->GetEquipDetailEquipButtonWidget();
-			if (!Step.Anchor) Step.Anchor = EmpPanel->GetUnequippedEquipmentEntryWidget();
-			if (!Step.Anchor) Step.Anchor = EmpPanel->GetAllEquipmentPartsChipWidget();
+			if (!Step.Anchor)
+			{
+				Step.Index = EquipmentGuide::PickEquipment;
+				Step.Anchor = EmpPanel->GetUnequippedEquipmentEntryWidget();
+			}
+			if (!Step.Anchor)
+			{
+				Step.Index = EquipmentGuide::ShowAllParts;
+				Step.Anchor = EmpPanel->GetAllEquipmentPartsChipWidget();
+			}
 			break;
 		}
 		return true;
@@ -4528,24 +5368,62 @@ bool UMissionManagerSubsystem::ResolveForcedTutorialStep(const FContentGuideSpec
 
 	case EMissionConditionType::AcquireFirstCompany:
 	{
-		// 필수 튜토리얼에서만 가장 싼 회사를 지목한다(성장 도움말은 선택을 플레이어에게 맡긴다)
-		const int32 TargetKey = AcqMgr ? AcqMgr->FindCheapestAcquirableCompanyKey() : INDEX_NONE;
+		// 필수 튜토리얼에서만 행이 정한 회사를 지목한다(성장 도움말은 선택을 플레이어에게 맡긴다)
+		const int32 TargetKey = AcqMgr ? AcqMgr->ResolveTutorialAcquireTargetKey(ActiveMissionRow.TutorialAcquireCompanyKey) : INDEX_NONE;
 		UCityCompanyInfoWidget* Info = Cast<UCityCompanyInfoWidget>(TopPrompt);
-		if (Info && (TargetKey == INDEX_NONE || Info->GetCompanyKey() != TargetKey))
+		const bool bCompanyLocated = HasDerivedLatch(TutorialDerivedLatch::CityMapCompanyLocated);
+		if (Info && (!bCompanyLocated || TargetKey == INDEX_NONE || Info->GetCompanyKey() != TargetKey))
 		{
-			ReleaseForUnrelatedPrompt();
+			Step.Anchor = CloseFirst(Info->GetCloseButtonWidget());
 			return true;
 		}
-		Step.Index = ResolveAcquireStep(bInOffice, Info != nullptr);
-		if (Step.Index == AcquireGuide::ExitOffice) ExitOfficeAt(AcquireGuide::ExitOffice);
-		else if (Step.Index == AcquireGuide::PressAcquire) Step.Anchor = Info->GetAcquireButtonWidget();
-		else Step.Spot = AcqMgr && TargetKey != INDEX_NONE ? AcqMgr->GetCompanyActor(TargetKey) : nullptr;
+		UCityMapPanelWidget* MapPanel = Cast<UCityMapPanelWidget>(TopPrompt);
+		FAcquireGuideFlags Flags;
+		Flags.bInOffice = bInOffice;
+		Flags.bTargetInfoOpen = Info != nullptr;
+		Flags.bCompanyLocated = bCompanyLocated;
+		Flags.bMapOpen = MapPanel != nullptr;
+		Flags.bCompanyTabActive = MapPanel && MapPanel->IsCompanyTabActive();
+		Flags.bAllFilterActive = MapPanel && MapPanel->IsAllFilterActive();
+		Flags.bTargetSelected = MapPanel && TargetKey != INDEX_NONE && MapPanel->HasPickedCompany(TargetKey);
+		// 도시에 나오면 운영 중인 첫 회사를 잠깐 비춰 수익이 들어온다는 걸 알려 준 뒤 인수로 넘어간다
+		constexpr double IncomeShowSeconds = 3.5;
+		const double AcquireNow = CurWorld ? CurWorld->GetTimeSeconds() : 0.0;
+		if (!bInOffice && Company && AcquireIncomeShownAt < 0.0)
+		{
+			AcquireIncomeShownAt = AcquireNow;
+		}
+		Flags.bIncomeShown = !Company || (AcquireIncomeShownAt >= 0.0 && AcquireNow - AcquireIncomeShownAt >= IncomeShowSeconds);
+		Step.Index = ResolveAcquireStep(Flags);
+		switch (Step.Index)
+		{
+		case AcquireGuide::ExitOffice: ExitOfficeAt(AcquireGuide::ExitOffice); break;
+		case AcquireGuide::OpenCityMap:
+			if (UCityMinimapWidget* Minimap = Dock ? Dock->GetCityMinimapWidget() : nullptr)
+			{
+				Step.Anchor = Minimap->GetOpenMapGuideTarget();
+				if (Step.Anchor && Step.Anchor == Minimap->GetWidgetFromName(TEXT("FoldedButton")))
+				{
+					Step.Index = AcquireGuide::UnfoldCityMap;
+				}
+			}
+			else Step.Anchor = CloseFirst(FindTutorialPanelCloseButton(TopBottom));
+			break;
+		case AcquireGuide::OpenCompanyTab: Step.Anchor = MapPanel->GetCompanyTabGuideTarget(); break;
+		case AcquireGuide::ShowAllCompanies: Step.Anchor = MapPanel->GetAllFilterGuideTarget(); break;
+		case AcquireGuide::PickMapCompany: Step.Anchor = MapPanel->GetCompanyRowGuideTarget(TargetKey); break;
+		case AcquireGuide::GoToCompany: Step.Anchor = MapPanel->GetGoGuideTarget(); break;
+		case AcquireGuide::PressAcquire: Step.Anchor = Info->GetAcquireButtonWidget(); break;
+		case AcquireGuide::ShowIncome: Step.Spot = Company; Step.bObserve = true; Step.bKeepCamera = true; break;
+		default: Step.Spot = AcqMgr && TargetKey != INDEX_NONE ? AcqMgr->GetCompanyActor(TargetKey) : nullptr; break;
+		}
 		return true;
 	}
 
 	case EMissionConditionType::SkipCompanyRecovery:
 	{
-		const int32 TargetKey = AcqMgr ? AcqMgr->FindFirstCompanyKeyInState(EAcqState::Milking) : INDEX_NONE;
+		const int32 TargetKey = AcqMgr
+			? AcqMgr->ResolveTutorialCompanyKeyInState(ActiveMissionRow.TutorialAcquireCompanyKey, EAcqState::Milking) : INDEX_NONE;
 		UCityCompanyInfoWidget* Info = Cast<UCityCompanyInfoWidget>(TopPrompt);
 		UCityCompanyManageWidget* CompanyPanel = Cast<UCityCompanyManageWidget>(TopBottom);
 		if (CompanyPanel && (TargetKey == INDEX_NONE || CompanyPanel->GetCompanyKey() != TargetKey)) CompanyPanel = nullptr;
@@ -4571,10 +5449,11 @@ bool UMissionManagerSubsystem::ResolveForcedTutorialStep(const FContentGuideSpec
 
 	case EMissionConditionType::DemolishFirstCompany:
 	{
-		int32 TargetKey = AcqMgr ? AcqMgr->FindFirstCompanyKeyInState(EAcqState::Depleted) : INDEX_NONE;
+		const int32 PreferredKey = ActiveMissionRow.TutorialAcquireCompanyKey;
+		int32 TargetKey = AcqMgr ? AcqMgr->ResolveTutorialCompanyKeyInState(PreferredKey, EAcqState::Depleted) : INDEX_NONE;
 		if (TargetKey == INDEX_NONE && AcqMgr)
 		{
-			TargetKey = AcqMgr->FindFirstCompanyKeyInState(EAcqState::Milking);
+			TargetKey = AcqMgr->ResolveTutorialCompanyKeyInState(PreferredKey, EAcqState::Milking);
 		}
 		const bool bDemolished = AcqMgr && AcqMgr->FindFirstCompanyKeyInState(EAcqState::Cleared) != INDEX_NONE;
 		UCityCompanyManageWidget* CompanyPanel = Cast<UCityCompanyManageWidget>(TopBottom);
@@ -4596,7 +5475,7 @@ bool UMissionManagerSubsystem::ResolveForcedTutorialStep(const FContentGuideSpec
 		default:
 		{
 			// 회수금은 철거 순간 지갑에 들어온다 ― 무너지는 건물 옆에서 그 이유를 말한다
-			const int32 ClearedKey = AcqMgr ? AcqMgr->FindFirstCompanyKeyInState(EAcqState::Cleared) : INDEX_NONE;
+			const int32 ClearedKey = AcqMgr ? AcqMgr->ResolveTutorialCompanyKeyInState(PreferredKey, EAcqState::Cleared) : INDEX_NONE;
 			Step.Spot = AcqMgr && ClearedKey != INDEX_NONE ? AcqMgr->GetCompanyActor(ClearedKey) : nullptr;
 			Step.bObserve = Step.Spot != nullptr;
 			break;
@@ -4605,36 +5484,52 @@ bool UMissionManagerSubsystem::ResolveForcedTutorialStep(const FContentGuideSpec
 		return true;
 	}
 
-	case EMissionConditionType::ExplainPlot:
+	case EMissionConditionType::AcquireFirstPlot:
 	{
-		const int32 ClearedKey = AcqMgr ? AcqMgr->FindFirstCompanyKeyInState(EAcqState::Cleared) : INDEX_NONE;
-		ACityPlotActor* Plot = FindTutorialClearedPlot(CurWorld);
-		const bool bDialogOpen = Plot && Plot->IsPurchaseDialogOpen();
-		if (TopPrompt && !bDialogOpen)
+		const FTutorialPlotPurchaseTarget Plots = ResolveTutorialPlotPurchaseTarget(CurWorld, ActiveMissionRow.TutorialAcquireCompanyKey);
+		const bool bClearedPlotOwned = Plots.ClearedPlot && Plots.ClearedPlot->IsOwned();
+		const bool bPurchased = bClearedPlotOwned || HasDerivedLatch(TutorialDerivedLatch::PlotPurchased);
+		ACityPlotActor* TargetPlot = Plots.TargetPlot;
+		const bool bDialogOpen = TargetPlot && TargetPlot->IsPurchaseDialogOpen();
+		// 다른 부지의 인수 카드는 닫게만 한다 ― 체험 대상이 아닌 땅을 이 흐름에서 사지 않게
+		if (!bPurchased && !bDialogOpen && TopBottom && TopBottom->IsA<UPlotPurchasePanelWidget>())
 		{
-			ReleaseForUnrelatedPrompt();
+			Step.Anchor = CloseFirst(FindTutorialPanelCloseButton(TopBottom));
 			return true;
 		}
-		Step.Index = ResolvePlotExplainStep(bInOffice, bDialogOpen, HasDerivedLatch(TutorialDerivedLatch::PlotDialogSeen));
-		if (Step.Index == PlotExplainGuide::ExitOffice)
+		Step.Index = ResolvePlotPurchaseStep(bInOffice, bDialogOpen, bPurchased);
+		switch (Step.Index)
 		{
-			ExitOfficeAt(PlotExplainGuide::ExitOffice);
+		case PlotPurchaseGuide::ExitOffice: ExitOfficeAt(PlotPurchaseGuide::ExitOffice); break;
+		// [부지 인수]는 막혀도 켜진 채라 게이트가 풀리지 않는다 ― 살 수 없으면 대상을 비워 부족 문구로 바꾸고 조작을 푼다
+		case PlotPurchaseGuide::PressPurchase:
+			Step.Anchor = TargetPlot->CanBePurchasedNow() ? TargetPlot->GetPurchaseDialogConfirmButtonWidget() : nullptr;
+			break;
+		case PlotPurchaseGuide::WatchOwned:
+		{
+			const USpawnManager* Spawns = CurWorld ? CurWorld->GetSubsystem<USpawnManager>() : nullptr;
+			ACityPlotActor* Bought = Spawns && !DerivedPurchasedPlotId.IsNone() ? Spawns->GetSpawnedPlotById(DerivedPurchasedPlotId) : nullptr;
+			if (!Bought && bClearedPlotOwned)
+			{
+				Bought = Plots.ClearedPlot;
+			}
+			// 철거 자리를 그대로 짚어 카메라가 다시 움직이지 않게 한다
+			Step.Spot = Bought && Bought == Plots.ClearedPlot && Plots.ClearedCompany ? Plots.ClearedCompany : Bought;
+			Step.bObserve = Step.Spot != nullptr;
+			break;
 		}
-		else if (Step.Index == PlotExplainGuide::Explain)
+		default:
 		{
-			// 설명은 잠긴 [인수] 옆에서 한다 ― [닫기]에 붙이면 닫으라는 말로 읽힌다
-			Step.Anchor = Plot->GetPurchaseDialogConfirmButtonWidget();
-			Step.bObserve = true;
+			// 땅 위 [부지 인수] 배지가 곧 누를 버튼이다 ― 배지가 보이면 그것을 짚고, 화면 밖이면 땅부터 비춘다
+			UInGameLayerWidget* InGameLayer = UIMgr ? UIMgr->GetInGameLayer() : nullptr;
+			Step.Anchor = InGameLayer ? InGameLayer->GetVisiblePlotBadgeButton(TargetPlot) : nullptr;
+			if (!Step.Anchor)
+			{
+				// 철거된 건물은 숨겨져도 자리는 남는다 ― 카메라가 방금 비춘 그 자리를 그대로 짚는다
+				Step.Spot = TargetPlot && TargetPlot == Plots.ClearedPlot && Plots.ClearedCompany ? Plots.ClearedCompany : TargetPlot;
+			}
+			break;
 		}
-		else if (Step.Index == PlotExplainGuide::CloseDialog)
-		{
-			Step.Anchor = Plot->GetPurchaseDialogCloseButtonWidget();
-		}
-		else
-		{
-			// 철거된 건물은 숨겨져도 자리는 남는다 — 그 자리를 짚어야 다른 입주 회사 클릭 영역과 겹치지 않는다
-			AActor* ClearedActor = AcqMgr ? AcqMgr->GetCompanyActor(ClearedKey) : nullptr;
-			Step.Spot = ClearedActor ? ClearedActor : Plot;
 		}
 		return true;
 	}
@@ -4644,8 +5539,7 @@ bool UMissionManagerSubsystem::ResolveForcedTutorialStep(const FContentGuideSpec
 		UHQManagePanelWidget* HQ = Cast<UHQManagePanelWidget>(TopPrompt);
 		USaveLoadManager* SaveMgr = GI->GetSubsystem<USaveLoadManager>();
 		const bool bLevelReached = SaveMgr && SaveMgr->GetHQLevel() >= Target;
-		Step.Index = ResolveHQLevelUpStep(bInOffice, HQ != nullptr, HQ && HQ->IsGrowthTabActive(),
-			HasDerivedLatch(TutorialDerivedLatch::HQIntroDone), bLevelReached);
+		Step.Index = ResolveHQLevelUpStep(bInOffice, HQ != nullptr, HQ && HQ->IsGrowthTabActive(), bLevelReached);
 		switch (Step.Index)
 		{
 		case HQLevelUpGuide::ExitOffice:    ExitOfficeAt(HQLevelUpGuide::ExitOffice); break;
@@ -4653,8 +5547,9 @@ bool UMissionManagerSubsystem::ResolveForcedTutorialStep(const FContentGuideSpec
 		// 성장 탭이 아니면 탭, 성장 탭이면 [레벨업] — 조건 미달로 꺼져 있으면 게이트가 풀리고 부족 문구가 뜬다
 		case HQLevelUpGuide::OpenGrowthTab:
 		case HQLevelUpGuide::PressLevelUp:  Step.Anchor = HQ->GetGrowthGuideTargetWidget(); break;
+		// 「화면을 터치하면 닫힙니다」 글자만 짚고 입력은 막지 않는다(IsTapAnywhereStep)
 		case HQLevelUpGuide::WatchLevelUp:  Step.Anchor = Cast<UHQLevelUpCelebrationWidget>(TopPrompt) ? FindTutorialPanelCloseButton(TopPrompt) : nullptr; break;
-		default: break; // 설명은 코치마크가 진행한다
+		default: break;
 		}
 		return true;
 	}
@@ -4662,14 +5557,13 @@ bool UMissionManagerSubsystem::ResolveForcedTutorialStep(const FContentGuideSpec
 	case EMissionConditionType::MenuTour:
 	{
 		UMenuPanelWidget* Menu = Cast<UMenuPanelWidget>(TopPrompt);
-		Step.Index = ResolveMenuTourStep(bInOffice, Menu != nullptr,
-			HasDerivedLatch(TutorialDerivedLatch::MenuIntroDone));
+		Step.Index = ResolveMenuTourStep(bInOffice, Menu != nullptr, HasDerivedLatch(TutorialDerivedLatch::MenuSeen));
 		switch (Step.Index)
 		{
 		case MenuTourGuide::ExitOffice: ExitOfficeAt(MenuTourGuide::ExitOffice); break;
 		case MenuTourGuide::OpenMenu:   Step.Anchor = Dock ? Dock->GetMenuButtonWidget() : CloseFirst(FindTutorialPanelCloseButton(TopBottom)); break;
 		case MenuTourGuide::CloseMenu:  Step.Anchor = Menu->GetCloseButtonWidget(); break;
-		default: break; // 설명 걸음 — 코치마크가 진행한다
+		default: break;
 		}
 		return true;
 	}
@@ -4716,8 +5610,29 @@ bool UMissionManagerSubsystem::ResolveForcedTutorialStep(const FContentGuideSpec
 		const int32 StaffBuilding = Spec.BuildingIndex != INDEX_NONE ? Spec.BuildingIndex : GI->GetCurrentManagedBuildingIndex();
 		const bool bSeatOpen = Staff && StaffBuilding >= 0
 			&& Staff->GetEmployeeCountInBuilding(StaffBuilding) < Staff->GetBuildingEmployeeCapacity(StaffBuilding, false);
-		if (Spec.Condition == EMissionConditionType::RecruitGoalDiscipline && bInTargetOffice && bSeatOpen
-			&& !HasVacantWorkstation(CurWorld))
+		// 바로 다음 미션도 채용이면 그 자리까지 한 번에 놓는다 ― 기획·개발 책상을 따로따로 오가지 않게
+		int32 SeatsToPrepare = 1;
+		if (Spec.Condition == EMissionConditionType::RecruitGoalDiscipline && bSeatOpen)
+		{
+			int32 NextNeed = 0;
+			UTableManagerSubsystem* SeatTables = GI->GetSubsystem<UTableManagerSubsystem>();
+			bool bNextFound = false;
+			const FMissionTable NextRow = SeatTables && !ActiveMissionRow.NextMissionID.IsNone()
+				? SeatTables->GetMissionData(ActiveMissionRow.NextMissionID, bNextFound) : FMissionTable();
+			if (bNextFound && NextRow.bDerivedGuide && NextRow.ConditionType == EMissionConditionType::RecruitGoalDiscipline)
+			{
+				int32 NextHired = 0;
+				for (const FEmployeeInstance& Employee : Staff->GetEmployeesInBuilding(StaffBuilding))
+				{
+					NextHired += GetPrimaryDisciplineSlot(Employee) == static_cast<int32>(NextRow.RequiredRecruitDiscipline) ? 1 : 0;
+				}
+				NextNeed = FTutorialDerivedMissionRules::ResolveTarget(NextRow.ConditionAmount) - NextHired;
+			}
+			SeatsToPrepare = FTutorialDerivedMissionRules::ResolveTutorialSeatsToPrepare(Target - Hired, NextNeed,
+				Staff->GetBuildingEmployeeCapacity(StaffBuilding, false) - Staff->GetEmployeeCountInBuilding(StaffBuilding));
+		}
+		const bool bDeskShort = CountVacantSeats(CurWorld) < SeatsToPrepare;
+		if (Spec.Condition == EMissionConditionType::RecruitGoalDiscipline && bInTargetOffice && bSeatOpen && bDeskShort)
 		{
 			// 성장 도움말은 [책상]까지만 짚는다 — 필수 튜토리얼은 카탈로그·배치 확정까지 이어 줘야 멈추지 않는다
 			if (GetTutorialPlacementMode(GI) == EPlacementMode::Workstation)
@@ -4732,16 +5647,26 @@ bool UMissionManagerSubsystem::ResolveForcedTutorialStep(const FContentGuideSpec
 				Step.Anchor = DeskCatalog->GetDeskGuideCatalogWidget();
 				return true;
 			}
+			// 책상 하나를 놓아 빈자리가 생겨도 아직 모자라면 채용으로 넘어가지 않고 [책상]을 다시 짚는다
+			if (OfficeDock)
+			{
+				Step.Index = RecruitDisciplineGuide::PlaceVacantDesk;
+				Step.Anchor = OfficeDock->GetWorkstationOpenButtonWidget();
+				return true;
+			}
 		}
 		// 한 명만 더 필요하면 일괄 채용으로 정원을 넘겨 채우지 않는다 ― 다음 미션이 다시 「정원이 찼어요」로 돌아간다
-		if (Spec.Condition == EMissionConditionType::RecruitGoalDiscipline && bInTargetOffice && Spec.BuildingIndex != INDEX_NONE
-			&& Target - Hired == 1 && GoalRecruitClickedDiscipline == Spec.Discipline)
+		if (Spec.Condition == EMissionConditionType::RecruitGoalDiscipline && bInTargetOffice && bSeatOpen && !bDeskShort)
 		{
 			UOfficeRecruitmentModalWidget* Modal = RecruitModalWeak.Get();
 			if (Modal && Modal->IsActivated())
 			{
-				Step.Index = RecruitDisciplineGuide::PressPull;
-				Step.Anchor = Modal->GetPullButtonSingleWidget();
+				UCommonButtonBase* DisciplineButton = Cast<UCommonButtonBase>(Modal->GetJobSelectionWidget(Spec.Discipline));
+				const bool bDisciplineSelected = DisciplineButton && DisciplineButton->GetSelected();
+				Step.Index = bDisciplineSelected ? RecruitDisciplineGuide::PressPull : RecruitDisciplineGuide::PickDiscipline;
+				Step.Anchor = bDisciplineSelected
+					? (Target - Hired == 1 ? Modal->GetPullButtonSingleWidget() : Modal->GetPullButtonMultiWidget())
+					: DisciplineButton;
 				return true;
 			}
 		}
@@ -4769,18 +5694,13 @@ bool UMissionManagerSubsystem::ResolveForcedTutorialStep(const FContentGuideSpec
 			}
 			if (Lifecycle == EProjectLifecycle::Developing)
 			{
-				// 목표 프로젝트 개발 중에 「첫 게임 운영이 끝나면」 기다림 문구는 틀린 말이다 — [출시] 대기로 읽는다
-				Step.Index = ResolveForcedBusyProjectStep(Stage->GetProgressData().ProjectID == Spec.TargetProjectIndex);
-				Step.Anchor = OfficeDock ? OfficeDock->GetStripRequirementRowWidget() : nullptr;
-				Step.bObserve = Step.Anchor != nullptr;
+				ResolveProjectDevelopmentGuide(true, OfficeDock, Step);
 				return true;
 			}
 			// 앞 게임 운영이 끝나야 새 기획안을 연다 ― 말없이 기다리게 두지 않고 남은 시간 옆에서 이유를 말한다
 			if (Lifecycle == EProjectLifecycle::Operating && Stage->GetProgressData().ProjectID != Spec.TargetProjectIndex)
 			{
-				Step.Index = LaunchGoalGuide::WaitRunning;
-				Step.Anchor = OfficeDock ? OfficeDock->GetStripOperationTimeWidget() : nullptr;
-				Step.bObserve = Step.Anchor != nullptr;
+				ResolveProjectOperationGuide(GI, true, OfficeDock, Step);
 				return true;
 			}
 			// 카드가 미달 경고로 「그래도 개발」을 띄우면 그 말 그대로 안내한다 ― 예상치는 편차를 뺀 보수적 값이다
@@ -4842,11 +5762,14 @@ bool UMissionManagerSubsystem::ResolveGoalProjectPreparation(const FContentGuide
 	}
 	UWorkstationInfoWidget* DeskPanel = WorkstationPanelWeak.Get();
 	if (DeskPanel && !DeskPanel->IsActivated()) { DeskPanel = nullptr; }
+	UOfficeEmployeePanelWidget* PreparationEmployeePanel = OfficeEmployeePanelWeak.Get();
+	if (PreparationEmployeePanel && !PreparationEmployeePanel->IsActivated()) { PreparationEmployeePanel = nullptr; }
 	if (!bGoalProjectNeedsPreparation)
 	{
-		if (!DeskPanel) { return false; }
+		// 준비가 끝났으면 덮고 있는 성장 패널을 닫아야 도크 [기획안 보기]가 보인다
+		if (!DeskPanel && !PreparationEmployeePanel) { return false; }
 		OutStep.Index = LaunchGoalGuide::Goal::ClosePreparationPanel;
-		OutStep.Anchor = DeskPanel->GetCloseButtonWidget();
+		OutStep.Anchor = DeskPanel ? DeskPanel->GetCloseButtonWidget() : PreparationEmployeePanel->GetCloseButtonWidget();
 		return true;
 	}
 	if (UPitchBoardWidget* Board = PitchBoardWeak.Get(); Board && Board->IsActivated())
@@ -4857,9 +5780,13 @@ bool UMissionManagerSubsystem::ResolveGoalProjectPreparation(const FContentGuide
 	}
 	if (UOfficeEmployeePanelWidget* EmployeePanel = OfficeEmployeePanelWeak.Get(); EmployeePanel && EmployeePanel->IsActivated())
 	{
+		// 누를 수 있는 성장 버튼이 있으면 그것을 — 레벨업 먼저, 다음은 능력치. 둘 다 꺼져 있으면 패널을 지켜본다
+		UWidget* LevelUpButton = EmployeePanel->GetLevelUpButtonWidget();
+		UWidget* StatPointButton = EmployeePanel->GetStatPointTargetWidget();
 		OutStep.Index = LaunchGoalGuide::Goal::PreparationAlternatives;
-		OutStep.Anchor = EmployeePanel;
-		OutStep.bObserve = true;
+		OutStep.Anchor = LevelUpButton && LevelUpButton->GetIsEnabled() ? LevelUpButton
+			: StatPointButton && StatPointButton->GetIsEnabled() ? StatPointButton : static_cast<UWidget*>(EmployeePanel);
+		OutStep.bObserve = OutStep.Anchor == EmployeePanel;
 		return true;
 	}
 	UEmployeeManager* Employees = GetGameInstance()->GetSubsystem<UEmployeeManager>();
@@ -4888,9 +5815,15 @@ bool UMissionManagerSubsystem::ResolveGoalProjectPreparation(const FContentGuide
 		OutStep.Anchor = bTargetDesk ? DeskPanel->GetFirstAffordableGrowthButton(false) : DeskPanel->GetCloseButtonWidget();
 		if (bTargetDesk && !OutStep.Anchor)
 		{
+			// 일괄 수량 때문에 못 사면 [×1]을 짚는다 — 이미 ×1이면 자금을 모으는 동안 패널을 지켜본다
+			const UCheckBox* SingleMode = Cast<UCheckBox>(DeskPanel->GetBulkSingleModeWidget());
 			OutStep.Index = LaunchGoalGuide::Goal::ReducePreparationBulk;
-			OutStep.Anchor = DeskPanel;
-			OutStep.bObserve = true;
+			OutStep.Anchor = SingleMode && !SingleMode->IsChecked() ? VisibleOrNull(DeskPanel->GetBulkSingleModeWidget()) : nullptr;
+			if (!OutStep.Anchor)
+			{
+				OutStep.Anchor = DeskPanel;
+				OutStep.bObserve = true;
+			}
 		}
 	}
 	else if (PreparationDesk)
@@ -4906,6 +5839,267 @@ bool UMissionManagerSubsystem::ResolveGoalProjectPreparation(const FContentGuide
 	return true;
 }
 
+void UMissionManagerSubsystem::ResolveGoalBuildStep(ECompanyType Industry, int32 OpenIndex, int32 PickIndex, int32 PlaceIndex,
+	FGoalGuideStep& OutStep) const
+{
+	if (GetTutorialPlacementMode(GetGameInstance()) == EPlacementMode::Building)
+	{
+		OutStep.Index = PlaceIndex;
+		OutStep.Anchor = BuildPlacementPanelWeak.IsValid() ? BuildPlacementPanelWeak->GetPlaceButtonWidget() : nullptr;
+		return;
+	}
+	// 건설 모달 약참조(BuildModalWeak)는 첫 회사 전용이다 — 맨 위 창으로 읽는다
+	const UUIManagerSubsystem* BuildUI = GetGameInstance()->GetSubsystem<UUIManagerSubsystem>();
+	const UUIBase* BuildBase = BuildUI ? BuildUI->GetUIBase() : nullptr;
+	if (const UBuildModalWidget* Modal = BuildBase ? Cast<UBuildModalWidget>(BuildBase->GetActivePromptWidget()) : nullptr)
+	{
+		// 모달은 첫 산업을 자동 선택한다 — 목표 산업이 아니면 그 타일부터, 맞으면 튜토리얼과 같은 추천 카드
+		const bool bPickIndustry = Industry != ECompanyType::None && Modal->GetSelectedIndustry() != Industry;
+		// 산업을 이미 골랐으면 카드 문구로 ― 「산업을 골라요」가 카드를 짚은 손과 어긋나지 않게(산업 지정 목표만)
+		OutStep.Index = Industry != ECompanyType::None && !bPickIndustry ? GrowthGoalLine::BuildPickCard : PickIndex;
+		OutStep.Anchor = bPickIndustry ? Modal->GetIndustryTileWidget(Industry) : Modal->GetBuildGuideBestCardWidget();
+		return;
+	}
+	UBuildOpenWidget* BuildDock = BuildOpenWidgetWeak.Get();
+	OutStep.Index = OpenIndex;
+	OutStep.Anchor = BuildDock ? BuildDock->GetBuildOpenButtonWidget() : nullptr;
+}
+
+bool UMissionManagerSubsystem::ResolveGoalHQShortfall(FGoalGuideStep& OutStep) const
+{
+	const UCGGameInstance* GI = Cast<UCGGameInstance>(GetGameInstance());
+	UWorld* CurWorld = GetWorld();
+	const EHQGoalShortfall Shortfall = ResolveHQGoalShortfall(GI);
+	if (!GI || !CurWorld || (Shortfall != EHQGoalShortfall::Buildings && Shortfall != EHQGoalShortfall::Employees))
+	{
+		return false;
+	}
+	const bool bInOffice = GI->IsInOfficeMap();
+	if (Shortfall == EHQGoalShortfall::Buildings)
+	{
+		if (bInOffice)
+		{
+			return false;
+		}
+		ResolveGoalBuildStep(ECompanyType::None, GrowthGoalLine::HQOpenBuild, GrowthGoalLine::HQPickBuilding,
+			GrowthGoalLine::HQPlaceBuilding, OutStep);
+		return true;
+	}
+
+	// 직원이 모자라면 빈자리가 있는 회사에서 채용한다 — 지금 회사부터, 다 찼으면 층을 올려 자리를 만든다
+	const UEmployeeManager* Staff = GI->GetSubsystem<UEmployeeManager>();
+	USaveLoadManager* SaveMgr = GI->GetSubsystem<USaveLoadManager>();
+	const USaveGame_GameData* Save = SaveMgr ? SaveMgr->GetCurrentSaveData() : nullptr;
+	if (!Staff || !Save)
+	{
+		return false;
+	}
+	auto HasOpenSeat = [Staff](int32 CompanyIndex)
+	{
+		const int32 SeatCapacity = CompanyIndex >= 0 ? Staff->GetBuildingEmployeeCapacity(CompanyIndex, false) : 0;
+		return SeatCapacity > 0 && Staff->GetEmployeeCountInBuilding(CompanyIndex) < SeatCapacity;
+	};
+	const int32 CurrentCompany = GI->GetCurrentManagedBuildingIndex();
+	int32 SeatCompany = HasOpenSeat(CurrentCompany) ? CurrentCompany : INDEX_NONE;
+	if (SeatCompany == INDEX_NONE)
+	{
+		for (const FBuildingEntitySaveData& Company : Save->GameData.Buildings)
+		{
+			if (HasOpenSeat(Company.BuildingIndex))
+			{
+				SeatCompany = Company.BuildingIndex;
+				break;
+			}
+		}
+	}
+	UOfficeMainWidget* OfficeDock = OfficeMainWeak.Get();
+	if (bInOffice)
+	{
+		if (SeatCompany != CurrentCompany)
+		{
+			OutStep.Index = SeatCompany != INDEX_NONE ? GrowthGoalLine::HQGoToSeat : GrowthGoalLine::HQRaiseFloor;
+			OutStep.Anchor = OfficeLayerWeak.IsValid() ? OfficeLayerWeak->GetBackButtonWidget() : nullptr;
+			return true;
+		}
+		if (!HasVacantWorkstation(CurWorld))
+		{
+			// 빈 책상이면 아무것이나 된다 — 목록의 추천 책상과 배치 [확인]까지 짚는다
+			OutStep.Index = GrowthGoalLine::HQPlaceDesk;
+			const UUIManagerSubsystem* DeskUI = GI->GetSubsystem<UUIManagerSubsystem>();
+			const UUIBase* DeskBase = DeskUI ? DeskUI->GetUIBase() : nullptr;
+			const UOfficeWorkstationPanelWidget* DeskCatalog = DeskBase ? Cast<UOfficeWorkstationPanelWidget>(DeskBase->GetActiveBottomWidget()) : nullptr;
+			if (GetTutorialPlacementMode(GI) == EPlacementMode::Workstation)
+			{
+				OutStep.Index = GrowthGoalLine::HQConfirmDesk;
+				OutStep.Anchor = BuildPlacementPanelWeak.IsValid() ? BuildPlacementPanelWeak->GetPlaceButtonWidget() : nullptr;
+			}
+			else if (DeskCatalog)
+			{
+				OutStep.Index = GrowthGoalLine::HQPickDesk;
+				OutStep.Anchor = DeskCatalog->GetDeskGuideCatalogWidget();
+			}
+			else
+			{
+				OutStep.Anchor = OfficeDock ? OfficeDock->GetWorkstationOpenButtonWidget() : nullptr;
+			}
+			return true;
+		}
+		const UOfficeRecruitmentModalWidget* Modal = RecruitModalWeak.Get();
+		OutStep.Index = GrowthGoalLine::HQRecruit;
+		OutStep.Anchor = Modal && Modal->IsActivated() ? Modal->GetPullButtonSingleWidget()
+			: OfficeDock ? OfficeDock->GetRecruitmentButtonWidget() : nullptr;
+		return true;
+	}
+
+	UBuildingManagePanelWidget* Manage = ManagePanelWeak.Get();
+	if (Manage && !Manage->IsActivated())
+	{
+		Manage = nullptr;
+	}
+	ABuildingBaseActor* PanelCompany = Manage ? Manage->GetTargetBuilding() : nullptr;
+	UEntityManager* Entities = CurWorld->GetSubsystem<UEntityManager>();
+	if (SeatCompany != INDEX_NONE)
+	{
+		OutStep.Index = GrowthGoalLine::HQGoToSeat;
+		if (PanelCompany && HasOpenSeat(PanelCompany->GetBuildingIndex()))
+		{
+			OutStep.Anchor = Manage->GetEnterOfficeButtonWidget();
+		}
+		else
+		{
+			OutStep.Spot = Entities ? Entities->GetBuildingByIndex(SeatCompany) : nullptr;
+		}
+		return true;
+	}
+	// 실제 다음 층 비용이 가장 싼 회사를 짚는다. 다른 회사 패널은 공용 닫기 판정이 먼저 닫는다.
+	OutStep.Index = GrowthGoalLine::HQRaiseFloor;
+	ABuildingBaseActor* FloorCompany = FindCheapestHQFloorCompany(GI, CurWorld);
+	if (FloorCompany && PanelCompany == FloorCompany)
+	{
+		OutStep.Anchor = Manage->IsEnhancementTabActive() ? Manage->GetBuildingFloorUpgradeButtonWidget()
+			: Manage->GetEnhancementTabButtonWidget();
+	}
+	else
+	{
+		OutStep.Spot = FloorCompany;
+	}
+	return true;
+}
+
+bool UMissionManagerSubsystem::ResolveGoalHQBrickUpgrade(FGoalGuideStep& OutStep) const
+{
+	const UCGGameInstance* GI = Cast<UCGGameInstance>(GetGameInstance());
+	USaveLoadManager* SaveMgr = GI ? GI->GetSubsystem<USaveLoadManager>() : nullptr;
+	const USaveGame_GameData* Save = SaveMgr ? SaveMgr->GetCurrentSaveData() : nullptr;
+	const UResourceItemManager* Resources = GI ? GI->GetSubsystem<UResourceItemManager>() : nullptr;
+	const UTableManagerSubsystem* Tables = GI ? GI->GetSubsystem<UTableManagerSubsystem>() : nullptr;
+	if (!Save || !Resources || !Tables) { return false; }
+	// 사무실에는 도시 건물 액터가 없다. 일시적인 조회 불가를 투자 거절로 기록하지 않는다.
+	if (GI->IsInOfficeMap()) { return false; }
+	int64 RequiredBricks = 0;
+	const EHQGoalShortfall Shortfall = ResolveHQGoalShortfall(GI);
+	if (Shortfall == EHQGoalShortfall::Buildings)
+	{
+		TArray<FBuildableCardTable> Cards = Tables->GetBuildableInfos();
+		UBuildModalWidget::ApplyBuildCostProgression(Cards, Save->GameData.Buildings.Num());
+		int64 CheapestBricks = MAX_int64;
+		for (const FBuildableCardTable& Card : Cards)
+		{
+			bool bBuildingFound = false;
+			const FBuildingData Definition = Tables->GetBuildingData(Card.RowName, bBuildingFound);
+			if (!bBuildingFound || Save->GameData.HQLevel < Definition.RequiredHQLevel) { continue; }
+			int64 CardBricks = 0;
+			bool bOtherCostShort = false;
+			for (const FConstructionCost& Cost : Card.ConstructionCosts)
+			{
+				if (Cost.ResourceType == EResourceType::Brick) { CardBricks = Cost.Cost; }
+				else if (Resources->GetResourceAmount(Cost.ResourceType) < Cost.Cost) { bOtherCostShort = true; }
+			}
+			if (!bOtherCostShort) { CheapestBricks = FMath::Min(CheapestBricks, CardBricks); }
+		}
+		RequiredBricks = CheapestBricks == MAX_int64 ? 0 : CheapestBricks;
+	}
+	else if (Shortfall == EHQGoalShortfall::Employees)
+	{
+		const UEmployeeManager* Staff = GI->GetSubsystem<UEmployeeManager>();
+		if (!Staff) { return false; }
+		for (const FBuildingEntitySaveData& Company : Save->GameData.Buildings)
+		{
+			if (Staff->GetEmployeeCountInBuilding(Company.BuildingIndex)
+				< Staff->GetBuildingEmployeeCapacity(Company.BuildingIndex, false))
+			{
+				HQBrickUpgradeHint.Dismiss();
+				return false;
+			}
+		}
+		if (const ABuildingBaseActor* FloorCompany = FindCheapestHQFloorCompany(GI, GetWorld()))
+		{
+			RequiredBricks = FloorCompany->GetUpgradeCost(EBuildingEnhancementType::BuildingFloor);
+		}
+	}
+	if (RequiredBricks <= 0)
+	{
+		HQBrickUpgradeHint.Dismiss();
+		return false;
+	}
+	if (!HQBrickUpgradeHint.Update(Save->GameData.HQLevel + 1,
+		Resources->GetResourceAmount(EResourceType::Brick), RequiredBricks)) { return false; }
+	OutStep = FGoalGuideStep();
+	UFactoryPanelWidget* FactoryPanel = FactoryPanelWeak.Get();
+	if (!FactoryPanel || !FactoryPanel->IsActivated())
+	{
+		OutStep.Index = GrowthGoalLine::HQBrickOpenFactory;
+		OutStep.Anchor = BuildOpenWidgetWeak.IsValid() ? BuildOpenWidgetWeak->GetFactoryOpenButtonWidget() : nullptr;
+		return true;
+	}
+	if (UWidget* SingleModeTarget = FactoryPanel->GetSingleUpgradeModeTarget())
+	{
+		OutStep.Index = GrowthGoalLine::HQBrickSingleMode;
+		OutStep.Anchor = SingleModeTarget;
+		return true;
+	}
+	const ABrickFactory* Factory = Cast<ABrickFactory>(UGameplayStatics::GetActorOfClass(GetWorld(), ABrickFactory::StaticClass()));
+	if (Factory)
+	{
+		const EFactoryUpgradeType OutputTypes[] = {EFactoryUpgradeType::HoldProductionSpeed,
+			EFactoryUpgradeType::HoldProductionAmount, EFactoryUpgradeType::LaborerCount};
+		HQGrowthGuideRules::FBrickUpgradeCandidate Candidates[3];
+		UCostActionButtonWidget* OutputButtons[3] = {};
+		for (int32 OutputIndex = 0; OutputIndex < 3; ++OutputIndex)
+		{
+			const EFactoryUpgradeType OutputType = OutputTypes[OutputIndex];
+			HQGrowthGuideRules::FBrickUpgradeCandidate& Candidate = Candidates[OutputIndex];
+			const int32 OutputLevel = Factory->GetUpgradeLevel(OutputType);
+			const int32 OutputMaxLevel = Factory->GetUpgradeMaxLevel(OutputType);
+			Candidate.bMaxed = OutputLevel >= 0 && OutputMaxLevel != INDEX_NONE
+				&& (OutputMaxLevel > 0 || OutputType == EFactoryUpgradeType::LaborerCount) && OutputLevel >= OutputMaxLevel;
+			if (OutputLevel < 0 || OutputLevel >= MAX_int32 || OutputMaxLevel == INDEX_NONE
+				|| Candidate.bMaxed || Factory->GetAllowedUpgradeCount(OutputType) <= 0) { continue; }
+			FFactoryUpgradeDefinition OutputDefinition;
+			if (!Tables->GetFactoryUpgradeDefinition(OutputType, OutputDefinition)) { continue; }
+			Candidate.Cost = OutputDefinition.CalculateUpgradeCost(OutputLevel);
+			Candidate.BricksPerSecond = Factory->PreviewUpgradeBricksPerSecond(OutputType);
+			OutputButtons[OutputIndex] = Cast<UCostActionButtonWidget>(FactoryPanel->GetUpgradeTarget(OutputType));
+			Candidate.bCanPurchase = Resources->GetResourceAmount(OutputDefinition.CostResourceType) >= Candidate.Cost
+				&& OutputButtons[OutputIndex] && OutputButtons[OutputIndex]->CanAfford();
+		}
+		const HQGrowthGuideRules::EBrickUpgradeChoice Choice = HQGrowthGuideRules::PickBrickUpgrade(Factory->GetDesiredLaborerCount(),
+			Factory->GetOfflineBricksPerSecond(), Candidates[0], Candidates[1], Candidates[2]);
+		if (Choice != HQGrowthGuideRules::EBrickUpgradeChoice::None)
+		{
+			const int32 ChosenIndex = Choice == HQGrowthGuideRules::EBrickUpgradeChoice::Speed ? 0
+				: Choice == HQGrowthGuideRules::EBrickUpgradeChoice::Capacity ? 1 : 2;
+			HQBrickUpgradeType = OutputTypes[ChosenIndex];
+			OutStep.Index = GrowthGoalLine::HQBrickUpgrade;
+			OutStep.Anchor = OutputButtons[ChosenIndex];
+			return true;
+		}
+	}
+	OutStep.Index = GrowthGoalLine::HQBrickCloseFactory;
+	OutStep.Anchor = FactoryPanel->GetCloseButtonWidget();
+	return true;
+}
+
 FGoalGuideStep UMissionManagerSubsystem::ResolveContentStep(const FContentGuideSpec& Spec) const
 {
 	FGoalGuideStep Step;
@@ -4914,6 +6108,17 @@ FGoalGuideStep UMissionManagerSubsystem::ResolveContentStep(const FContentGuideS
 	if (!GI)
 	{
 		return Step;
+	}
+	if (!Spec.bForcedTutorial && Spec.Condition == EMissionConditionType::ReachHQLevel)
+	{
+		FContentGuideSpec IncomeSpec;
+		FName IncomeCopyID;
+		if (ResolveHQIncomeGuide(GI, IncomeSpec, false, &IncomeCopyID))
+		{
+			FGoalGuideStep IncomeStep = ResolveContentStep(IncomeSpec);
+			IncomeStep.CopyGoalID = IncomeCopyID;
+			return IncomeStep;
+		}
 	}
 	// 필수 튜토리얼만 성장 도움말이 플레이어 선택에 맡기던 대상까지 짚는다. 성장 도움말(false)은 아래 공용 판정 그대로
 	if (Spec.bForcedTutorial && ResolveForcedTutorialStep(Spec, Step))
@@ -4931,6 +6136,9 @@ FGoalGuideStep UMissionManagerSubsystem::ResolveContentStep(const FContentGuideS
 	if (Manage && !Manage->IsActivated()) Manage = nullptr;
 	UBuildOpenWidget* Dock = BuildOpenWidgetWeak.Get();
 	UOfficeMainWidget* OfficeDock = OfficeMainWeak.Get();
+	const UUIManagerSubsystem* GuideUIManager = GI->GetSubsystem<UUIManagerSubsystem>();
+	UUIBase* GuideUIBase = GuideUIManager ? GuideUIManager->GetUIBase() : nullptr;
+	UCommonActivatableWidget* GuidePrompt = GuideUIBase ? GuideUIBase->GetActivePromptWidget() : nullptr;
 
 	// 0번은 항상 장소 이동 — 도시 목표인데 사무실에 있으면 [나가기] 로 되돌린다
 	auto ExitOffice = [this, &Step]()
@@ -4957,10 +6165,41 @@ FGoalGuideStep UMissionManagerSubsystem::ResolveContentStep(const FContentGuideS
 
 	switch (Spec.Condition)
 	{
-	case EMissionConditionType::PlaceFirstPainting:        // G7 그림 — 사무실
-		if (!bInOffice) { EnterOffice(); }
-		else { Step.Index = 1; Step.Anchor = OfficeDock ? OfficeDock->GetDecorationOpenButtonWidget() : nullptr; }
+	case EMissionConditionType::OpenSkylineLobby:
+	{
+		UMenuPanelWidget* SkylineMenu = Cast<UMenuPanelWidget>(GuidePrompt);
+		Step.Index = CGRGoalGuideStep::ResolveSkylineVisitStep(bInOffice, SkylineMenu != nullptr,
+			GuideUIManager && GuideUIManager->IsSkylineScreenShown());
+		if (Step.Index == 0) { ExitOffice(); }
+		else if (Step.Index == 1) { Step.Anchor = Dock ? Dock->GetMenuButtonWidget() : nullptr; }
+		else if (Step.Index == 2) { Step.Anchor = SkylineMenu->GetSkylineTileWidget(); }
 		break;
+	}
+
+	case EMissionConditionType::PlaceFirstPainting:        // G7 그림 — 사무실 [장식] → 그림 카드 → 배치 [확인]
+	{
+		if (!bInOffice) { EnterOffice(); break; }
+		// 목록이 열리면 도크는 그려지지 않는다 — 목록 안의 그림 카드와 배치 [확인]까지 짚는다
+		UOfficeDecorationPanelWidget* DecoCatalog = Cast<UOfficeDecorationPanelWidget>(
+			GuideUIBase ? GuideUIBase->GetActiveBottomWidget() : nullptr);
+		Step.Index = 1;
+		if (GetTutorialPlacementMode(GI) == EPlacementMode::WallDecoration)
+		{
+			Step.Index = GrowthGoalLine::PaintingPlace;
+			Step.Anchor = BuildPlacementPanelWeak.IsValid() ? BuildPlacementPanelWeak->GetPlaceButtonWidget() : nullptr;
+		}
+		else if (DecoCatalog)
+		{
+			Step.Anchor = DecoCatalog->IsCategoryListed(EDecorationCategory::Picture)
+				? DecoCatalog->GetCheapestAffordableCardWidget(EDecorationCategory::Picture)
+				: DecoCatalog->GetCategoryNavigationWidget(EDecorationCategory::Picture);
+		}
+		else
+		{
+			Step.Anchor = OfficeDock ? OfficeDock->GetDecorationOpenButtonWidget() : nullptr;
+		}
+		break;
+	}
 
 	case EMissionConditionType::UpgradeFactoryStats:
 	case EMissionConditionType::ReachFactoryProductionLevel:
@@ -4970,8 +6209,15 @@ FGoalGuideStep UMissionManagerSubsystem::ResolveContentStep(const FContentGuideS
 			Step.Index = 2;
 			Step.Anchor = Spec.Condition == EMissionConditionType::ReachFactoryProductionLevel
 				? FactoryPanel->GetUpgradeTarget(EFactoryUpgradeType::HoldProductionAmount)
-				: FactoryPanel->GetFirstAffordableUpgradeTarget();
-			if (!Step.Anchor) { Step.Anchor = FactoryPanel; Step.bObserve = true; }
+				: Spec.bForcedTutorial ? FactoryPanel->GetFirstAffordableUpgradeTarget()
+				: KeepGrowthAnchorIfWaitable(FactoryPanel->GetFirstAffordableUpgradeTarget(true));
+			if (!Step.Anchor)
+			{
+				// 짚을 버튼이 없으면 패널 전체를 관찰 대상으로 두고 말풍선은 강화 목록 옆에 붙인다
+				Step.Anchor = FactoryPanel;
+				Step.TooltipAnchor = FindFactoryUpgradeListWidget(FactoryPanel);
+				Step.bObserve = true;
+			}
 		}
 		else
 		{
@@ -4998,6 +6244,7 @@ FGoalGuideStep UMissionManagerSubsystem::ResolveContentStep(const FContentGuideS
 		const TArray<FCountryInfoTable> Countries = Tables ? Tables->GetAllCountryInfos() : TArray<FCountryInfoTable>();
 		TArray<TPair<EResourceType, int32>> RecipeMaterials;
 		TArray<EResourceType> NeededMaterials;
+		TMap<EResourceType, int64> Inventory;
 		int32 TargetProductIndex = Spec.TargetProjectIndex;
 		int32 TargetQuantity = 1;
 		bool bHasPendingOrder = false;
@@ -5042,7 +6289,7 @@ FGoalGuideStep UMissionManagerSubsystem::ResolveContentStep(const FContentGuideS
 			{
 				Recipe.CollectMaterials(RecipeMaterials);
 				const UResourceItemManager* Resources = GetGameInstance()->GetSubsystem<UResourceItemManager>();
-				const TMap<EResourceType, int64> Inventory = Resources ? Resources->GetAllResources() : TMap<EResourceType, int64>();
+				Inventory = Resources ? Resources->GetAllResources() : TMap<EResourceType, int64>();
 				NeededMaterials = ManufacturingGuideCountryRules::MissingMaterials(RecipeMaterials, Inventory, TargetQuantity);
 			}
 			else
@@ -5051,15 +6298,84 @@ FGoalGuideStep UMissionManagerSubsystem::ResolveContentStep(const FContentGuideS
 					static_cast<int32>(Spec.Industry), TargetProductIndex);
 			}
 		}
+		TArray<EResourceType> ActiveMiningResources;
+		for (const ECountryType Country : Mines ? Mines->GetActiveCountries() : TArray<ECountryType>())
+		{
+			for (const FMineLineState& Line : Mines->GetMineLines(Country)) { ActiveMiningResources.AddUnique(Line.Resource); }
+		}
+		TArray<EResourceType> MissingMiningLines = ManufacturingGuideCountryRules::MaterialsWithoutMiningLines(
+			NeededMaterials, ActiveMiningResources);
+		// 갈 수 없거나 빈 라인이 없는 나라를 좇아 창을 반복해서 닫지 않는다.
+		MissingMiningLines.RemoveAll([this, &Countries, Mines](EResourceType Resource)
+		{
+			return !Countries.ContainsByPredicate([this, Mines, Resource](const FCountryInfoTable& CountryRow)
+			{
+				return Mines && CountryRow.bSupportsMine && CountryRow.MinableResources.Contains(Resource)
+					&& OverseasActions::IsCountryUnlocked(GetGameInstance(), CountryRow.CountryType)
+					&& Mines->GetActiveLineCount(CountryRow.CountryType) < Mines->GetMaxLines(CountryRow.CountryType);
+			});
+		});
 		const bool bRecoverMaterials = bFactoryGoal && ManufacturingGuideCountryRules::ShouldRecoverMaterials(
 			bHasMatchingFactoryLine, bHasPendingOrder, bHasRecipe, NeededMaterials);
+		if (bRecoverMaterials) { Step.LineProductIndex = TargetProductIndex; }
+		// 문구가 짚은 원료를 이름·수량으로 부른다 ― 지금 창고 보유량 / 제품 TargetQuantity 개 분량
+		auto SetLineMaterial = [&Step, &RecipeMaterials, &Inventory, TargetQuantity](EResourceType LineMaterial)
+		{
+			Step.LineResource = LineMaterial;
+			Step.LineHave = Inventory.FindRef(LineMaterial);
+			const TPair<EResourceType, int32>* RecipeEntry = RecipeMaterials.FindByPredicate(
+				[LineMaterial](const TPair<EResourceType, int32>& Pair) { return Pair.Key == LineMaterial; });
+			Step.LineNeed = RecipeEntry ? static_cast<int64>(RecipeEntry->Value) * TargetQuantity : 0;
+		};
+		// 이 나라에서 캘 모자란 원료. bNeededOnly 가 아니면 모자란 게 없을 때 이 나라의 레시피 원료·첫 원료로 대신한다
+		auto FindMinableMaterial = [&NeededMaterials, &MissingMiningLines, &RecipeMaterials](const FCountryInfoTable* MineCountry, bool bNeededOnly) -> EResourceType
+		{
+			if (!MineCountry) { return EResourceType::None; }
+			const EResourceType NextMaterial = ManufacturingGuideCountryRules::NextMineMaterial(*MineCountry, NeededMaterials, MissingMiningLines);
+			if (NextMaterial != EResourceType::None) { return NextMaterial; }
+			if (bNeededOnly) { return EResourceType::None; }
+			for (const TPair<EResourceType, int32>& RecipePair : RecipeMaterials)
+			{
+				if (MineCountry->MinableResources.Contains(RecipePair.Key)) { return RecipePair.Key; }
+			}
+			return MineCountry->MinableResources.IsEmpty() ? EResourceType::None : MineCountry->MinableResources[0];
+		};
 		if (Detail)
 		{
 			Step.Index = 3;
-			if (Detail->IsProductionStartPopupOpen()
-				|| (bMineGoal && Detail->GetCurrentTabIndex() != UCountryDetailWidget::TAB_INDEX_MINE))
+			// 생산 설정 창은 [시작] 하나로 끝난다 ― 주문·수량은 창이 미리 골라 둔다
+			if (UProductionStartPopupWidget* Popup = Detail->GetOpenProductionPopup())
 			{
-				Step.bObserve = true;
+				// 다 만들어야 받는다 ― 목표에 남은 수보다 많이 골라 두면 첫 제품까지 오래 기다리니 수량부터 줄인다
+				int64 GoalRemaining = 0;
+				const UGoalBoardSubsystem* GoalBoard = bFactoryGoal && !Spec.bForcedTutorial
+					? GetGameInstance()->GetSubsystem<UGoalBoardSubsystem>() : nullptr;
+				if (GoalBoard)
+				{
+					TArray<FGoalBoardEntry> GoalEntries;
+					GoalBoard->GetBoardEntries(GoalEntries);
+					const FName TrackedGoal = GoalBoard->GetTrackedGoalID();
+					if (const FGoalBoardEntry* TrackedEntry = GoalEntries.FindByPredicate(
+						[TrackedGoal](const FGoalBoardEntry& GoalEntry) { return GoalEntry.GoalID == TrackedGoal; }))
+					{
+						GoalRemaining = TrackedEntry->ProgressTarget - TrackedEntry->ProgressCurrent;
+					}
+				}
+				UWidget* MinButton = GoalRemaining > 0
+					&& Popup->GetSelectedQuantity() > FMath::Max<int64>(GoalRemaining, Popup->GetMinQuantity())
+					? VisibleOrNull(Popup->GetMinQuantityButtonWidget()) : nullptr;
+				if (MinButton)
+				{
+					Step.Index = GrowthGoalLine::FactoryPopupMin;
+					Step.LineNeed = Popup->GetMinQuantity();
+				}
+				else
+				{
+					Step.Index = GrowthGoalLine::FactoryPopupStart;
+					Step.LineNeed = Popup->GetSelectedQuantity();
+				}
+				Step.Anchor = MinButton ? MinButton : VisibleOrNull(Popup->GetAcceptButtonWidget());
+				Step.bObserve = Step.Anchor == nullptr;
 				break;
 			}
 			const FCountryInfoTable* DetailCountry = Countries.FindByPredicate([Detail](const FCountryInfoTable& Row)
@@ -5071,18 +6387,76 @@ FGoalGuideStep UMissionManagerSubsystem::ResolveContentStep(const FContentGuideS
 				{
 					return DetailCountry->MinableResources.Contains(Resource);
 				});
+			if (UMinePickerWidget* OpenPicker = Detail->GetOpenMinePicker(); OpenPicker
+				&& ((!bMineGoal && !bRecoverMaterials) || !DetailCountry
+					|| ManufacturingGuideCountryRules::NextMineMaterial(*DetailCountry, MissingMiningLines, MissingMiningLines) == EResourceType::None))
+			{
+				UModalFrameWidget* PickerFrame = Cast<UModalFrameWidget>(OpenPicker->GetWidgetFromName(TEXT("ModalFrame")));
+				Step.Index = INDEX_NONE;
+				Step.Anchor = VisibleOrNull(PickerFrame ? static_cast<UWidget*>(PickerFrame->GetCloseButton())
+					: OpenPicker->GetWidgetFromName(TEXT("CloseButton")));
+				if (!Step.Anchor) { Step.Anchor = OpenPicker; Step.bObserve = true; }
+				break;
+			}
 			const bool bWrongFactory = bFactoryGoal && !bRecoverMaterials && DetailCountry
 				&& !ManufacturingGuideCountryRules::SupportsFactoryIndustry(*DetailCountry, Spec.Industry);
-			if (bFactoryGoal && ((bRecoverMaterials && !bCanMineNeeded)
-				|| (!bRecoverMaterials && (bWrongFactory || Detail->GetCurrentTabIndex() == UCountryDetailWidget::TAB_INDEX_MINE))))
+			const bool bInstallElsewhere = (bMineGoal || bRecoverMaterials) && DetailCountry
+				&& ManufacturingGuideCountryRules::ShouldLeaveMineForInstallation(*DetailCountry, MissingMiningLines);
+			const bool bSharedMineWait = MissingMiningLines.IsEmpty() && DetailCountry && DetailCountry->bSupportsMine
+				&& RecipeMaterials.ContainsByPredicate([DetailCountry](const TPair<EResourceType, int32>& Material)
+				{
+					return DetailCountry->MinableResources.Contains(Material.Key);
+				});
+			const bool bWrongMine = bMineGoal && (!DetailCountry || !DetailCountry->bSupportsMine
+				|| (!NeededMaterials.IsEmpty() && !bCanMineNeeded && !bSharedMineWait));
+			if (bInstallElsewhere || bWrongMine || (bFactoryGoal && ((bRecoverMaterials && !bCanMineNeeded && !bSharedMineWait)
+				|| (!bRecoverMaterials && (bWrongFactory || Detail->GetCurrentTabIndex() == UCountryDetailWidget::TAB_INDEX_MINE)))))
 			{
-				Step.Index = 5;
+				Step.Index = bInstallElsewhere ? (bMineGoal ? GrowthGoalLine::MineInstallNext : GrowthGoalLine::FactoryInstallNext)
+					: bWrongMine ? GrowthGoalLine::MineWrongCountry : 5;
+				// 닫는 이유를 말한다 ― 이 나라 원료는 다 모였다 / 원료가 다 모여 공장으로 간다
+				if (bFactoryGoal && bRecoverMaterials && !bInstallElsewhere)
+				{
+					const EResourceType DoneMaterial = FindMinableMaterial(DetailCountry, false);
+					if (RecipeMaterials.ContainsByPredicate([DoneMaterial](const TPair<EResourceType, int32>& Pair) { return Pair.Key == DoneMaterial; }))
+					{
+						Step.Index = GrowthGoalLine::FactoryMaterialDone;
+						SetLineMaterial(DoneMaterial);
+					}
+				}
+				else if (bFactoryGoal && bHasRecipe && NeededMaterials.IsEmpty())
+				{
+					Step.Index = GrowthGoalLine::FactoryCloseReady;
+				}
 				UPanelHeaderWidget* Header = Cast<UPanelHeaderWidget>(Detail->GetWidgetFromName(TEXT("PanelHeader")));
 				Step.Anchor = Header ? VisibleOrNull(Header->GetCloseButton()) : nullptr;
 				if (!Step.Anchor) { Step.Anchor = Detail; Step.bObserve = true; }
 				break;
 			}
 			if (bRecoverMaterials) { Step.Index = 4; }
+			const EResourceType WantedResource = FindMinableMaterial(DetailCountry, true);
+			// 광산 고르기 창 ― 이 나라에서 캘 수 있는 모자란 재료 카드를 고른 뒤 [시작]. 문구는 링이 짚은 원료를 부른다
+			if (UMinePickerWidget* Picker = Detail->GetOpenMinePicker())
+			{
+				const bool bPickCard = WantedResource != EResourceType::None && Picker->GetSelectedResource() != WantedResource;
+				Step.Anchor = VisibleOrNull(bPickCard ? Picker->GetResourceCardWidget(WantedResource) : Picker->GetStartButtonWidget());
+				Step.bObserve = Step.Anchor == nullptr;
+				const EResourceType PickerMaterial = WantedResource != EResourceType::None ? WantedResource : Picker->GetSelectedResource();
+				if (Step.Anchor && PickerMaterial != EResourceType::None && (bMineGoal || bRecoverMaterials))
+				{
+					if (bRecoverMaterials)
+					{
+						Step.Index = bPickCard ? GrowthGoalLine::FactoryPickCard : GrowthGoalLine::FactoryPressInstall;
+						SetLineMaterial(PickerMaterial);
+					}
+					else
+					{
+						Step.Index = bPickCard ? GrowthGoalLine::MinePickCard : GrowthGoalLine::MinePressInstall;
+						Step.LineResource = PickerMaterial;
+					}
+				}
+				break;
+			}
 			const int32 WantedTab = (bMineGoal || bRecoverMaterials)
 				? UCountryDetailWidget::TAB_INDEX_MINE
 				: bFactoryGoal
@@ -5095,8 +6469,82 @@ FGoalGuideStep UMissionManagerSubsystem::ResolveContentStep(const FContentGuideS
 			UWidget* Target = VisibleOrNull(Detail->GetWidgetFromName(TargetName));
 			const FVector2D TargetSize = Target ? Target->GetCachedGeometry().GetLocalSize() : FVector2D::ZeroVector;
 			Step.Anchor = TargetSize.X > 1.f && TargetSize.Y > 1.f ? Target : nullptr;
+			// 받기·생산 버튼은 생산 페이지에 있다 ― 강화 페이지를 보고 있으면 [생산]부터 누르게 한다
+			const UDrawerPageToggleWidget* PageToggle = bFactoryGoal && !bRecoverMaterials && Detail->GetCurrentTabIndex() == WantedTab
+				? Cast<UDrawerPageToggleWidget>(Detail->GetWidgetFromName(TEXT("PageToggle"))) : nullptr;
+			UWidget* ProductionPage = PageToggle && PageToggle->IsVisible() && PageToggle->GetPage() == CountryDrawer::EDrawerPage::Upgrade
+				? VisibleOrNull(PageToggle->GetWidgetFromName(TEXT("ProductionSegment"))) : nullptr;
 			if (!Step.Anchor) { Step.Anchor = Detail; Step.bObserve = true; }
-			else if (Detail->GetCurrentTabIndex() == WantedTab) { Step.bObserve = true; }
+			else if (ProductionPage)
+			{
+				Step.Anchor = ProductionPage;
+				Step.Index = GrowthGoalLine::FactoryOpenProductionPage;
+			}
+			else if (Detail->GetCurrentTabIndex() == WantedTab)
+			{
+				// 누를 버튼이 하나뿐인 걸음은 카드 대신 그 버튼을 짚는다 ― 채광·생산이 도는 동안만 카드를 지켜본다
+				UWidget* Button = nullptr;
+				if (bMineGoal || bRecoverMaterials)
+				{
+					EResourceType MiningMaterial = EResourceType::None;
+					for (const FMineLineState& Line : Mines ? Mines->GetMineLines(Detail->GetCurrentCountry()) : TArray<FMineLineState>())
+					{
+						if (NeededMaterials.IsEmpty() || NeededMaterials.Contains(Line.Resource)) { MiningMaterial = Line.Resource; break; }
+					}
+					const bool bInstallHere = WantedResource != EResourceType::None && MissingMiningLines.Contains(WantedResource);
+					const bool bAlreadyMining = !bInstallHere && (MiningMaterial != EResourceType::None || bSharedMineWait);
+					Button = bAlreadyMining ? nullptr : VisibleOrNull(Detail->GetFirstEmptyMineRowActionWidget());
+					// 설치 뒤엔 누를 곳이 없다 ― 같은 설명을 되풀이하지 않고 무엇을 몇 개 기다리는지 말한다
+					const EResourceType RowMaterial = bInstallHere ? WantedResource : MiningMaterial != EResourceType::None ? MiningMaterial
+						: FindMinableMaterial(DetailCountry, false);
+					if ((bAlreadyMining || Button) && RowMaterial != EResourceType::None)
+					{
+						if (bRecoverMaterials)
+						{
+							Step.Index = bAlreadyMining ? GrowthGoalLine::FactoryWaitMine : GrowthGoalLine::FactoryOpenMineRow;
+							SetLineMaterial(RowMaterial);
+						}
+						else
+						{
+							Step.Index = bAlreadyMining ? GrowthGoalLine::MineWaitIntake : GrowthGoalLine::MineOpenRow;
+							Step.LineResource = RowMaterial;
+						}
+					}
+				}
+				else if (bFactoryGoal)
+				{
+					// 래퍼는 늘 켜져 있다 ― 받을 것이 없어 회색인 [모두 받기]를 짚지 않게 안쪽 버튼까지 본다
+					FString HeroReason;
+					UWidget* Claim = VisibleOrNull(Detail->GetFactoryHeroActionWidget());
+					Button = Claim && IsGuideTargetActionable(Claim, HeroReason) ? Claim
+						: bHasMatchingFactoryLine ? nullptr : VisibleOrNull(Detail->GetFirstEmptyFactoryRowActionWidget());
+					if (Button && Button == Claim) { Step.Index = GrowthGoalLine::FactoryCollectProduct; }
+					// 이 공장에서 같은 제품 라인이 도는 중 ― 완성되면 [모두 받기]가 켜진다
+					const bool bProducingHere = !Button && Factories && Factories->GetActiveLines(Detail->GetCurrentCountry())
+						.ContainsByPredicate([&Spec, TargetProductIndex](const FWorldFactoryLineState& FactoryLine)
+						{
+							return FactoryLine.CompanyType == Spec.Industry && FactoryLine.ProductIndex == TargetProductIndex;
+						});
+					if (bProducingHere) { Step.Index = GrowthGoalLine::FactoryWaitProduct; }
+				}
+				else
+				{
+					FString HeroReason;
+					UWidget* Sell = VisibleOrNull(Detail->GetPortHeroActionWidget());
+					Button = Sell && IsGuideTargetActionable(Sell, HeroReason) ? Sell : nullptr;
+				}
+				if (Button) { Step.Anchor = Button; }
+				else
+				{
+					Step.bObserve = true;
+					if (Step.Index == GrowthGoalLine::MineWaitIntake || Step.Index == GrowthGoalLine::FactoryWaitMine
+						|| Step.Index == GrowthGoalLine::FactoryWaitProduct)
+					{
+						Step.Anchor = Map ? Map->GetProductionHoldGuideWidget() : nullptr;
+						Step.bHold = Step.Anchor != nullptr;
+					}
+				}
+			}
 		}
 		else if (Map)
 		{
@@ -5110,6 +6558,7 @@ FGoalGuideStep UMissionManagerSubsystem::ResolveContentStep(const FContentGuideS
 			Step.Index = 2;
 			UWidget* FirstEligible = nullptr;
 			UWidget* BestMedallion = nullptr;
+			const FCountryInfoTable* PickedCountry = nullptr;
 			int32 BestPriority = INDEX_NONE;
 			for (const FCountryInfoTable& CountryRow : Countries)
 			{
@@ -5123,7 +6572,7 @@ FGoalGuideStep UMissionManagerSubsystem::ResolveContentStep(const FContentGuideS
 				if (!Medallion || !Medallion->Get() || !Medallion->Get()->IsVisible()) { continue; }
 				const FVector2D PinSize = Medallion->Get()->GetCachedGeometry().GetLocalSize();
 				if (PinSize.X <= 1.f || PinSize.Y <= 1.f) { continue; }
-				if (!FirstEligible && !bSelectMine) { FirstEligible = Medallion->Get(); }
+				if (!FirstEligible && !bSelectMine) { FirstEligible = Medallion->Get(); PickedCountry = &CountryRow; }
 				int32 Priority = 0;
 				if (bSelectMine)
 				{
@@ -5135,7 +6584,7 @@ FGoalGuideStep UMissionManagerSubsystem::ResolveContentStep(const FContentGuideS
 							ActiveResources.Add(Line.Resource);
 						}
 					}
-					Priority = ManufacturingGuideCountryRules::MinePriority(CountryRow, RecipeMaterials, NeededMaterials, ActiveResources);
+					Priority = ManufacturingGuideCountryRules::MinePriority(CountryRow, RecipeMaterials, NeededMaterials, ActiveResources, MissingMiningLines);
 					if (Priority == INDEX_NONE) { continue; }
 				}
 				else if (bFactoryGoal)
@@ -5147,10 +6596,34 @@ FGoalGuideStep UMissionManagerSubsystem::ResolveContentStep(const FContentGuideS
 					}
 				}
 				else { Priority = CountryRow.bIsTradeHub ? 1 : 0; }
-				if (Priority > BestPriority) { BestPriority = Priority; BestMedallion = Medallion->Get(); }
+				if (Priority > BestPriority) { BestPriority = Priority; BestMedallion = Medallion->Get(); PickedCountry = &CountryRow; }
 			}
 			Step.Anchor = BestMedallion ? BestMedallion : FirstEligible ? FirstEligible : static_cast<UWidget*>(Map);
 			Step.bObserve = Step.Anchor == Map;
+			// 짚은 나라에 가는 이유를 말한다 ― 캘 원료(이름·수량) / 원료가 다 모인 공장 / 제품이 만들어지는 공장
+			if (PickedCountry && (bMineGoal || bRecoverMaterials))
+			{
+				const EResourceType PickedMaterial = FindMinableMaterial(PickedCountry, bRecoverMaterials);
+				if (PickedMaterial != EResourceType::None && bRecoverMaterials)
+				{
+					Step.Index = GrowthGoalLine::FactoryMineCountry;
+					SetLineMaterial(PickedMaterial);
+				}
+				else if (PickedMaterial != EResourceType::None)
+				{
+					Step.Index = GrowthGoalLine::MinePickCountry;
+					Step.LineResource = PickedMaterial;
+				}
+			}
+			else if (PickedCountry && bFactoryGoal)
+			{
+				const bool bMaterialsReady = bHasRecipe && NeededMaterials.IsEmpty();
+				if (BestPriority > 0 || bMaterialsReady)
+				{
+					Step.Index = BestPriority > 0 ? GrowthGoalLine::FactoryGoToCollect : GrowthGoalLine::FactoryGoToStart;
+					Step.LineCountry = PickedCountry->CountryType;
+				}
+			}
 		}
 		else
 		{
@@ -5163,14 +6636,63 @@ FGoalGuideStep UMissionManagerSubsystem::ResolveContentStep(const FContentGuideS
 	case EMissionConditionType::ReserveManufacturingProduct:
 	{
 		if (!bInTargetOffice) { bInOffice ? ExitOffice() : EnterOffice(); break; }
-		UPitchBoardWidget* Board = PitchBoardWeak.Get();
+		const int32 ProductIndex = FMath::Max(1, Spec.TargetProjectIndex);
+		const UManufacturingDevelopmentManager* Development = GetGameInstance()->GetSubsystem<UManufacturingDevelopmentManager>();
+		const int32 ResearchBuilding = GuideBuildingIndex != INDEX_NONE ? GuideBuildingIndex : GI->GetCurrentManagedBuildingIndex();
+		const FManufacturingResearchStatus Research = Development
+			? Development->GetResearchStatus(ResearchBuilding, ProductIndex)
+			: FManufacturingResearchStatus();
+		// 개발 완료 결과 창과 제조 보드는 미션 매니저에 등록되지 않는다 — 둘 다 맨 위 창으로 읽는다
+		if (const ULaunchConfirmWidget* ResearchResult = Cast<ULaunchConfirmWidget>(GuidePrompt);
+			ResearchResult && ResearchResult->IsActivated() && ResearchResult->IsManufacturingResearchResult())
+		{
+			Step.Index = 4;
+			Step.Anchor = VisibleOrNull(ResearchResult->GetConfirmButtonWidget());
+			break;
+		}
+		UPitchBoardWidget* Board = Cast<UPitchBoardWidget>(GuidePrompt);
 		if (!Board || !Board->IsActivated())
 		{
+			// 개발 중엔 [제품 선택]이 숨고, 끝나면 결과 창이 곧 뜬다 ― 그 사이 보드를 열게 하지 않고 기다린다
+			const bool bResultPending = Development && Development->GetPendingResearchResult(ResearchBuilding) == ProductIndex;
+			if (Research.bInProgress || bResultPending)
+			{
+				Step.Index = Research.bInProgress ? 5 : 4;
+				Step.Anchor = Research.bInProgress && OfficeDock ? VisibleOrNull(OfficeDock->GetStripRequirementRowWidget()) : nullptr;
+				Step.bObserve = true;
+				break;
+			}
 			Step.Index = 1;
 			Step.Anchor = OfficeDock ? OfficeDock->GetOpenBoardButtonWidget() : nullptr;
 			break;
 		}
-		const int32 ProductIndex = FMath::Max(1, Spec.TargetProjectIndex);
+		if (Board->IsManufacturingBoard())
+		{
+			// 상세 버튼은 그 제품이 골라져 있고 켜져 있을 때만 나온다([개발 시작]·[N개 확보]·공장 이동)
+			if (UWidget* ProductCta = Board->GetManufacturingCtaWidget(ProductIndex))
+			{
+				const bool bFactoryMove = ProductCta == Board->GetWidgetFromName(TEXT("MfgFactoryButton"));
+				Step.Index = !Research.bResearched ? 3 : bFactoryMove
+					? GrowthGoalLine::ProductOpenFactory : GrowthGoalLine::ProductReserveQuantity;
+				if (Step.Index == GrowthGoalLine::ProductReserveQuantity) { Step.LineNeed = Board->GetManufacturingSelectedQuantity(); }
+				Step.Anchor = ProductCta;
+			}
+			else if (Research.bInProgress)
+			{
+				Step.Index = 5;
+				Step.Anchor = Board;
+				Step.bObserve = true;
+			}
+			else
+			{
+				// 고르기 전이거나 버튼이 꺼진 제품 — 제품 줄을 짚고, 팀 능력이 모자라 못 시작하면 팀 성장 문구로 말한다
+				Step.Index = Research.bResearched ? GrowthGoalLine::ProductPickResearched
+					: Research.bCanStart ? 2 : GrowthGoalLine::ProductPrepareTeam;
+				Step.Anchor = Board->GetManufacturingRowWidget(ProductIndex);
+				if (!Step.Anchor) { Step.Anchor = Board; Step.bObserve = true; }
+			}
+			break;
+		}
 		Step.Anchor = Board->GetProjectCardCtaWidget(ProductIndex);
 		if (!Step.Anchor)
 		{
@@ -5179,11 +6701,6 @@ FGoalGuideStep UMissionManagerSubsystem::ResolveContentStep(const FContentGuideS
 			if (!Step.Anchor) { Step.Anchor = Board; Step.bObserve = true; }
 			break;
 		}
-		const UManufacturingDevelopmentManager* Development = GetGameInstance()->GetSubsystem<UManufacturingDevelopmentManager>();
-		const FManufacturingResearchStatus Research = Development
-			? Development->GetResearchStatus(GuideBuildingIndex != INDEX_NONE
-				? GuideBuildingIndex : GI->GetCurrentManagedBuildingIndex(), ProductIndex)
-			: FManufacturingResearchStatus();
 		Step.Index = Research.bResearched ? 4 : 3;
 		if (Research.bInProgress) { Step.Anchor = Board; Step.bObserve = true; }
 		break;
@@ -5236,18 +6753,26 @@ FGoalGuideStep UMissionManagerSubsystem::ResolveContentStep(const FContentGuideS
 	{
 		if (!bInTargetOffice) { bInOffice ? ExitOffice() : EnterOffice(); break; }
 		const bool bPromotion = Spec.Condition == EMissionConditionType::PromoteFirstWorkstation;
+		// 성장 도움말 성능 강화만 ― 열린 책상에서 지금 못 사는 [강화]도 짚어 자금을 기다리게 한다
+		const bool bWaitForMoney = !Spec.bForcedTutorial && !bPromotion;
 		AWorkstationActorBase* GuideDesk = nullptr;
+		AWorkstationActorBase* WaitDesk = nullptr;
 		if (UOfficeManager* Office = GetWorld() ? GetWorld()->GetSubsystem<UOfficeManager>() : nullptr)
 		{
 			for (AWorkstationActorBase* Desk : Office->GetPlacedWorkstations())
 			{
 				if (CGRGoalGuideStep::CanGuideDeskGrowth(Desk, bPromotion)) { GuideDesk = Desk; break; }
+				// 살 책상이 없으면 올릴 성능이 남은 책상을 짚는다 ― [책상] 배치 버튼은 이 걸음의 창이 아니라
+				// 필수 튜토리얼에서는 열자마자 「먼저 이 창을 닫아요」로 돌아와 그 두 버튼만 눌리는 채로 갇힌다
+				if (!bPromotion && !WaitDesk && HasDeskUpgradeLeft(Desk)) { WaitDesk = Desk; }
 			}
 		}
 		UWorkstationInfoWidget* Panel = WorkstationPanelWeak.Get();
 		if (Panel && Panel->IsActivated())
 		{
-			if (GuideDesk && !CGRGoalGuideStep::CanGuideDeskGrowth(Panel->GetWorkstation(), bPromotion))
+			// 기다릴 책상으로 옮기는 건 열린 책상에 올릴 성능이 하나도 없을 때뿐 ― 둘 다 모자란 책상끼리 오가지 않게
+			if ((GuideDesk && !CGRGoalGuideStep::CanGuideDeskGrowth(Panel->GetWorkstation(), bPromotion))
+				|| (!GuideDesk && WaitDesk && !HasDeskUpgradeLeft(Panel->GetWorkstation())))
 			{
 				Step.Index = 3;
 				Step.Anchor = Panel->GetCloseButtonWidget();
@@ -5255,13 +6780,14 @@ FGoalGuideStep UMissionManagerSubsystem::ResolveContentStep(const FContentGuideS
 			else
 			{
 				Step.Index = 2;
-				Step.Anchor = Panel->GetFirstAffordableGrowthButton(bPromotion);
+				Step.Anchor = bWaitForMoney ? KeepGrowthAnchorIfWaitable(Panel->GetFirstAffordableGrowthButton(false, true))
+					: Panel->GetFirstAffordableGrowthButton(bPromotion);
 			}
 		}
 		else
 		{
 			Step.Index = 1;
-			Step.Spot = GuideDesk;
+			Step.Spot = GuideDesk ? GuideDesk : WaitDesk;
 			if (!Step.Spot) Step.Anchor = OfficeDock ? OfficeDock->GetWorkstationOpenButtonWidget() : nullptr;
 		}
 		break;
@@ -5290,6 +6816,7 @@ FGoalGuideStep UMissionManagerSubsystem::ResolveContentStep(const FContentGuideS
 			}
 			else
 			{
+				Step.Index = GrowthGoalLine::RecruitTapFullCompany;
 				UEntityManager* Entities = GetWorld() ? GetWorld()->GetSubsystem<UEntityManager>() : nullptr;
 				Step.Spot = GuideBuildingIndex != INDEX_NONE && Entities
 					? Entities->GetBuildingByIndex(GuideBuildingIndex) : PickGuideBuilding();
@@ -5299,12 +6826,30 @@ FGoalGuideStep UMissionManagerSubsystem::ResolveContentStep(const FContentGuideS
 		if (!bInTargetOffice) { bInOffice ? ExitOffice() : EnterOffice(); break; }
 		if (!HasVacantWorkstation(GetWorld()))
 		{
-			Step.Index = 4;
-			Step.Anchor = OfficeDock ? OfficeDock->GetWorkstationOpenButtonWidget() : nullptr;
+			// 빈 책상이면 아무것이나 된다 ― 고르는 일이 아니니 목록의 추천 책상과 배치 [확인]까지 짚는다. 문구도 열기·고르기·놓기로 나눈다
+			Step.Index = RecruitDisciplineGuide::PlaceVacantDesk;
+			const UUIManagerSubsystem* DeskUI = GetGameInstance()->GetSubsystem<UUIManagerSubsystem>();
+			UUIBase* DeskBase = DeskUI ? DeskUI->GetUIBase() : nullptr;
+			UOfficeWorkstationPanelWidget* DeskCatalog = DeskBase ? Cast<UOfficeWorkstationPanelWidget>(DeskBase->GetActiveBottomWidget()) : nullptr;
+			if (GetTutorialPlacementMode(GI) == EPlacementMode::Workstation)
+			{
+				Step.Index = RecruitDisciplineGuide::ConfirmVacantDesk;
+				Step.Anchor = BuildPlacementPanelWeak.IsValid() ? BuildPlacementPanelWeak->GetPlaceButtonWidget() : nullptr;
+			}
+			else if (DeskCatalog)
+			{
+				Step.Index = RecruitDisciplineGuide::PickVacantDesk;
+				Step.Anchor = DeskCatalog->GetDeskGuideCatalogWidget();
+			}
+			else
+			{
+				Step.Anchor = OfficeDock ? OfficeDock->GetWorkstationOpenButtonWidget() : nullptr;
+			}
 		}
 		else if (UOfficeRecruitmentModalWidget* Modal = RecruitModalWeak.Get(); Modal && Modal->IsActivated())
 		{
-			Step.Index = GoalRecruitClickedDiscipline == Spec.Discipline ? 7 : 6;
+			const UCommonButtonBase* JobButton = Cast<UCommonButtonBase>(Modal->GetJobSelectionWidget(Spec.Discipline));
+			Step.Index = JobButton && JobButton->GetSelected() ? 7 : 6;
 			if (Step.Index == 7)
 			{
 				int32 Hired = 0;
@@ -5329,14 +6874,51 @@ FGoalGuideStep UMissionManagerSubsystem::ResolveContentStep(const FContentGuideS
 	}
 
 	case EMissionConditionType::LaunchGoalProject:
-		if (!bInTargetOffice) { bInOffice ? ExitOffice() : EnterOffice(); }
+		if (!bInTargetOffice)
+		{
+			bInOffice ? ExitOffice() : EnterOffice();
+			if (bInOffice && !Spec.bForcedTutorial) { Step.Index = LaunchGoalGuide::Goal::ExitOtherOffice; }
+			const UProjectOperationManager* WaitingOperations = GI->GetSubsystem<UProjectOperationManager>();
+			if (!bInOffice && !Spec.bForcedTutorial && WaitingOperations
+				&& WaitingOperations->GetAccelerationQuote(GuideBuildingIndex, false).bCanUse)
+			{
+				Step.Index = LaunchGoalGuide::Goal::EnterOperatingOffice;
+			}
+		}
 		else if (ResolveGoalProjectPreparation(Spec, Step)) { break; }
 		else if (const UOfficeStageProgressManager* Stage = GetWorld()
 			? GetWorld()->GetSubsystem<UOfficeStageProgressManager>() : nullptr;
 			Stage && Stage->GetLifecycle() != EProjectLifecycle::Idle)
 		{
-			if (Stage->GetLifecycle() == EProjectLifecycle::LaunchPending
-				&& Stage->GetProgressData().ProjectID == Spec.TargetProjectIndex)
+			const EProjectLifecycle Lifecycle = Stage->GetLifecycle();
+			const bool bTargetProject = Stage->GetProgressData().ProjectID == Spec.TargetProjectIndex;
+			// 아래쪽 패널에 덮인 도크는 그려지지 않는다 — 진행 줄을 짚지 않아 허공에 링이 뜨지 않게
+			UOfficeMainWidget* ShownOfficeDock = GuideUIBase && GuideUIBase->GetActiveBottomWidget() == OfficeDock ? OfficeDock : nullptr;
+			if (!Spec.bForcedTutorial && Lifecycle == EProjectLifecycle::LaunchPending)
+			{
+				// 어느 프로젝트든 출시 창 버튼 하나로 다음 기획안이 열린다 — 닫혔으면 사무실에 다시 들어올 때 다시 뜬다
+				const bool bBlocked = Stage->IsLaunchBlocked();
+				const ULaunchConfirmWidget* Launch = LaunchConfirmWeak.Get();
+				Step.Index = bBlocked ? LaunchGoalGuide::Goal::DiscardFailed : LaunchGoalGuide::PressLaunch;
+				if (Launch && Launch->IsActivated())
+				{
+					Step.Anchor = VisibleOrNull(bBlocked ? Launch->GetDiscardButtonWidget() : Launch->GetConfirmButtonWidget());
+				}
+				else if (!Launch)
+				{
+					Step.Index = GrowthGoalLine::LaunchReopenResult;
+					Step.Anchor = OfficeLayerWeak.IsValid() ? OfficeLayerWeak->GetBackButtonWidget() : nullptr;
+				}
+			}
+			else if (!Spec.bForcedTutorial && Lifecycle == EProjectLifecycle::Developing)
+			{
+				ResolveProjectDevelopmentGuide(false, ShownOfficeDock, Step);
+			}
+			else if (!Spec.bForcedTutorial && Lifecycle == EProjectLifecycle::Operating)
+			{
+				ResolveProjectOperationGuide(GI, false, ShownOfficeDock, Step);
+			}
+			else if (Lifecycle == EProjectLifecycle::LaunchPending && bTargetProject)
 			{
 				const bool bBlocked = Stage->IsLaunchBlocked();
 				Step.Index = bBlocked ? LaunchGoalGuide::Goal::DiscardFailed : LaunchGoalGuide::PressLaunch;
@@ -5421,45 +7003,62 @@ FGoalGuideStep UMissionManagerSubsystem::ResolveContentStep(const FContentGuideS
 		else
 		{
 			Step.Anchor = bFloorUpgrade ? Manage->GetBuildingFloorUpgradeButtonWidget()
-				: Manage->GetFirstAffordableStatEnhanceButtonWidget();
+				: Spec.bForcedTutorial ? Manage->GetFirstAffordableStatEnhanceButtonWidget()
+				: KeepGrowthAnchorIfWaitable(Manage->GetFirstAffordableStatEnhanceButtonWidget(true));
 		}
 		break;
 	}
 
 	case EMissionConditionType::ReachHQLevel:
 	{
-		if (bInOffice) { ExitOffice(); }
+		UHQManagePanelWidget* HQ = Cast<UHQManagePanelWidget>(GuidePrompt);
+		const EHQGoalShortfall Shortfall = ResolveHQGoalShortfall(GI);
+		const bool bActionShortfall = Shortfall == EHQGoalShortfall::Buildings || Shortfall == EHQGoalShortfall::Employees;
+		FGoalGuideStep ShortfallStep;
+		if (bActionShortfall && HQ)
+		{
+			// 레벨업 버튼이 꺼진 본사 창에서는 할 일이 없다 — 닫고 모자란 빌딩·직원부터 채운다
+			Step.Index = GrowthGoalLine::HQCloseForShortfall;
+			Step.Anchor = HQ->GetCloseButtonWidget();
+		}
+		else if (bActionShortfall && ResolveGoalHQShortfall(ShortfallStep)
+			&& (IsValid(ShortfallStep.Anchor) || IsValid(ShortfallStep.Spot)))
+		{
+			Step = ShortfallStep;
+			break;
+		}
+		else if (bInOffice)
+		{
+			ExitOffice();
+		}
 		else
 		{
-			UUIManagerSubsystem* UIManager = GetGameInstance()->GetSubsystem<UUIManagerSubsystem>();
-			UUIBase* UIBase = UIManager ? UIManager->GetUIBase() : nullptr;
-			UHQManagePanelWidget* HQ = UIBase ? Cast<UHQManagePanelWidget>(UIBase->GetActivePromptWidget()) : nullptr;
 			bool bConditionsUnmet = false;
 			Step.Anchor = HQ ? HQ->GetGrowthGuideTargetWidget(&bConditionsUnmet)
 				: (Dock ? Dock->GetHeadquartersButtonWidget() : nullptr);
 			Step.Index = HQ ? (HQ->IsGrowthTabActive() ? (bConditionsUnmet ? 4 : 3) : 2) : 1;
 			Step.bObserve = bConditionsUnmet;
+			if (Shortfall == EHQGoalShortfall::Money && (!HQ || bConditionsUnmet))
+			{
+				Step.bObserve = HasHQPassiveIncome(GI);
+				Step.Index = Step.bObserve ? GrowthGoalLine::HQWaitMoney : 4;
+			}
 		}
 		break;
 	}
 
-	case EMissionConditionType::BuildSecondBuilding:       // G3 / G6 건설 — 도크 [건설] → 모달(카드 지목 없음)
+	case EMissionConditionType::BuildSecondBuilding:       // G3 / G6 / G19 / G21 건설 — 도크 [건설] → 모달 → 배치 [확인]
 	case EMissionConditionType::BuildOnClearedPlot:
 	case EMissionConditionType::BuildIndustry:
 		if (bInOffice)
 		{
 			ExitOffice();
 		}
-		else if (BuildModalWeak.IsValid())
-		{
-			// 모달까지 왔으면 안내는 끝 — 어느 빌딩을 세울지는 플레이어 몫이라 카드 한 장을 지목하지 않는다.
-			// (AcquireFirstCompany 와 같은 원칙. 문구는 StepLines[2] 가 담당)
-			Step.Index = 2;
-		}
 		else
 		{
-			Step.Index = 1;
-			Step.Anchor = Dock ? Dock->GetBuildOpenButtonWidget() : nullptr;
+			// 산업 지정은 BuildIndustry 만 — 다른 건설 목표 행의 CompanyType 은 기본값이라 산업을 고르게 하지 않는다
+			ResolveGoalBuildStep(Spec.Condition == EMissionConditionType::BuildIndustry ? Spec.Industry : ECompanyType::None,
+				SecondBuildingGuide::Goal::OpenBuild, SecondBuildingGuide::Goal::InModal, GrowthGoalLine::BuildPlace, Step);
 		}
 		break;
 
@@ -5475,19 +7074,69 @@ FGoalGuideStep UMissionManagerSubsystem::ResolveContentStep(const FContentGuideS
 	default:
 		break;
 	}
+	const bool bHQBrickRoute = !Spec.bForcedTutorial && Spec.Condition == EMissionConditionType::ReachHQLevel
+		&& ResolveGoalHQBrickUpgrade(Step);
+	// 성장 도움말은 걸음 대상을 가린 흐름 밖 창부터 닫게 한다(필수 튜토리얼은 위 판정기가 먼저 했다)
+	if (!Spec.bForcedTutorial)
+	{
+		const EMissionConditionType CloseFlow = bHQBrickRoute ? EMissionConditionType::UpgradeFactoryStats : Spec.Condition;
+		if (UWidget* CloseFirst = ResolveGrowthCloseFirst(CloseFlow, GuideUIBase, Step))
+		{
+			Step = FGoalGuideStep();
+			Step.Anchor = CloseFirst;
+		}
+	}
 	return Step;
 }
 
 namespace CGRGoalGuideCopy
 {
+
 FText RecruitFullOfficeLine(const FText& DefaultLine, const FText& TargetCompanyName,
 	bool bInOffice, int32 TargetBuildingIndex, int32 OpenBuildingIndex)
 {
 	return bInOffice && TargetBuildingIndex != INDEX_NONE && OpenBuildingIndex != TargetBuildingIndex
 		&& !TargetCompanyName.IsEmpty()
 		? FText::Format(NSLOCTEXT("GoalTracker", "FullDifferentCompany",
-			"{0}의 정원이 찼어요. 도시에서 해당 회사를 키워요."), TargetCompanyName)
+			"오른쪽 위 [←]로 도시로 나가요.\n{0}의 자리를 늘려요."), TargetCompanyName)
 		: DefaultLine;
+}
+
+// 같은 업종 채용 목표가 선행 목표로 이어진 줄(팀 꾸리기)에서 이 목표가 몇 번째인지. 줄이 아니면 1/1
+void ResolveRecruitTeamOrder(const TMap<FName, FGoalTable>& Goals, FName GoalID, int32& OutOrder, int32& OutSize)
+{
+	OutOrder = 1;
+	OutSize = 1;
+	const FGoalTable* Self = Goals.Find(GoalID);
+	if (!Self)
+	{
+		return;
+	}
+	auto IsTeammate = [Self](const FGoalTable* Other)
+	{
+		return Other && Other->ConditionType == Self->ConditionType && Other->CompanyType == Self->CompanyType;
+	};
+	for (const FGoalTable* Prev = Goals.Find(Self->PrereqGoalID); IsTeammate(Prev) && OutOrder <= Goals.Num();
+		Prev = Goals.Find(Prev->PrereqGoalID))
+	{
+		++OutOrder;
+	}
+	OutSize = OutOrder;
+	FName Tail = GoalID;
+	for (bool bExtended = true; bExtended && OutSize <= Goals.Num();)
+	{
+		bExtended = false;
+		for (const TPair<FName, FGoalTable>& Candidate : Goals)
+		{
+			if (Candidate.Value.PrereqGoalID == Tail && IsTeammate(&Candidate.Value))
+			{
+				Tail = Candidate.Key;
+				++OutSize;
+				bExtended = true;
+				break;
+			}
+		}
+	}
 }
 }
 
@@ -5499,13 +7148,140 @@ FText UMissionManagerSubsystem::GetTrackedGoalStepLine() const
 	{
 		return FText::GetEmpty();
 	}
+	if (GoalMgr->GetTrackedGoalID().IsNone())
+	{
+		const FGoalGuideStep ReturnStep = GetTrackedGoalStep();
+		if (!ReturnStep.Anchor) { return FText::GetEmpty(); }
+		return ReturnStep.Anchor->GetTypedOuter<UCountryDetailWidget>()
+			? NSLOCTEXT("GoalTracker", "ReadyCloseCountry", "목표를 달성했어요.\n<key>국가 창 X</>를 눌러요.")
+			: NSLOCTEXT("GoalTracker", "ReadyCloseWorld", "<key>월드맵 X</>를 눌러요.\n그다음 <key>[보상 받기]</>를 눌러요.");
+	}
 	FGoalTable Row;
 	if (!TableMgr->GetGoalData(GoalMgr->GetTrackedGoalID(), Row))
 	{
 		return FText::GetEmpty();
 	}
-	const int32 Index = GetTrackedGoalStep().Index;
-	const FText Line = Row.StepLines.IsValidIndex(Index) ? Row.StepLines[Index] : FText::GetEmpty();
+	const FGoalGuideStep Step = GetTrackedGoalStep();
+	const int32 Index = Step.Index;
+	// 본사 자금 부족으로 수익 안내 걸음이 됐으면 걸음 판정이 고른 그 목표의 문구를 쓴다(같은 프레임 판정을 다시 하지 않는다)
+	if (!Step.CopyGoalID.IsNone() && !TableMgr->GetGoalData(Step.CopyGoalID, Row)) { return FText::GetEmpty(); }
+	// 번호 없이 짚는 곳 = 흐름 밖 창 닫기 — 걸음 문구를 남기면 대상과 다른 말을 한다(필수 튜토리얼과 같은 문구)
+	if (Index == INDEX_NONE && Step.Anchor)
+	{
+		const UUIManagerSubsystem* ReportUI = GetGameInstance()->GetSubsystem<UUIManagerSubsystem>();
+		const UUIBase* ReportBase = ReportUI ? ReportUI->GetUIBase() : nullptr;
+		return ReportBase && Cast<UProjectReportWidget>(ReportBase->GetActivePromptWidget())
+			? NSLOCTEXT("MissionGuide", "DerivedCloseReport", "지난 게임의 <key>결산</>이에요. 확인하고 닫아요.")
+			: NSLOCTEXT("MissionGuide", "DerivedCloseFirst", "먼저 이 창을 <key>닫아요</>.");
+	}
+	if (Row.ConditionType == EMissionConditionType::ReachHQLevel)
+	{
+		if (Index == GrowthGoalLine::HQBrickSingleMode)
+		{
+			return NSLOCTEXT("GoalTracker", "HQBrickSingleMode", "먼저 <key>[×1]</>을 눌러요.\n강화를 한 번씩 살펴봐요.\n투자하지 않으려면 <key>X</>를 눌러요.");
+		}
+		if (Index == GrowthGoalLine::HQBrickOpenFactory)
+		{
+			return NSLOCTEXT("GoalTracker", "HQBrickOpenFactory", "<key>벽돌</>이 모자라요. <key>[공장]</>에서\n생산량을 늘리는 강화를 살펴봐요.");
+		}
+		if (Index == GrowthGoalLine::HQBrickUpgrade)
+		{
+			FFactoryUpgradeDefinition HintDefinition;
+			if (!TableMgr->GetFactoryUpgradeDefinition(HQBrickUpgradeType, HintDefinition)) { return FText::GetEmpty(); }
+			return FText::Format(NSLOCTEXT("GoalTracker", "HQBrickUpgrade", "<key>{0}</> 강화로 생산량을 늘릴 수 있어요.\n투자하지 않으려면 <key>X</>를 눌러요."), HintDefinition.DisplayName);
+		}
+		if (Index == GrowthGoalLine::HQBrickCloseFactory)
+		{
+			return NSLOCTEXT("GoalTracker", "HQBrickCloseFactory", "패널을 <key>닫아요</>.\n공장 건물을 <key>꾹 눌러</>\n벽돌을 <key>2배</>로 모아요.");
+		}
+	}
+	// 구매 재화가 부족하면 모을 방법을 안내한다.
+	switch (GetGuideCostShortfall(Step.Anchor))
+	{
+	case EResourceType::Brick:
+		return NSLOCTEXT("GoalTracker", "CostShortBrick", "벽돌이 모자라요.\n창을 닫고 <key>공장 건물</>을\n<key>꾹 눌러 2배</>로 모아요.");
+	case EResourceType::Money:
+		return NSLOCTEXT("GoalTracker", "CostShortMoney", "<key>자금</>이 모자라요. 운영 수익이 쌓이면 눌러요.");
+	default:
+		break;
+	}
+	int32 CopyIndex = Index;
+	if (Row.ConditionType == EMissionConditionType::ReachHQLevel)
+	{
+		const UCGGameInstance* HQGame = Cast<UCGGameInstance>(GetGameInstance());
+		const bool bHQInOffice = HQGame && HQGame->IsInOfficeMap();
+		if (Index == GrowthGoalLine::HQGoToSeat)
+		{
+			if (bHQInOffice) { CopyIndex = GrowthGoalLine::HQExitForSeatLine; }
+			else if (Step.Anchor) { CopyIndex = GrowthGoalLine::HQEnterOfficeLine; }
+		}
+		else if (Index == GrowthGoalLine::HQRecruit)
+		{
+			const UOfficeRecruitmentModalWidget* HQRecruitModal = RecruitModalWeak.Get();
+			if (HQRecruitModal && HQRecruitModal->IsActivated()
+				&& Step.Anchor == HQRecruitModal->GetPullButtonSingleWidget())
+			{
+				CopyIndex = GrowthGoalLine::HQPullSingleLine;
+			}
+		}
+		else if (Index == GrowthGoalLine::HQRaiseFloor)
+		{
+			const UBuildingManagePanelWidget* HQManage = ManagePanelWeak.Get();
+			if (bHQInOffice) { CopyIndex = GrowthGoalLine::HQExitForFloorLine; }
+			else if (Step.Spot) { CopyIndex = GrowthGoalLine::HQPickFloorCompanyLine; }
+			else if (HQManage && HQManage->IsActivated() && !HQManage->IsEnhancementTabActive())
+			{
+				CopyIndex = GrowthGoalLine::HQOpenEnhancementLine;
+			}
+		}
+	}
+	if (!Row.StepLines.IsValidIndex(CopyIndex)) { CopyIndex = Index; }
+	FText Line = Row.StepLines.IsValidIndex(CopyIndex) ? Row.StepLines[CopyIndex] : FText::GetEmpty();
+	if (Row.ConditionType == EMissionConditionType::ReachHQLevel && CopyIndex == GrowthGoalLine::HQPickFloorCompanyLine)
+	{
+		const UCGGameInstance* FloorGame = Cast<UCGGameInstance>(GetGameInstance());
+		const ABuildingBaseActor* CheapestCompany = Cast<ABuildingBaseActor>(Step.Spot);
+		if (FloorGame && CheapestCompany)
+		{
+			Line = NSLOCTEXT("GoalTracker", "HQCheapestFloorCompany",
+				"다음 층 비용이 가장 싼 <key>{Company}</>를 눌러요.\n직원 {Left}명 더 필요해요.");
+		}
+	}
+	// 본사 판정과 같은 저장 명단·다음 레벨 표로 반복의 끝과 자금 기준을 알린다.
+	if (Row.ConditionType == EMissionConditionType::ReachHQLevel && !Line.IsEmpty())
+	{
+		USaveLoadManager* HQSaveMgr = GetGameInstance()->GetSubsystem<USaveLoadManager>();
+		const USaveGame_GameData* HQSave = HQSaveMgr ? HQSaveMgr->GetCurrentSaveData() : nullptr;
+		bool bHQLevelFound = false;
+		const FHQLevelData HQNext = HQSave ? TableMgr->GetHQLevelData(HQSave->GameData.HQLevel + 1, bHQLevelFound) : FHQLevelData();
+		if (!HQSave || !bHQLevelFound) { return FText::GetEmpty(); }
+		int32 HQHave = 0;
+		for (const TPair<int32, FOfficeSaveData>& HQOffice : HQSave->GameData.OfficeDataMap)
+		{
+			HQHave += HQOffice.Value.EmployeeList.Num();
+		}
+		FFormatNamedArguments HQArgs;
+		HQArgs.Add(TEXT("Have"), FText::AsNumber(HQHave));
+		HQArgs.Add(TEXT("Need"), FText::AsNumber(HQNext.RequiredEmployeeCount));
+		HQArgs.Add(TEXT("Left"), FText::AsNumber(FMath::Max(0, HQNext.RequiredEmployeeCount - HQHave)));
+		HQArgs.Add(TEXT("Money"), UGlobalUtilFunctions::FormatKoreanUnitsDetailed(HQNext.MoneyCost));
+		const UCGGameInstance* NamedHQGame = Cast<UCGGameInstance>(GetGameInstance());
+		const ABuildingBaseActor* NamedFloorCompany = Cast<ABuildingBaseActor>(Step.Spot);
+		HQArgs.Add(TEXT("Company"), NamedHQGame && NamedFloorCompany
+			? NamedHQGame->GetCompanyDisplayName(NamedFloorCompany->GetBuildingIndex()) : FText::GetEmpty());
+		Line = FText::Format(Line, HQArgs);
+	}
+	// 이어진 채용 목표(같은 업종 팀) ― 한 명마다 같은 흐름이 되풀이되니 팀원 몇 명 중 몇 번째인지 보인다
+	if (Row.ConditionType == EMissionConditionType::RecruitGoalDiscipline && Line.ToString().Contains(TEXT("{Need}")))
+	{
+		int32 TeamOrder = 1;
+		int32 TeamSize = 1;
+		CGRGoalGuideCopy::ResolveRecruitTeamOrder(TableMgr->GetAllGoalData(), GoalMgr->GetTrackedGoalID(), TeamOrder, TeamSize);
+		FFormatNamedArguments TeamArgs;
+		TeamArgs.Add(TEXT("Have"), FText::AsNumber(TeamOrder));
+		TeamArgs.Add(TEXT("Need"), FText::AsNumber(TeamSize));
+		Line = FText::Format(Line, TeamArgs);
+	}
 	if (Row.ConditionType == EMissionConditionType::RecruitGoalDiscipline && Index == 1)
 	{
 		const UCGGameInstance* Game = Cast<UCGGameInstance>(GetGameInstance());
@@ -5515,12 +7291,129 @@ FText UMissionManagerSubsystem::GetTrackedGoalStepLine() const
 			Game && Game->IsInOfficeMap(), TargetBuildingIndex,
 			Game ? Game->GetCurrentManagedBuildingIndex() : INDEX_NONE);
 	}
+	// 산업이 골라진 건설 창 ― 손이 짚은 추천 카드를 이름으로 부른다(필수 튜토리얼 M32 와 같은 방식)
+	if (Row.ConditionType == EMissionConditionType::BuildIndustry && Index == GrowthGoalLine::BuildPickCard
+		&& Line.ToString().Contains(TEXT("{Card}")))
+	{
+		FText CardName;
+		const UUIManagerSubsystem* CardUI = GetGameInstance()->GetSubsystem<UUIManagerSubsystem>();
+		const UUIBase* CardBase = CardUI ? CardUI->GetUIBase() : nullptr;
+		if (const UBuildModalWidget* Modal = CardBase ? Cast<UBuildModalWidget>(CardBase->GetActivePromptWidget()) : nullptr)
+		{
+			Modal->GetBuildGuideBestCardWidget(&CardName);
+		}
+		FFormatNamedArguments CardArgs;
+		CardArgs.Add(TEXT("Card"), CardName);
+		return CardName.IsEmpty() ? FText::GetEmpty() : FText::Format(Line, CardArgs);
+	}
+	// 원료·공장·생산 수량 안내 ― 짚은 원료·나라 이름과 수량을 문구 인자로 채운다(이름은 DT_Resource·DT_CountryInfo)
+	if (!Line.IsEmpty() && (Step.LineResource != EResourceType::None || Step.LineCountry != ECountryType::None || Step.LineNeed > 0))
+	{
+		int64 Have = Step.LineHave;
+		int64 Need = Step.LineNeed;
+		// 채광 목표가 세는 것은 캔 양이다 ― 제품 레시피 분량이 아니라 목표 진행도를 보인다
+		if (Row.ConditionType == EMissionConditionType::CollectMineResource)
+		{
+			TArray<FGoalBoardEntry> Entries;
+			GoalMgr->GetBoardEntries(Entries);
+			const FName TrackedID = GoalMgr->GetTrackedGoalID();
+			if (const FGoalBoardEntry* Entry = Entries.FindByPredicate([TrackedID](const FGoalBoardEntry& Candidate) { return Candidate.GoalID == TrackedID; }))
+			{
+				Have = Entry->ProgressCurrent;
+				Need = Entry->ProgressTarget;
+			}
+		}
+		bool bMaterialFound = Step.LineResource == EResourceType::None;
+		bool bCountryFound = Step.LineCountry == ECountryType::None;
+		FFormatNamedArguments LineArgs;
+		if (Step.LineResource != EResourceType::None)
+		{
+			LineArgs.Add(TEXT("Material"), TableMgr->GetResourceInfo(Step.LineResource, bMaterialFound).DisplayName);
+		}
+		if (Step.LineCountry != ECountryType::None)
+		{
+			LineArgs.Add(TEXT("Country"), TableMgr->GetCountryInfo(Step.LineCountry, bCountryFound).DisplayName);
+		}
+		if (!bMaterialFound || !bCountryFound)
+		{
+			// 오버레이가 매 프레임 묻는다 ― 같은 자원·나라 조합은 처음 한 번만 알린다
+			const uint32 NameKey = (static_cast<uint32>(Step.LineResource) << 8) | static_cast<uint32>(Step.LineCountry);
+			if (!WarnedGoalLineNameKeys.Contains(NameKey))
+			{
+				WarnedGoalLineNameKeys.Add(NameKey);
+				UE_LOG(LogTemp, Warning, TEXT("[GoalGuide] 문구 인자 이름 없음 (자원 %d, 나라 %d) — DT_Resource·DT_CountryInfo 확인"),
+					static_cast<int32>(Step.LineResource), static_cast<int32>(Step.LineCountry));
+			}
+			return FText::GetEmpty();
+		}
+		if ((Row.ConditionType == EMissionConditionType::CollectMineResource && Index == GrowthGoalLine::MineWaitIntake)
+			|| (Row.ConditionType == EMissionConditionType::CollectFactoryProduct && Index == GrowthGoalLine::FactoryWaitMine))
+		{
+			const bool bCountAllMaterials = Row.ConditionType == EMissionConditionType::CollectMineResource;
+			const UMineManager* WaitMines = GetGameInstance()->GetSubsystem<UMineManager>();
+			const UResourceItemManager* WaitResources = GetGameInstance()->GetSubsystem<UResourceItemManager>();
+			const TMap<EResourceType, int64> Stocks = WaitResources ? WaitResources->GetAllResources() : TMap<EResourceType, int64>();
+			TArray<ManufacturingGuideCountryRules::FGoalMineWaitSource> WaitSources;
+			// 라인 시각과 같은 경제 시각 축에서 남은 대기를 센다
+			const FDateTime WaitNow = UGameClockSubsystem::GetEconomyNowUtcFor(GetGameInstance());
+			for (const ECountryType Country : WaitMines ? WaitMines->GetActiveCountries() : TArray<ECountryType>())
+			{
+				for (const FMineLineState& WaitLine : WaitMines->GetMineLines(Country))
+				{
+					FMineLineState PendingLine;
+					if (!WaitMines->GetLineStateByIndex(Country, WaitLine.LineIndex, PendingLine)) { continue; }
+					const double Rate = static_cast<double>(PendingLine.BaseRatePerSecond)
+						* WaitMines->GetRateMultiplier(Country) * WaitMines->GetHoldBoostMultiplier(Country);
+					WaitSources.Add({ WaitLine.Resource, Rate,
+						static_cast<double>(WaitMines->GetEffectiveMaxStorage(Country, WaitLine.Resource) - Stocks.FindRef(WaitLine.Resource)),
+						static_cast<double>(PendingLine.CurrentQty) + PendingLine.PendingFraction,
+						FMath::Max(0.0, (PendingLine.StartWallUtc - WaitNow).GetTotalSeconds()) });
+				}
+			}
+			TArray<TPair<EResourceType, int32>> WaitMaterials;
+			double WaitSeconds = -1.0;
+			if (bCountAllMaterials)
+			{
+				WaitSeconds = ManufacturingGuideCountryRules::EstimateGoalMineWaitSeconds(WaitSources,
+					static_cast<double>(FMath::Max<int64>(0, Need - Have)));
+			}
+			else
+			{
+				bool bWaitRecipeFound = false;
+				const FProductRecipeTable WaitRecipe = TableMgr->GetProductRecipe(Row.CompanyType, Step.LineProductIndex, bWaitRecipeFound);
+				if (bWaitRecipeFound)
+				{
+					WaitRecipe.CollectMaterials(WaitMaterials);
+					WaitSeconds = ManufacturingGuideCountryRules::EstimateRecipeWaitSeconds(WaitSources, WaitMaterials, Stocks);
+				}
+			}
+			if (WaitSeconds >= 0.0) { LineArgs.Add(TEXT("Wait"), UGlobalUtilFunctions::FormatEstimateDurationKorean(WaitSeconds)); }
+			else
+			{
+				bool bStorageShort = false;
+				const EResourceType Stalled = bCountAllMaterials ? EResourceType::None
+					: ManufacturingGuideCountryRules::FindRecipeWaitBlocker(WaitSources, WaitMaterials, Stocks, bStorageShort);
+				const int32 StalledIndex = bStorageShort ? GrowthGoalLine::FactoryStorageShort : GrowthGoalLine::FactoryMaterialStalled;
+				bool bStalledNameFound = false;
+				const FText StalledName = Stalled != EResourceType::None
+					? TableMgr->GetResourceInfo(Stalled, bStalledNameFound).DisplayName : FText::GetEmpty();
+				if (bStalledNameFound && Row.StepLines.IsValidIndex(StalledIndex))
+				{
+					Line = Row.StepLines[StalledIndex];
+					LineArgs.Add(TEXT("Material"), StalledName);
+				}
+				else
+				{
+					const int32 CheckIndex = bCountAllMaterials ? GrowthGoalLine::MineCheckIntake : GrowthGoalLine::FactoryCheckMine;
+					Line = Row.StepLines.IsValidIndex(CheckIndex) ? Row.StepLines[CheckIndex] : FText::GetEmpty();
+				}
+			}
+		}
+		LineArgs.Add(TEXT("Have"), FText::AsNumber(Need > 0 ? FMath::Min(Have, Need) : Have));
+		LineArgs.Add(TEXT("Need"), FText::AsNumber(Need));
+		return FText::Format(Line, LineArgs);
+	}
 	return Line;
-}
-
-UWidget* UMissionManagerSubsystem::GetTrackedGoalHighlightTarget() const
-{
-	return GetTrackedGoalStep().Anchor;
 }
 
 FText UMissionManagerSubsystem::GetTrackedGoalPlaceHint() const
@@ -5550,17 +7443,16 @@ FText UMissionManagerSubsystem::GetTrackedGoalPlaceHint() const
 		: NSLOCTEXT("GoalTracker", "PlaceOffice", "사무실에서");
 }
 
-AActor* UMissionManagerSubsystem::GetTrackedGoalSpotlightActor() const
-{
-	// 대상 선정은 GetTrackedGoalStep 이 소유한다 (구 버전은 체인이 캡처한 TutorialFirstBuildingWeak 를 썼는데
-	// 맵을 한 번 왕복하면 액터가 재생성돼 죽는다 — PickGuideBuilding 이 그 자리를 대신한다)
-	return GetTrackedGoalStep().Spot;
-}
-
 FText UMissionManagerSubsystem::GetCurrentGuideLine() const
 {
+	// 도출형은 폴(0.25초)이 페이즈를 맞추기 전에도 지금 걸음의 문구를 쓴다 ― 미션이 막 바뀐 첫 화면에 앞 걸음 문구가 비치지 않게
+	const FGoalGuideStep LineTargets = GetDerivedGuideTargets();
+	const int32 CurrentLinePhase = LineTargets.Index != INDEX_NONE ? LineTargets.Index : GuidePhase;
+	const int32 LinePhase = ActiveMissionRow.ConditionType == EMissionConditionType::LaunchFirstInHouseProject
+		&& CurrentLinePhase == InHouseGuide::WatchStrip && OfficeMainWeak.IsValid()
+		&& OfficeMainWeak->GetDevSpeedMultiplier() > 1.5f ? InHouseGuide::WatchFastLine : CurrentLinePhase;
 	if (!HasActiveMission() || bReadyToClaim || bGuideSuspendedForLaunchReward
-		|| bRecruitmentPresentationActive || !ActiveMissionRow.GuideLines.IsValidIndex(GuidePhase))
+		|| bRecruitmentPresentationActive || !ActiveMissionRow.GuideLines.IsValidIndex(LinePhase))
 	{
 		return FText::GetEmpty();
 	}
@@ -5569,10 +7461,19 @@ FText UMissionManagerSubsystem::GetCurrentGuideLine() const
 	{
 		return FText::GetEmpty();
 	}
+	FGoalGuideStep CityStep;
+	if (ResolveOfficeMissionCityStep(CityStep))
+	{
+		return CityStep.Index == EnterOfficeGuide::ClickBuilding ? NSLOCTEXT("MissionGuide", "OfficeMissionCityTap", "회사를 눌러 <key>사무실</>로 돌아가요.")
+			: CityStep.Index == EnterOfficeGuide::PressEnter ? NSLOCTEXT("MissionGuide", "OfficeMissionCityEnter", "<key>사무실 입장</>을 누르면 하던 일을 이어서 해요.")
+			: NSLOCTEXT("MissionGuide", "OfficeMissionCityClose", "먼저 이 창을 <key>닫아요</>.");
+	}
+	if (IsGuideExplainStep())
+		return ActiveMissionRow.ExplainLines.IsValidIndex(0) ? ActiveMissionRow.ExplainLines[0] : FText::GetEmpty();
 	// 걸음 번호가 없는 순간 = 앞 화면 정리(창 닫기)나 기다림 — 걸음 문구를 남기면 대상과 다른 말을 한다
 	if (IsDerivedGuideActive())
 	{
-		const FGoalGuideStep Targets = GetDerivedGuideTargets();
+		const FGoalGuideStep& Targets = LineTargets;
 		if (Targets.Index == INDEX_NONE)
 		{
 			if (!Targets.Anchor)
@@ -5586,6 +7487,17 @@ FText UMissionManagerSubsystem::GetCurrentGuideLine() const
 			{
 				return NSLOCTEXT("MissionGuide", "DerivedCloseReport", "지난 게임의 <key>결산</>이에요. 확인하고 닫아요.");
 			}
+			if (ManagePanelWeak.IsValid() && Targets.Anchor == ManagePanelWeak->GetCloseButtonWidget())
+			{
+				if (ActiveMissionRow.ConditionType == EMissionConditionType::EquipFirstTrait)
+				{
+					return NSLOCTEXT("MissionGuide", "TraitCloseCompany", "창을 <key>닫고</> 특성을 뽑아요.");
+				}
+				if (ActiveMissionRow.ConditionType == EMissionConditionType::EquipFirstSkin)
+				{
+					return NSLOCTEXT("MissionGuide", "SkinCloseCompany", "창을 <key>닫고</> 스킨을 뽑아요.\n특성을 장착했어요.");
+				}
+			}
 			// 별 강화 카드는 결과 연출(성공·유지·하락)을 보여 주고 그대로 열려 있다
 			if (ActiveMissionRow.ConditionType == EMissionConditionType::EquipFirstEquipment
 				&& StarforceModalWeak.IsValid() && StarforceModalWeak->GetParent())
@@ -5595,28 +7507,47 @@ FText UMissionManagerSubsystem::GetCurrentGuideLine() const
 			return NSLOCTEXT("MissionGuide", "DerivedCloseFirst", "먼저 이 창을 <key>닫아요</>.");
 		}
 	}
+
 	// 재화가 모자라 누를 버튼이 없거나 꺼져 있으면 같은 문구 대신 모을 방법을 말한다
 	if (IsDerivedGuideActive() && !ActiveMissionRow.ShortfallLine.IsEmpty()
-		&& IsDerivedShortfallStep(GetDerivedGuideTargets()))
+		&& IsDerivedShortfallStep(LineTargets))
 	{
 		return ActiveMissionRow.ShortfallLine;
 	}
-	const FText& Line = ActiveMissionRow.GuideLines[GuidePhase];
-	if (ActiveMissionRow.ConditionType == EMissionConditionType::CollectBricks && GuidePhase == BrickGuide::AddLaborer)
+	const FText& Line = ActiveMissionRow.GuideLines[LinePhase];
+	if (ActiveMissionRow.ConditionType == EMissionConditionType::EnhanceBuildingStat && LinePhase == EnhanceStatGuide::PressEnhance)
+	{
+		const UUpgradeSlot* EnhanceRow = LineTargets.Anchor ? LineTargets.Anchor->GetTypedOuter<UUpgradeSlot>() : nullptr;
+		return EnhanceRow && !EnhanceRow->Description.IsEmpty() ? FText::Format(Line, EnhanceRow->Description) : FText::GetEmpty();
+	}
+	if ((ActiveMissionRow.ConditionType == EMissionConditionType::EquipFirstEquipment && LinePhase == EquipmentGuide::Equip)
+		|| (ActiveMissionRow.ConditionType == EMissionConditionType::EquipFirstTrait && LinePhase == TraitGuide::ConfirmEquip))
+	{
+		const FText EquipmentAction = GetTutorialButtonLabel(LineTargets.Anchor);
+		return EquipmentAction.IsEmpty() ? FText::GetEmpty() : FText::Format(Line, EquipmentAction);
+	}
+	if (ActiveMissionRow.ConditionType == EMissionConditionType::CollectBricks && LinePhase == BrickGuide::CollectBricks)
+	{
+		int64 CurrentBricks = 0;
+		int64 TargetBricks = 0;
+		return GetMissionProgress(CurrentBricks, TargetBricks)
+			? FText::Format(Line, FText::AsNumber(CurrentBricks), FText::AsNumber(TargetBricks)) : FText::GetEmpty();
+	}
+	if (ActiveMissionRow.ConditionType == EMissionConditionType::CollectBricks && LinePhase == BrickGuide::AddLaborer)
 	{
 		const ABrickFactory* Factory = Cast<ABrickFactory>(BrickFactoryWeak.Get());
 		const int32 Capacity = Factory ? Factory->GetLaborerCapacity() : 0;
 		return Capacity > 0 ? FText::Format(Line, FText::AsNumber(Capacity)) : FText::GetEmpty();
 	}
-	if (ActiveMissionRow.ConditionType == EMissionConditionType::ExplainPlot
-		&& (GuidePhase == PlotExplainGuide::Explain || GuidePhase == PlotExplainGuide::CloseDialog))
+	// M35 문구의 {0} = 지금 벽돌, {1} = 목표 벽돌
+	if (ActiveMissionRow.ConditionType == EMissionConditionType::ReinvestFactory && Line.ToString().Contains(TEXT("{")))
 	{
-		const ACityPlotActor* Plot = FindTutorialClearedPlot(GetWorld());
-		const UCityAcquisitionManager* PlotAcq = GetWorld() ? GetWorld()->GetSubsystem<UCityAcquisitionManager>() : nullptr;
-		const int32 Remaining = Plot && PlotAcq ? PlotAcq->CountUnclearedPlotOccupants(Plot->GetPlotId()) : 0;
-		return Remaining > 0 ? FText::Format(Line, FText::AsNumber(Remaining)) : FText::GetEmpty();
+		int64 CurrentBricks = 0;
+		int64 TargetBricks = 0;
+		return GetMissionProgress(CurrentBricks, TargetBricks)
+			? FText::Format(Line, FText::AsNumber(CurrentBricks), FText::AsNumber(TargetBricks)) : FText::GetEmpty();
 	}
-	if (ActiveMissionRow.ConditionType == EMissionConditionType::PlaceDesks && GuidePhase == DeskGuide::PlaceMore)
+	if (ActiveMissionRow.ConditionType == EMissionConditionType::PlaceDesks && LinePhase == DeskGuide::PlaceMore)
 	{
 		const int32 Target = FMath::Max(1, static_cast<int32>(ActiveMissionRow.ConditionAmount));
 		return FText::Format(Line, FText::AsNumber(FMath::Max(0, Target - DeskPlaceProgress)));
@@ -5624,7 +7555,7 @@ FText UMissionManagerSubsystem::GetCurrentGuideLine() const
 	// 짚는 건물 카드 이름 ― 본사 성장으로 막 열린 건물을 이름으로 부른다
 	if ((ActiveMissionRow.ConditionType == EMissionConditionType::BuildIndustry
 			|| ActiveMissionRow.ConditionType == EMissionConditionType::BuildSecondBuilding)
-		&& GuidePhase == SecondBuildingGuide::PickBuilding && Line.ToString().Contains(TEXT("{0}")))
+		&& LinePhase == SecondBuildingGuide::PickBuilding && Line.ToString().Contains(TEXT("{0}")))
 	{
 		// 도출형 미션은 BuildModalWeak 를 쓰지 않는다(첫 회사 전용) ― 걸음 도출과 같은 맨 위 창을 본다
 		FText CardName;
@@ -5645,30 +7576,56 @@ FText UMissionManagerSubsystem::GetCurrentMentorLine() const
 	{
 		return FText::GetEmpty();
 	}
+	// 도출형은 폴(0.25초)이 페이즈를 맞추기 전에도 지금 걸음의 문구를 쓴다 ― 미션이 막 바뀐 첫 화면에 앞 걸음 문구가 비치지 않게
+	const FGoalGuideStep LineTargets = GetDerivedGuideTargets();
+	const int32 CurrentLinePhase = LineTargets.Index != INDEX_NONE ? LineTargets.Index : GuidePhase;
+	const int32 LinePhase = ActiveMissionRow.ConditionType == EMissionConditionType::LaunchFirstInHouseProject
+		&& CurrentLinePhase == InHouseGuide::WatchStrip && OfficeMainWeak.IsValid()
+		&& OfficeMainWeak->GetDevSpeedMultiplier() > 1.5f ? InHouseGuide::WatchFastLine : CurrentLinePhase;
 
-	if (!ActiveMissionRow.MentorLines.IsValidIndex(GuidePhase))
+	if (!ActiveMissionRow.MentorLines.IsValidIndex(LinePhase))
 	{
 		return FText::GetEmpty();
 	}
 
+	FGoalGuideStep CityStep;
+	if (ResolveOfficeMissionCityStep(CityStep))
+	{
+		return CityStep.Index == EnterOfficeGuide::ClickBuilding ? NSLOCTEXT("MissionGuide", "OfficeMissionCityTapMentor", "회사를 눌러 사무실로 돌아가세요")
+			: CityStep.Index == EnterOfficeGuide::PressEnter ? NSLOCTEXT("MissionGuide", "OfficeMissionCityEnterMentor", "[사무실 입장] 버튼으로 사무실에 들어가세요")
+			: NSLOCTEXT("MissionGuide", "OfficeMissionCityCloseMentor", "열린 창을 닫고 이어서 진행하세요");
+	}
+
 	if (IsDerivedGuideActive() && !bReadyToClaim)
 	{
-		const FGoalGuideStep Targets = GetDerivedGuideTargets();
+		const FGoalGuideStep& Targets = LineTargets;
 		if (Targets.Index == INDEX_NONE && Targets.Anchor)
 		{
 			return NSLOCTEXT("MissionGuide", "DerivedCloseFirstMentor", "열린 창을 닫고 이어서 진행하세요");
 		}
 	}
+
 	if (IsDerivedGuideActive() && !bReadyToClaim && !ActiveMissionRow.ShortfallLine.IsEmpty()
-		&& IsDerivedShortfallStep(GetDerivedGuideTargets()))
+		&& IsDerivedShortfallStep(LineTargets))
 	{
 		return ActiveMissionRow.ShortfallLine;
 	}
 
-	const FText& Line = ActiveMissionRow.MentorLines[GuidePhase];
+	const FText& Line = ActiveMissionRow.MentorLines[LinePhase];
+	if (ActiveMissionRow.ConditionType == EMissionConditionType::EnhanceBuildingStat && LinePhase == EnhanceStatGuide::PressEnhance)
+	{
+		const UUpgradeSlot* EnhanceRow = LineTargets.Anchor ? LineTargets.Anchor->GetTypedOuter<UUpgradeSlot>() : nullptr;
+		return EnhanceRow && !EnhanceRow->Description.IsEmpty() ? FText::Format(Line, EnhanceRow->Description) : FText::GetEmpty();
+	}
+	if ((ActiveMissionRow.ConditionType == EMissionConditionType::EquipFirstEquipment && LinePhase == EquipmentGuide::Equip)
+		|| (ActiveMissionRow.ConditionType == EMissionConditionType::EquipFirstTrait && LinePhase == TraitGuide::ConfirmEquip))
+	{
+		const FText EquipmentAction = GetTutorialButtonLabel(LineTargets.Anchor);
+		return EquipmentAction.IsEmpty() ? FText::GetEmpty() : FText::Format(Line, EquipmentAction);
+	}
 
 	// 연속 배치 안내만 남은 개수를 채운다 — 문안은 DT 가 SOT, 코드는 {0} 인자만 공급한다
-	if (ActiveMissionRow.ConditionType == EMissionConditionType::PlaceDesks && GuidePhase == DeskGuide::PlaceMore)
+	if (ActiveMissionRow.ConditionType == EMissionConditionType::PlaceDesks && LinePhase == DeskGuide::PlaceMore)
 	{
 		const int32 Target = FMath::Max(1, static_cast<int32>(ActiveMissionRow.ConditionAmount));
 		return FText::Format(Line, FText::AsNumber(FMath::Max(0, Target - DeskPlaceProgress)));
@@ -5684,8 +7641,9 @@ bool UMissionManagerSubsystem::GetMissionProgress(int64& OutCurrent, int64& OutT
 		return false;
 	}
 
-	// M1 — 벽돌 보유량 진행도
-	if (ActiveMissionRow.ConditionType == EMissionConditionType::CollectBricks)
+	// M1·M35 — 벽돌 보유량 진행도
+	if (ActiveMissionRow.ConditionType == EMissionConditionType::CollectBricks
+		|| ActiveMissionRow.ConditionType == EMissionConditionType::ReinvestFactory)
 	{
 		UResourceItemManager* ResMgr = GetGameInstance()->GetSubsystem<UResourceItemManager>();
 		OutTarget = ActiveMissionRow.ConditionAmount;
@@ -5800,7 +7758,7 @@ void UMissionManagerSubsystem::EnsureMissionWidgets()
 		{
 			bGoalBoardWidgetHookBound = true;
 			HookMgr->OnGoalBoardChanged.AddUObject(this, &UMissionManagerSubsystem::HandleGoalBoardChangedForWidgets);
-			HookMgr->OnTrackedGoalChanged.AddUObject(this, &UMissionManagerSubsystem::HandleTrackedGoalChanged);
+			HookMgr->OnTrackedGoalChanged.AddUObject(this, &UMissionManagerSubsystem::HandleTrackedGoalChanged, true);
 		}
 	}
 
@@ -5951,12 +7909,18 @@ void UMissionManagerSubsystem::EnsureMissionWidgets()
 			GuideOverlayWidget->SetVisibility(ESlateVisibility::Hidden);
 		}
 	}
+	RefreshTrackerPresentationSuppression();
 
 	// 맵 전환이 밴드를 지운 뒤(DestroyMissionWidgets) 안내 중인 미션 문구를 되살린다 — 변경 이벤트는 이미 지나갔다.
 	// 체인 중엔 손대지 않는다(UpdateGuideNotification 소유). 문구가 같으면 컨테이너가 무시(멱등)
 	if (GoalMgr && !HasActiveMission() && !GoalMgr->GetTrackedGoalID().IsNone())
 	{
-		HandleTrackedGoalChanged(GoalMgr->GetTrackedGoalID());
+		HandleTrackedGoalChanged(GoalMgr->GetTrackedGoalID(), false);
+	}
+	// 불러온 시점에 이미 수령 대기인 목표는 「방금 달성」이 아니다 ― 첫 기준 목록만 잡는다
+	if (!bReadyGoalSnapshotTaken)
+	{
+		RefreshReadyGoalSnapshot(false);
 	}
 }
 
@@ -5993,11 +7957,50 @@ void UMissionManagerSubsystem::DestroyMissionWidgets()
 
 void UMissionManagerSubsystem::HandleGoalBoardChangedForWidgets()
 {
+	// 목표 상태가 바뀌었다 ― 같은 프레임이라도 앞서 구한 걸음(진행 중이던 목표)을 쓰지 않는다
+	TrackedStepCache.Frame = MAX_uint64;
+	DerivedStepCache.PaintPass = 0;
+	RefreshReadyGoalSnapshot(true);
 	// 언락/수령으로 표시 조건이 바뀔 수 있다 — 재평가는 Ensure 가 전담
 	EnsureMissionWidgets();
 }
 
-void UMissionManagerSubsystem::HandleTrackedGoalChanged(FName TrackedID)
+void UMissionManagerSubsystem::RefreshReadyGoalSnapshot(bool bAllowNotice)
+{
+	UGoalBoardSubsystem* GoalMgr = GetGameInstance()->GetSubsystem<UGoalBoardSubsystem>();
+	if (!GoalMgr || !GoalMgr->IsUnlocked() || HasActiveMission())
+	{
+		return;
+	}
+	TArray<FGoalBoardEntry> Entries;
+	GoalMgr->GetBoardEntries(Entries);
+	TArray<FName> ReadyNow;
+	for (const FGoalBoardEntry& Entry : Entries)
+	{
+		if (Entry.State == EGoalState::ReadyToClaim) { ReadyNow.Add(Entry.GoalID); }
+	}
+	const bool bNewlyReady = bReadyGoalSnapshotTaken && ReadyNow.ContainsByPredicate([this](const FName& ReadyID)
+	{
+		return !LastReadyGoalIDs.Contains(ReadyID);
+	});
+	LastReadyGoalIDs = MoveTemp(ReadyNow);
+	bReadyGoalSnapshotTaken = true;
+	if (!bAllowNotice || !bNewlyReady)
+	{
+		return;
+	}
+	// 월드맵 같은 가운데 창은 목표 카드를 가린다 ― 달성 순간 아무 반응이 없으면 도시에 돌아와서야 안다
+	UUIManagerSubsystem* UIMgr = GetGameInstance()->GetSubsystem<UUIManagerSubsystem>();
+	const UUIBase* UIBase = UIMgr ? UIMgr->GetUIBase() : nullptr;
+	if (UIBase && UIBase->GetPromptStackCount() > 0)
+	{
+		if (!ReadyGoalCloseGuideID.IsNone() && GetTrackedGoalStep().Anchor) { return; }
+		UIMgr->ShowNotification(NSLOCTEXT("GoalTracker", "ReadyBehindPrompt", "목표를 달성했습니다."),
+			3.f, ENotificationType::Success);
+	}
+}
+
+void UMissionManagerSubsystem::HandleTrackedGoalChanged(FName TrackedID, bool bFocusNow)
 {
 	// 체인이 살아 있으면 밴드는 UpdateGuideNotification 소유 — 치트 재점화 중 자동 수령이 체인 밴드를 지우지 않게
 	if (HasActiveMission())
@@ -6011,18 +8014,25 @@ void UMissionManagerSubsystem::HandleTrackedGoalChanged(FName TrackedID)
 	{
 		return;
 	}
+	if (!TrackedID.IsNone())
+	{
+		ReadyGoalCloseGuideID = TrackedID;
+	}
+	else if (!ReadyGoalCloseGuideID.IsNone())
+	{
+		const UGoalBoardSubsystem* ReturnGoals = GetGameInstance()->GetSubsystem<UGoalBoardSubsystem>();
+		FGoalTable ReturnRow;
+		if (!TableMgr || !TableMgr->GetGoalData(ReadyGoalCloseGuideID, ReturnRow)
+			|| !ReturnGoals || ReturnGoals->GetGoalState(ReadyGoalCloseGuideID, ReturnRow) != EGoalState::ReadyToClaim)
+		{
+			ReadyGoalCloseGuideID = NAME_None;
+		}
+	}
 	FGoalTable Row;
 	if (!TrackedID.IsNone() && TableMgr && TableMgr->GetGoalData(TrackedID, Row))
 	{
 		UIMgr->ClearGuideNotification();
-		const FGoalGuideStep Step = GetTrackedGoalStep();
-		if (IsValid(Step.Spot))
-		{
-			if (APlayerCamera* Camera = FindPlayerCamera(GetWorld()))
-			{
-				Camera->FocusOnActor(Step.Spot, 0.6f, false);
-			}
-		}
+		FocusGuideSpotOnce(bRecruitmentPresentationActive ? nullptr : GetTrackedGoalStep().Spot, true, bFocusNow);
 	}
 	else
 	{

@@ -10,6 +10,8 @@
 #include "Table/TradeOrderBalanceTable.h"
 #include "TradeOrderManager.generated.h"
 
+struct FEconomyTimeRebase;
+
 /**
  * UTradeOrderManager
  * 무역항 주문서(Trade Order) 관리 서브시스템.
@@ -139,6 +141,8 @@ public:
 	void LoadFromSave(const TArray<FTradeOrder>& InOrders, int32 InNextOrderId, int32 InComboCount);
 
 private:
+	friend class FGameClockEconomyClockTest;
+
 	// ────────────────────────────────────────────
 	// 상태
 	// ────────────────────────────────────────────
@@ -165,6 +169,14 @@ private:
 	void ExpireOldOrders();
 	void TrySpawnOrders();
 	FTradeOrder CreateRandomOrder(ETradeOrderTier Tier, ECompanyType ForceCompany = ECompanyType::None);
+
+	// 만료 판정의 기준 시각 = 경제 시계(기기 시계 무관). ExpireTime 이 이 축 위에 있다
+	FDateTime GetEconomyNow() const;
+
+	// 경제 시계가 뒤로 건너뛰면 그만큼 만료 시각을 당겨 남은 기간을 지킨다(GameClock OnEconomyTimeRebased 리스너).
+	// 오프라인 상한을 넘친 공백(양수)은 공백 전부터 있던 주문에 적용하지 않는다 ― 주문은 실제로 흐른 시간대로 만료된다.
+	// 미검증 시각에 만든 주문은 공백 뒤에 생겼으므로 건너뛴 폭 전체를 옮긴다
+	void HandleEconomyTimeRebased(const FEconomyTimeRebase& Rebase);
 
 	// Balance DT lookup. TableManager 미초기화 시 struct 기본값 fallback.
 	const FTradeOrderBalanceData& GetBalance() const;

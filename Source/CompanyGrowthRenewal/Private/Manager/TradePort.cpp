@@ -15,6 +15,7 @@
 #include "Enum/BuildingTraitTarget.h"
 #include "Manager/CloudEconomySubsystem.h"
 #include "Manager/MissionManagerSubsystem.h"
+#include "Manager/SaveLoadManager.h"
 #include "Data/CloudEconomyData.h"
 
 namespace
@@ -45,23 +46,19 @@ int64 UTradePort::GetBasePrice(ECompanyType Company, int32 ProjectIndex) const
 float UTradePort::GetPortPriceMultiplier(ECountryType Port) const
 {
 	// 허브 전용 가격 배율. 허브 여부 판정은 호출자(ComputeSell)에서 선수행.
-	// USA = +35% (고단가), Singapore = 중립 (속도로 차별화), 그 외 = 1.0 (안전한 기본값).
+	// 미국 허브의 +35% 가격 배율. 다른 국가는 기본 단가를 사용한다.
 	switch (Port)
 	{
 	case ECountryType::USA:       return WorldMapConstants::USAPriceBonus; // 1.35
-	case ECountryType::Singapore: return 1.0f;
 	default:                      return 1.0f;
 	}
 }
 
 float UTradePort::GetPortFeeMultiplier(ECountryType Port) const
 {
-	// MVP 단가 공식에는 미반영. 추후 연출 속도 또는 실판매가 조정 시 사용.
-	switch (Port)
-	{
-	case ECountryType::Singapore: return WorldMapConstants::SingaporeFeeBonus; // 0.5
-	default:                      return 1.0f;
-	}
+	// MVP 단가 공식에는 미반영. 국가별 수수료 차등이 없다.
+	(void)Port;
+	return 1.0f;
 }
 
 float UTradePort::GetBulkBonus(int64 Qty) const
@@ -194,8 +191,17 @@ FSellResult UTradePort::ComputeSell(ECountryType Port, ECompanyType Company, int
 	UTableManagerSubsystem* TableMgr = GI ? GI->GetSubsystem<UTableManagerSubsystem>() : nullptr;
 	UCountryMarketManager* MarketMgr = GI ? GI->GetSubsystem<UCountryMarketManager>() : nullptr;
 
-	// 2. 무역 허브 여부 판정 (DT lookup). 허브=벌크/주문서/Diamond 혜택, 비허브=기본 단가만.
-	const bool bIsHub = IsTradeHub(Port);
+	// 국가 행이 없는 값은 세이브나 UI에서 전달되더라도 판매처가 될 수 없다.
+	bool bCountryFound = false;
+	const FCountryInfoTable CountryInfo = TableMgr ? TableMgr->GetCountryInfo(Port, bCountryFound) : FCountryInfoTable();
+	if (!bCountryFound || !CountryInfo.bSupportsTrade)
+	{
+		if (bApply) OnSaleFailed.Broadcast(Key, TEXT("유효하지 않은 판매처"));
+		return Result;
+	}
+
+	// 2. 무역 허브 여부 판정. 허브=벌크/주문서/Diamond 혜택, 비허브=기본 단가만.
+	const bool bIsHub = CountryInfo.bIsTradeHub;
 
 	if (!WorldMap)
 	{
@@ -263,7 +269,7 @@ FSellResult UTradePort::ComputeSell(ECountryType Port, ECompanyType Company, int
 	}
 
 	// 7. Money = Base * Qty * PriceMul * BulkMul * MatchMul * MoneyBias * DemandMul * IndustryPriceMul
-	//    (FeeMul은 MVP 단가 공식에 미반영 — 싱가포르 장점은 속도/연출로 분리)
+	//    (FeeMul은 MVP 단가 공식에 미반영)
 	// 글로벌 특성 — 유일한 전사 적용 대상. 항구는 건물을 인자로 받지 않아(재고가 Company/ProjectIndex 로 집계됨)
 	// 건물별 집계가 불가능하다. 합산 대신 최댓값이라 건물 도배가 지배 전략이 되지 않는다.
 	double TradeTraitMul = 1.0;
@@ -304,7 +310,8 @@ FSellResult UTradePort::ComputeSell(ECountryType Port, ECompanyType Company, int
 	// 10. Apply 단계: 실제 재고 차감 및 보상 지급
 	if (bApply)
 	{
-		WorldMap->ConsumeProduct(Key, Qty);
+		// 재고 차감·Money·시총 지급은 각각 저장하지 않고 판매 끝에서 한 번만 저장한다(일괄 판매 시 판매 1건당 전체 저장 3회 방지)
+		WorldMap->ConsumeProduct(Key, Qty, /*bShouldSave=*/false);
 
 		// 시장 수요 차감 (판매가 시장을 포화시키는 효과). 모든 나라 공통.
 		if (MarketMgr)
@@ -330,12 +337,16 @@ FSellResult UTradePort::ComputeSell(ECountryType Port, ECompanyType Company, int
 		{
 			if (Money > 0)
 			{
-				ResourceMgr->StoreResource(EResourceType::Money, Money);
+				ResourceMgr->StoreRevenue(Money, /*bShouldSave=*/false);
 			}
 			if (MarketCapGain > 0)
 			{
-				ResourceMgr->StoreResource(EResourceType::MarketCap, MarketCapGain);
+				ResourceMgr->StoreResource(EResourceType::MarketCap, MarketCapGain, /*bShouldSave=*/false);
 			}
+		}
+		if (USaveLoadManager* SaveMgr = GI ? GI->GetSubsystem<USaveLoadManager>() : nullptr)
+		{
+			SaveMgr->SaveGameData();
 		}
 
 		// Diamond 는 서버 권위 — 지갑은 응답이 적용한다(캡 초과는 클램프). 로컬 StoreResource 금지

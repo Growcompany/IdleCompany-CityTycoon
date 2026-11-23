@@ -1,8 +1,9 @@
-#include "CoreMinimal.h"
+#include "Editor/NumericBalanceAuthoring.h"
 
 #if WITH_EDITOR
 
 #include "Editor.h"
+#include "DataTableUtils.h"
 #include "Engine/DataTable.h"
 #include "HAL/FileManager.h"
 #include "HAL/IConsoleManager.h"
@@ -32,6 +33,7 @@ namespace NumericBalanceAuthoring
 		{ TEXT("DT_Project_IT"), TEXT("Company") },
 		{ TEXT("DT_Project_Finance"), TEXT("Company") },
 		{ TEXT("DT_WorldFactoryUpgradeDefinition"), TEXT("WorldMap") },
+		{ TEXT("DT_FactoryUpgradeDefinition"), TEXT("Factory") },
 		{ TEXT("DT_MineUpgradeDefinition"), TEXT("WorldMap") }
 	};
 
@@ -110,6 +112,45 @@ namespace NumericBalanceAuthoring
 			&& FFileHelper::LoadFileToArray(AssetBytes, *AssetFile) && BackupBytes == AssetBytes;
 	}
 
+	// 엔진 CSV 임포터는 수로 읽히지 않는 칸(오타·천 단위 쉼표 등)을 문제로 보고하지 않고 0 이나 앞부분 숫자만 넣는다.
+	// 원문 칸이 온전한 십진수이고, 정수 열이면 들어간 값이 자료형 범위에서 잘리지 않았는지 대조한다.
+	// 빈칸은 재임포트와 같이 구조체 기본값으로 둔다.
+	bool CellImportedExactly(const FNumericProperty& Numeric, const TCHAR* Cell, const void* ValuePtr)
+	{
+		const FString Trimmed = FString(Cell).TrimStartAndEnd();
+		if (Trimmed.IsEmpty())
+		{
+			return true;
+		}
+		bool bHasDigit = false;
+		for (const TCHAR Character : Trimmed)
+		{
+			bHasDigit |= FChar::IsDigit(Character);
+		}
+		if (!bHasDigit || !FCString::IsNumeric(*Trimmed))
+		{
+			return false;
+		}
+		if (Numeric.IsFloatingPoint())
+		{
+			return true;
+		}
+		if (Trimmed.Contains(TEXT(".")))
+		{
+			return false;
+		}
+		const bool bNegative = Trimmed[0] == TEXT('-');
+		FString Digits = (bNegative || Trimmed[0] == TEXT('+')) ? Trimmed.RightChop(1) : Trimmed;
+		int32 LeadingZeros = 0;
+		while (LeadingZeros < Digits.Len() - 1 && Digits[LeadingZeros] == TEXT('0'))
+		{
+			++LeadingZeros;
+		}
+		Digits = Digits.RightChop(LeadingZeros);
+		const FString Expected = (bNegative && Digits != TEXT("0")) ? TEXT("-") + Digits : Digits;
+		return Numeric.GetNumericPropertyValueToString(ValuePtr) == Expected;
+	}
+
 	static void Sync(const TArray<FString>& Args)
 	{
 		if (Args.Num() < 3 || (Args[0] != TEXT("check") && Args[0] != TEXT("apply"))
@@ -169,12 +210,19 @@ namespace NumericBalanceAuthoring
 			UE_LOG(LogTemp, Error, TEXT("[NumericBalance] CSV has no header: %s"), *CsvFile);
 			return;
 		}
+		// Columns 와 같은 순서로 각 열의 CSV 칸 위치를 기억한다
+		TArray<int32> ColumnCsvIndices;
 		for (int32 Index = 2; Index < Args.Num(); ++Index)
 		{
 			int32 HeaderMatches = 0;
-			for (const TCHAR* Cell : CsvParser.GetRows()[0])
+			const TArray<const TCHAR*>& Header = CsvParser.GetRows()[0];
+			for (int32 CellIndex = 0; CellIndex < Header.Num(); ++CellIndex)
 			{
-				HeaderMatches += FString(Cell) == Args[Index] ? 1 : 0;
+				if (FString(Header[CellIndex]) == Args[Index])
+				{
+					++HeaderMatches;
+					ColumnCsvIndices.Add(CellIndex);
+				}
 			}
 			if (HeaderMatches != 1)
 			{
@@ -205,6 +253,27 @@ namespace NumericBalanceAuthoring
 				{
 					UE_LOG(LogTemp, Error, TEXT("[NumericBalance] CSV has non-finite value: %s.%s"),
 						*Pair.Key.ToString(), *Column->GetName());
+					return;
+				}
+			}
+		}
+		const TArray<TArray<const TCHAR*>>& CsvRows = CsvParser.GetRows();
+		for (int32 RowIndex = 1; RowIndex < CsvRows.Num(); ++RowIndex)
+		{
+			const TArray<const TCHAR*>& Cells = CsvRows[RowIndex];
+			if (Cells.IsEmpty()) { continue; }
+			const FName RowName = DataTableUtils::MakeValidName(Cells[0]);
+			uint8* const* Imported = Incoming->GetRowMap().Find(RowName);
+			for (int32 ColumnIndex = 0; ColumnIndex < Columns.Num(); ++ColumnIndex)
+			{
+				const FNumericProperty* Numeric = CastField<FNumericProperty>(Columns[ColumnIndex]);
+				if (!Numeric) { continue; }
+				const int32 CellIndex = ColumnCsvIndices[ColumnIndex];
+				if (!Imported || !Cells.IsValidIndex(CellIndex)
+					|| !CellImportedExactly(*Numeric, Cells[CellIndex], Numeric->ContainerPtrToValuePtr<void>(*Imported)))
+				{
+					UE_LOG(LogTemp, Error, TEXT("[NumericBalance] CSV cell is not an exact number for its column: %s.%s = '%s'"),
+						*RowName.ToString(), *Numeric->GetName(), Cells.IsValidIndex(CellIndex) ? Cells[CellIndex] : TEXT(""));
 					return;
 				}
 			}

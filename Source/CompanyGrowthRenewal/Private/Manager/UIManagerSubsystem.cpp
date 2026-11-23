@@ -2,6 +2,7 @@
 
 
 #include "Manager/UIManagerSubsystem.h"
+#include "Utils/CGTimerUtils.h"
 #include "GameMode/CGGameModeBase.h"
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
@@ -24,6 +25,7 @@
 #include "UI/Element/Notifications/NotificationContainerWidget.h"
 #include "UI/Element/Notifications/NotificationElementWidget.h"
 #include "UI/Element/Common/ConfirmCancelWidget.h"
+#include "UI/Panel/AccountNoticeModalWidget.h"
 #include "UI/Panel/RewardRevealPresentationWidget.h"
 #include "Blueprint/UserWidget.h"
 #include "Blueprint/WidgetLayoutLibrary.h"
@@ -33,14 +35,22 @@
 #include "Table/ResourceInfo.h"
 #include "Engine/Texture2D.h"
 #include "UI/Panel/HQLevelUpCelebrationWidget.h"
-#include "Manager/SideContentSubsystem.h"
 #include "Manager/AttendanceSubsystem.h"
 #include "Manager/LiveOpsSubsystem.h"
+#include "Manager/MailboxSubsystem.h"
+#include "Data/MailboxRules.h"
+#include "Data/LaunchGiftRules.h"
+#include "UI/Panel/MailboxPanelWidget.h"
 #include "Manager/GameClockSubsystem.h"
 #include "Manager/MissionManagerSubsystem.h"
+#include "Manager/GoalBoardSubsystem.h"
 #include "Blueprint/WidgetBlueprintLibrary.h"
 #include "Data/WorldMapTypes.h"
 #include "UI/Panel/WorldMapPanelWidget.h"
+#include "Manager/EntityManager.h"
+#include "Entity/Building/BuildingBaseActor.h"
+#include "Manager/EmployeeManager.h"
+#include "UI/Panel/OfficeEmployeePanelWidget.h"
 
 void UUIManagerSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 {
@@ -58,7 +68,7 @@ void UUIManagerSubsystem::Initialize(FSubsystemCollectionBase& Collection)
     if (UWorld* World = GetWorld())
     {
         World->GetTimerManager().SetTimerForNextTick(
-            FTimerDelegate::CreateLambda([this, TableMgr]()
+            FTimerDelegate::CreateWeakLambda(this, [this, TableMgr]()
                 {
                     // 3) UiBase 클래스 얻기
                     TSubclassOf<UUserWidget> BaseClass = TableMgr->GetWidgetClass(EWidgetType::UIBase);
@@ -95,6 +105,7 @@ void UUIManagerSubsystem::Initialize(FSubsystemCollectionBase& Collection)
                     //   ESC·안드로이드 뒤로가기 바인딩이 만들어져 있어도 ProcessInput 이 노드를 못 찾아
                     //   Unhandled 로 떨어진다(2026-09-26 실측).
                     UIBaseInstance->ActivateWidget();
+                    EnsureAccountNoticePresenter();
 
                     // 초기화 완료 및 델리게이트 실행
                     bIsInitialized = true;
@@ -143,6 +154,22 @@ void UUIManagerSubsystem::Deinitialize()
         UE_LOG(LogTemp, Log, TEXT("[UIManagerSubsystem] Unsubscribed from ResourceItemManager"));
     }
 
+    // 자동 창 깨우기 신호 해제 — StartEntryPopups 에서 한 번 구독한 것
+    if (bEntryPopupsStarted)
+    {
+        UGameInstance* GI = GetGameInstance();
+        if (FTimerManager* Timers = CGTimer::GetLive(GI)) Timers->ClearTimer(EntryPopupTimer);
+        if (UGameClockSubsystem* Clock = GI->GetSubsystem<UGameClockSubsystem>())
+        {
+            Clock->OnDayKeyChanged.RemoveAll(this);
+            Clock->OnServerTimeValidityChanged.RemoveAll(this);
+        }
+        if (UAttendanceSubsystem* Attendance = GI->GetSubsystem<UAttendanceSubsystem>()) Attendance->OnAttendanceChanged.RemoveAll(this);
+        if (ULiveOpsSubsystem* LiveOps = GI->GetSubsystem<ULiveOpsSubsystem>()) LiveOps->OnLiveOpsContentChanged.RemoveAll(this);
+        if (UMailboxSubsystem* Mailbox = GI->GetSubsystem<UMailboxSubsystem>()) Mailbox->OnMailboxChanged.RemoveAll(this);
+        bEntryPopupsStarted = false;
+    }
+
     // 알림 컨테이너 정리
     if (NotificationContainer && NotificationContainer->IsInViewport())
     {
@@ -155,6 +182,13 @@ void UUIManagerSubsystem::Deinitialize()
         UIBaseInstance->RemoveFromParent();
         UIBaseInstance = nullptr;
     }
+
+    // UIBase 를 먼저 거둔다 ― 표시자가 빠지며 인증 매니저가 남은 안내를 다시 띄우려 할 때 띄울 화면이 없다고 보게 한다
+    if (AccountNoticePresenter && AccountNoticePresenter->IsInViewport())
+    {
+        AccountNoticePresenter->RemoveFromParent();
+    }
+    AccountNoticePresenter = nullptr;
     Super::Deinitialize();
 }
 
@@ -220,8 +254,26 @@ UOfficeMainWidget* UUIManagerSubsystem::GetOfficeMain() const
     return UIOfficeMain;
 }
 
+void UUIManagerSubsystem::SpawnTapRing(const FVector2D& AbsolutePosition)
+{
+    // 도시 레이어와 사무실 레이어는 한 화면에 함께 있지 않다 (화면 전환마다 ClearAllUI)
+    if (UIInGameMain)
+    {
+        UIInGameMain->SpawnTapRing(AbsolutePosition);
+    }
+    else if (UIOfficeLayer)
+    {
+        UIOfficeLayer->SpawnTapRing(AbsolutePosition);
+    }
+}
+
 void UUIManagerSubsystem::ClearAllUI()
 {
+    if (URewardRevealPresentationWidget* PackageReveal = LastPackageRewardReveal.Get())
+    {
+        PackageReveal->RemoveFromParent();
+    }
+    LastPackageRewardReveal.Reset();
     ClearBottomNotification();
     if (!bIsInitialized || !UIBaseInstance) return;
 
@@ -238,6 +290,7 @@ void UUIManagerSubsystem::ClearAllUI()
     UIOfficeLayer = nullptr;
     UIOfficeMain = nullptr;
     UILegacyWorldMapLayer = nullptr;
+    UISkylineScreen = nullptr;
 
     // 3. 새로운 UIBase 생성
     if (UTableManagerSubsystem* TableMgr = GetGameInstance()->GetSubsystem<UTableManagerSubsystem>())
@@ -259,6 +312,7 @@ void UUIManagerSubsystem::ClearAllUI()
             }
         }
     }
+    EnsureAccountNoticePresenter();
 
     UE_LOG(LogTemp, Log, TEXT("[UIManagerSubsystem] ClearAllUI"));
 }
@@ -275,11 +329,24 @@ void UUIManagerSubsystem::ShowMainMapUI()
         }
     }
 
+    // UIBase 가 아직 없으면 초기화 신호를 기다린다 — 월드맵·스카이라인과 같은 대기 방식
+    if (!bIsInitialized || !UIBaseInstance)
+    {
+        OnInitializeSuccess.RemoveAll(this);
+        OnInitializeSuccess.AddUObject(this, &UUIManagerSubsystem::ShowMainMapUI);
+        return;
+    }
     ClearAllUI();
 
     // 다음 틱에 UI 생성 (UIBase 완전 초기화 후)
-    GetWorld()->GetTimerManager().SetTimerForNextTick([this]()
+    GetWorld()->GetTimerManager().SetTimerForNextTick(FTimerDelegate::CreateWeakLambda(this, [this]()
         {
+            // 한 틱 사이에 UIBase 재생성이 실패했거나 정리됐으면 레이어를 만들 곳이 없다
+            if (!UIBaseInstance)
+            {
+                UE_LOG(LogTemp, Error, TEXT("[UIManagerSubsystem] ShowMainMapUI - UIBase 없음, 레이어 생성 생략"));
+                return;
+            }
             if (UTableManagerSubsystem* TableMgr = GetGameInstance()->GetSubsystem<UTableManagerSubsystem>())
             {
                 // InGameMain 레이어
@@ -293,18 +360,6 @@ void UUIManagerSubsystem::ShowMainMapUI()
                 {
                     UIBaseInstance->PushBottomClass(BottomClass.Get());
                 }
-
-				if (USideContentSubsystem* Side = GetGameInstance()->GetSubsystem<USideContentSubsystem>())
-				{
-					if (TSubclassOf<UUserWidget> SkylineClass = TableMgr->GetWidgetClass(EWidgetType::SkylineScreen))
-					{
-						if (Side->ConsumeSkylineLobbyReturn())
-						{
-							if (UCGGameInstance* GI = Cast<UCGGameInstance>(GetGameInstance())) GI->SetOfficeMode(EOfficeMode::Normal);
-							UIBaseInstance->PushMenuClass(SkylineClass.Get());
-						}
-					}
-				}
             }
             UE_LOG(LogTemp, Log, TEXT("[UIManagerSubsystem] ShowMainMapUI"));
 
@@ -318,7 +373,7 @@ void UUIManagerSubsystem::ShowMainMapUI()
             StartEntryPopups();
 
             TryOpenPendingWorldMap();
-        });
+        }));
 }
 
 void UUIManagerSubsystem::RequestWorldMapOnCityReturn(ECountryType FocusCountry)
@@ -370,16 +425,52 @@ void UUIManagerSubsystem::TryOpenPendingWorldMap()
 
 void UUIManagerSubsystem::StartEntryPopups()
 {
+    // 창이 새로 생길 수 있는 변화를 한 번만 구독한다 ― 남은 창이 없어 멈춘 타이머를 이 신호들이 다시 켠다
+    if (!bEntryPopupsStarted)
+    {
+        bEntryPopupsStarted = true;
+        UGameInstance* GI = GetGameInstance();
+        if (UGameClockSubsystem* Clock = GI->GetSubsystem<UGameClockSubsystem>())
+        {
+            Clock->OnDayKeyChanged.AddWeakLambda(this, [this](const FString&) { ResumeEntryPopups(); });
+            Clock->OnServerTimeValidityChanged.AddWeakLambda(this, [this](bool bValid) { if (bValid) ResumeEntryPopups(); });
+        }
+        if (UAttendanceSubsystem* Attendance = GI->GetSubsystem<UAttendanceSubsystem>())
+        {
+            Attendance->OnAttendanceChanged.AddUObject(this, &UUIManagerSubsystem::ResumeEntryPopups);
+        }
+        if (ULiveOpsSubsystem* LiveOps = GI->GetSubsystem<ULiveOpsSubsystem>())
+        {
+            LiveOps->OnLiveOpsContentChanged.AddUObject(this, &UUIManagerSubsystem::ResumeEntryPopups);
+        }
+        if (UMailboxSubsystem* Mailbox = GI->GetSubsystem<UMailboxSubsystem>())
+        {
+            Mailbox->OnMailboxChanged.AddUObject(this, &UUIManagerSubsystem::ResumeEntryPopups);
+        }
+    }
+    ResumeEntryPopups();
+}
+
+void UUIManagerSubsystem::ResumeEntryPopups()
+{
+    if (!bEntryPopupsStarted)
+    {
+        return;
+    }
     // 게임 인스턴스 타이머라 맵을 오가도 한 번만 돈다 ― 사무실에선 한가함 판정이 거절하고, 도시로 돌아오면 그때 연다
     FTimerManager& Timers = GetGameInstance()->GetTimerManager();
     if (!Timers.IsTimerActive(EntryPopupTimer))
     {
-        Timers.SetTimer(EntryPopupTimer, FTimerDelegate::CreateUObject(this, &UUIManagerSubsystem::TickEntryPopups), 1.f, true);
+        Timers.SetTimer(EntryPopupTimer, FTimerDelegate::CreateUObject(this, &UUIManagerSubsystem::TickEntryPopups), 0.25f, true);
     }
 }
 
 bool UUIManagerSubsystem::IsCityScreenIdle() const
 {
+    if (const URewardRevealPresentationWidget* PackageReveal = LastPackageRewardReveal.Get(); PackageReveal && PackageReveal->IsInViewport())
+    {
+        return false;
+    }
     const UCGGameInstance* Instance = Cast<UCGGameInstance>(GetGameInstance());
     UWorld* CityWorld = GetWorld();
     if (!Instance || !CityWorld || Instance->GetCurrentMapType() != ECurrentMapType::MainMap
@@ -407,21 +498,86 @@ bool UUIManagerSubsystem::IsCityScreenIdle() const
     return !Dialogs.ContainsByPredicate([](const UUserWidget* Dialog) { return Dialog && Dialog->IsInViewport(); });
 }
 
+namespace CGRGoalTrackerDisplay
+{
+    // 정의 = GoalTrackerWidget.cpp ― 성장 퀘스트 카드가 실제로 보여 주는 목표를 같은 규칙으로 고른다
+    void BuildDisplaySet(const TArray<FGoalBoardEntry>& InAllEntries, FName InTrackedGoalID, FName InRecommendedGoalID,
+        bool bInRowsExpanded, TArray<FGoalBoardEntry>& OutVisible, int32& OutHiddenCount);
+}
+
+namespace CGREntryPopupWait
+{
+    // [받기]가 떠 있는 카드 = 보상 순간 ― 받고 나서(돈 알림까지 사라진 뒤) 연다. 접힌 칩은 카드가 안 보여 막지 않는다
+    static bool IsGoalClaimOnScreen(const UGoalBoardSubsystem* Board)
+    {
+        if (!Board || !Board->IsUnlocked() || Board->IsTrackerFolded())
+        {
+            return false;
+        }
+        TArray<FGoalBoardEntry> AllEntries;
+        Board->GetBoardEntries(AllEntries);
+        TArray<FGoalBoardEntry> Shown;
+        int32 HiddenCount = 0;
+        CGRGoalTrackerDisplay::BuildDisplaySet(AllEntries, Board->GetTrackedGoalID(), Board->GetRecommendedGoalID(),
+            Board->AreRowsExpanded(), Shown, HiddenCount);
+        return Shown.ContainsByPredicate([](const FGoalBoardEntry& Entry) { return Entry.State == EGoalState::ReadyToClaim; });
+    }
+}
+
+bool UUIManagerSubsystem::IsTutorialEndSequencePending() const
+{
+    const UMailboxSubsystem* Mailbox = GetGameInstance()->GetSubsystem<UMailboxSubsystem>();
+    return FEntryPopupRules::ShouldRunTutorialEndSequence(
+        Mailbox && Mailbox->GetMailboxData().ConsumedGlobalMailIds.Contains(TEXT("GM_Launch")), EntryPopupSave);
+}
+
 void UUIManagerSubsystem::TickEntryPopups()
 {
     UGameInstance* GI = GetGameInstance();
-    const UMissionManagerSubsystem* Missions = GI->GetSubsystem<UMissionManagerSubsystem>();
-    if (Missions && Missions->HasActiveMission())
+    UMissionManagerSubsystem* Missions = GI->GetSubsystem<UMissionManagerSubsystem>();
+    const bool bTutorialEndSequence = IsTutorialEndSequencePending();
+    if (bTutorialEndSequence && Missions) Missions->NotifyPromptStackChanged();
+
+    // 열 창부터 가볍게 정한다 ― 오늘 남은 창이 없으면 아래 한가함 판정(위젯 전수 검색·성장 목표 복사)을 돌릴 이유가 없어 타이머를 멈춘다.
+    // 튜토리얼 끝 순서는 남은 창이 없을 때 끝 표시를 남겨야 하므로 그 표시가 남을 때까지 돈다
+    const UGameClockSubsystem* Clock = GI->GetSubsystem<UGameClockSubsystem>();
+    const FString Today = (Clock && Clock->IsServerTimeValid()) ? Clock->GetDayKey() : FString();
+    const UMailboxSubsystem* Mailbox = GI->GetSubsystem<UMailboxSubsystem>();
+    const bool bHasLaunchGift = !Today.IsEmpty() && Mailbox && Mailbox->GetMails().ContainsByPredicate([Clock](const FMailEntry& Mail)
     {
-        bTutorialSeenThisSession = true;
+        return Mail.SourceKey == TEXT("GM_Launch") && !FMailboxRules::IsExpired(Mail, Clock->GetServerNowUnix());
+    });
+    const UAttendanceSubsystem* Attendance = GI->GetSubsystem<UAttendanceSubsystem>();
+    const ULiveOpsSubsystem* LiveOps = GI->GetSubsystem<ULiveOpsSubsystem>();
+    const EEntryPopup Next = FEntryPopupRules::ResolveNext(Attendance && Attendance->CanClaimToday(),
+        LiveOps && LiveOps->HasUnreadNotice(), Today, EntryPopupSave, bTutorialEndSequence, bHasLaunchGift);
+    if (Next == EEntryPopup::None && !bTutorialEndSequence)
+    {
+        if (FTimerManager* Timers = CGTimer::GetLive(GI)) Timers->ClearTimer(EntryPopupTimer);
+        EntryPopupIdleSince = -1.0;
+        EntryPopupToastWaitSince = -1.0;
+        return;
     }
+
     const USaveLoadManager* SaveMgr = GI->GetSubsystem<USaveLoadManager>();
-    // 튜토리얼이 끝나고 마지막 보상 창·오프라인 정산 창도 지나간 뒤에만
+    // 첫 후속 순서만 성장 보상보다 먼저 열고, 다른 창·연출이 끝날 때까지 기다린다.
     const bool bIdle = Missions && Missions->IsTutorialCompleted() && !Missions->IsRewardSplashShown()
-        && !(SaveMgr && SaveMgr->HasPendingOfflineReport()) && IsCityScreenIdle();
+        && !(SaveMgr && SaveMgr->HasPendingOfflineReport()) && IsCityScreenIdle() && !IsRewardToastShown()
+        && !FEntryPopupRules::ShouldDeferForGoalReward(
+            CGREntryPopupWait::IsGoalClaimOnScreen(GI->GetSubsystem<UGoalBoardSubsystem>()), bTutorialEndSequence);
     const double Now = FPlatformTime::Seconds();
     if (!bIdle)
     {
+        EntryPopupIdleSince = -1.0;
+        EntryPopupToastWaitSince = -1.0;
+        return;
+    }
+    if (Today.IsEmpty()) return;
+    if (FLaunchGiftRules::ShouldShowToast(bTutorialEndSequence && bHasLaunchGift
+        && !EntryPopupSave.bLaunchGiftMailboxShown && !bTutorialEndToastShown, Missions->IsRewardSplashShown(), true))
+    {
+        bTutorialEndToastShown = true;
+        ShowNotification(FText::FromString(TEXT("우편함에 신규 오픈 기념 선물이 도착했습니다")));
         EntryPopupIdleSince = -1.0;
         EntryPopupToastWaitSince = -1.0;
         return;
@@ -432,7 +588,7 @@ void UUIManagerSubsystem::TickEntryPopups()
         {
             EntryPopupToastWaitSince = Now;
         }
-        if (Now - EntryPopupToastWaitSince < FEntryPopupRules::ToastWaitMaxSeconds)
+        if (Now - EntryPopupToastWaitSince < FEntryPopupRules::ResolveToastWaitMaxSeconds(bTutorialEndSequence))
         {
             EntryPopupIdleSince = -1.0;
             return;
@@ -442,17 +598,20 @@ void UUIManagerSubsystem::TickEntryPopups()
     {
         EntryPopupIdleSince = Now;
     }
-    if (Now - EntryPopupIdleSince < FEntryPopupRules::SettleSeconds)
+    if (Now - EntryPopupIdleSince < FEntryPopupRules::ResolveSettleSeconds(bTutorialEndSequence))
     {
         return;
     }
 
-    const UGameClockSubsystem* Clock = GI->GetSubsystem<UGameClockSubsystem>();
-    const FString Today = (Clock && Clock->IsServerTimeValid()) ? Clock->GetDayKey() : FString();
-    const UAttendanceSubsystem* Attendance = GI->GetSubsystem<UAttendanceSubsystem>();
-    const ULiveOpsSubsystem* LiveOps = GI->GetSubsystem<ULiveOpsSubsystem>();
-    const EEntryPopup Next = FEntryPopupRules::ResolveNext(Attendance && Attendance->CanClaimToday(),
-        LiveOps && LiveOps->HasUnreadNotice(), Today, EntryPopupSave, bTutorialSeenThisSession);
+    if (Next == EEntryPopup::None && bTutorialEndSequence)
+    {
+        EntryPopupSave.bTutorialEndSequenceDone = true;
+        if (UMissionManagerSubsystem* EntryMissions = GI->GetSubsystem<UMissionManagerSubsystem>())
+        {
+            EntryMissions->NotifyPromptStackChanged();
+        }
+        if (USaveLoadManager* EntrySave = GI->GetSubsystem<USaveLoadManager>()) EntrySave->RequestDeferredSave();
+    }
     if (Next != EEntryPopup::None && OpenEntryPopup(Next))
     {
         FEntryPopupRules::MarkShown(Next, Today, EntryPopupSave);
@@ -469,7 +628,8 @@ void UUIManagerSubsystem::TickEntryPopups()
 bool UUIManagerSubsystem::OpenEntryPopup(EEntryPopup Popup)
 {
     UTableManagerSubsystem* TableMgr = GetGameInstance()->GetSubsystem<UTableManagerSubsystem>();
-    const EWidgetType Type = Popup == EEntryPopup::Notice ? EWidgetType::NewsPanel : EWidgetType::AttendancePanel;
+    const EWidgetType Type = Popup == EEntryPopup::Mailbox ? EWidgetType::MailboxPanel
+        : (Popup == EEntryPopup::Notice ? EWidgetType::NewsPanel : EWidgetType::AttendancePanel);
     TSubclassOf<UUserWidget> PanelClass = TableMgr ? TableMgr->GetWidgetClass(Type) : nullptr;
     if (!PanelClass || !UIBaseInstance)
     {
@@ -480,14 +640,16 @@ bool UUIManagerSubsystem::OpenEntryPopup(EEntryPopup Popup)
     {
         SetPendingPanelTab(TEXT("Notice"));
     }
-    if (UIBaseInstance->PushPromptClass(TSubclassOf<UCommonActivatableWidget>(PanelClass)))
+    if (UCommonActivatableWidget* Opened = UIBaseInstance->PushPromptClass(TSubclassOf<UCommonActivatableWidget>(PanelClass)))
     {
         // 메뉴에서 열 때와 같은 입력 상태 ― 창이 떠 있는 동안 도시 끌기·건물 탭이 새지 않고, 닫히면 창이 Normal 로 되돌린다
         if (AMainMapPlayerController* PC = Cast<AMainMapPlayerController>(GetWorld()->GetFirstPlayerController()))
         {
             PC->GoToUIMode();
         }
-        UE_LOG(LogTemp, Log, TEXT("[UIManagerSubsystem] 자동 창 열기: %s"), Popup == EEntryPopup::Notice ? TEXT("공지") : TEXT("출석"));
+        if (UMailboxPanelWidget* MailPanel = Cast<UMailboxPanelWidget>(Opened)) MailPanel->GuideLaunchGift();
+        UE_LOG(LogTemp, Log, TEXT("[UIManagerSubsystem] 자동 창 열기: %s"),
+            Popup == EEntryPopup::Mailbox ? TEXT("우편함") : (Popup == EEntryPopup::Notice ? TEXT("공지") : TEXT("출석")));
         return true;
     }
     SetPendingPanelTab(NAME_None);
@@ -558,24 +720,19 @@ void UUIManagerSubsystem::TryShowOfflineReport()
 
 void UUIManagerSubsystem::ShowOfficeUI()
 {
+    // UIBase 가 아직 없으면 초기화 신호를 기다린다 — 월드맵·스카이라인과 같은 대기 방식
+    if (!bIsInitialized || !UIBaseInstance)
+    {
+        OnInitializeSuccess.RemoveAll(this);
+        OnInitializeSuccess.AddUObject(this, &UUIManagerSubsystem::ShowOfficeUI);
+        return;
+    }
     ClearAllUI();
-	if (const UCGGameInstance* GI = Cast<UCGGameInstance>(GetGameInstance()))
-	{
-		if (GI->GetOfficeMode() == EOfficeMode::Skyline)
-		{
-			if (UTableManagerSubsystem* TableMgr = GI->GetSubsystem<UTableManagerSubsystem>())
-			{
-				if (UIBaseInstance)
-				{
-					if (TSubclassOf<UUserWidget> SkylineClass = TableMgr->GetWidgetClass(EWidgetType::SkylineScreen))
-					{
-						UIBaseInstance->PushMenuClass(SkylineClass.Get());
-					}
-				}
-			}
-			return;
-		}
-	}
+    if (!UIBaseInstance)
+    {
+        UE_LOG(LogTemp, Error, TEXT("[UIManagerSubsystem] ShowOfficeUI - UIBase 재생성 실패, 레이어 생성 생략"));
+        return;
+    }
 
     if (UTableManagerSubsystem* TableMgr = GetGameInstance()->GetSubsystem<UTableManagerSubsystem>())
     {
@@ -610,16 +767,27 @@ void UUIManagerSubsystem::ShowOfficeUI()
     // 레이어/OfficeMain 생성 완료 — 미션 위젯 빌드 신호. next-tick 으로 통일(StartPlay 동기 구간 종료 후 발화).
     if (UWorld* W = GetWorld())
     {
-        W->GetTimerManager().SetTimerForNextTick([this]()
+        W->GetTimerManager().SetTimerForNextTick(FTimerDelegate::CreateWeakLambda(this, [this]()
         {
             OnLevelLayerReady.Broadcast();
-        });
+        }));
     }
 }
 
 void UUIManagerSubsystem::ShowWorldMapUI()
 {
+	// 이 맵에서 바로 시작하면(PIE) UIBase 가 다음 틱에 생긴다 — 스카이라인과 같은 대기 방식
+	if (!bIsInitialized || !UIBaseInstance)
+	{
+		OnInitializeSuccess.RemoveAll(this);
+		OnInitializeSuccess.AddUObject(this, &UUIManagerSubsystem::ShowWorldMapUI);
+		return;
+	}
 	ClearAllUI();
+	if (!UIBaseInstance)
+	{
+		return;
+	}
 
 	if (UTableManagerSubsystem* TableMgr = GetGameInstance()->GetSubsystem<UTableManagerSubsystem>())
 	{
@@ -645,6 +813,33 @@ void UUIManagerSubsystem::ShowWorldMapUI()
 			UE_LOG(LogTemp, Warning, TEXT("[UIManagerSubsystem] ShowWorldMapUI - WorldMapBottom Widget class not found in DataTable"));
 		}
 	}
+}
+
+void UUIManagerSubsystem::ShowSkylineUI()
+{
+	// 이 맵에서 바로 시작하면(PIE) UIBase 가 다음 틱에 생긴다 — 오피스 레이어와 같은 대기 방식
+	if (!bIsInitialized || !UIBaseInstance)
+	{
+		OnInitializeSuccess.RemoveAll(this);
+		OnInitializeSuccess.AddUObject(this, &UUIManagerSubsystem::ShowSkylineUI);
+		return;
+	}
+	ClearAllUI();
+
+	UTableManagerSubsystem* TableMgr = GetGameInstance()->GetSubsystem<UTableManagerSubsystem>();
+	const TSubclassOf<UUserWidget> ScreenClass = TableMgr ? TableMgr->GetWidgetClass(EWidgetType::SkylineScreen) : nullptr;
+	if (!ScreenClass || !UIBaseInstance)
+	{
+		UE_LOG(LogTemp, Error, TEXT("[UIManagerSubsystem] ShowSkylineUI - SkylineScreen 행(DT_WidgetClass) 또는 UIBase 없음"));
+		return;
+	}
+	UISkylineScreen = UIBaseInstance->PushMenuClass(TSubclassOf<UCommonActivatableWidget>(ScreenClass));
+	UE_LOG(LogTemp, Log, TEXT("[UIManagerSubsystem] ShowSkylineUI - SkylineScreen %s"), UISkylineScreen ? TEXT("pushed") : TEXT("push failed"));
+}
+
+bool UUIManagerSubsystem::IsSkylineScreenShown() const
+{
+	return IsValid(UISkylineScreen) && UISkylineScreen->IsActivated();
 }
 
 void UUIManagerSubsystem::HandleCompanyTitleChanged(ECompanyTitle NewTitle)
@@ -687,15 +882,18 @@ void UUIManagerSubsystem::ShowPendingTitlePromotion()
     {
         return;
     }
-    UCommonActivatableWidget* Widget = GetUIBase()->PushPromptClass(CelebClass.Get());
-    if (UHQLevelUpCelebrationWidget* Celeb = Cast<UHQLevelUpCelebrationWidget>(Widget))
+    // 활성화 전에 넣어야 재사용 인스턴스의 지난 내용(레벨 모드)이 한 프레임도 안 그려진다
+    GetUIBase()->PushPromptClass(CelebClass.Get(), [From, To](UCommonActivatableWidget& Instance)
     {
-        Celeb->SetTitlePromotion(
-            FText::FromString(CompanyTitleToString(From)),
-            FText::FromString(CompanyTitleToString(To)),
-            static_cast<int32>(From) + 1,
-            static_cast<int32>(To) + 1);
-    }
+        if (UHQLevelUpCelebrationWidget* Celeb = Cast<UHQLevelUpCelebrationWidget>(&Instance))
+        {
+            Celeb->SetTitlePromotion(
+                FText::FromString(CompanyTitleToString(From)),
+                FText::FromString(CompanyTitleToString(To)),
+                static_cast<int32>(From) + 1,
+                static_cast<int32>(To) + 1);
+        }
+    });
 }
 
 void UUIManagerSubsystem::HandleResourceManagerChanged(EResourceType Type, int64 NewValue)
@@ -716,7 +914,7 @@ namespace
     constexpr float NormalNotificationVolume = 0.35f;
 }
 
-void UUIManagerSubsystem::ShowNotification(const FText& Message, float Duration, ENotificationType Type)
+void UUIManagerSubsystem::ShowNotification(const FText& Message, float Duration, ENotificationType Type, bool bPlaySound)
 {
     UNotificationContainerWidget* Container = GetOrCreateNotificationContainer();
     if (!Container)
@@ -727,7 +925,7 @@ void UUIManagerSubsystem::ShowNotification(const FText& Message, float Duration,
     Container->AddNotification(Message, Duration, GetNotificationColor(Type));
 
     USoundManagerSubsystem* SoundMgr = GetGameInstance() ? GetGameInstance()->GetSubsystem<USoundManagerSubsystem>() : nullptr;
-    if (!SoundMgr)
+    if (!SoundMgr || !bPlaySound)
     {
         return;
     }
@@ -808,6 +1006,15 @@ void UUIManagerSubsystem::ShowRejectNotification(const FText& Message, float Coo
     // 문구를 키로 억제 — 서로 다른 거부 사유는 각각 뜨고, 같은 사유의 연타만 삼킨다.
     const FString Key = Message.ToString();
     const double Now = FPlatformTime::Seconds();
+    // 금액이 든 문구는 매번 새 키라 쌓이기만 한다 ― 어떤 쿨다운으로도 더는 억제하지 못할 만큼 지난 기록은 비운다
+    const double RetentionSec = FMath::Max(RejectNotifyRetentionSec, static_cast<double>(CooldownSec));
+    for (auto It = RejectNotifyTimes.CreateIterator(); It; ++It)
+    {
+        if (Now - It.Value() >= RetentionSec)
+        {
+            It.RemoveCurrent();
+        }
+    }
     if (const double* Last = RejectNotifyTimes.Find(Key))
     {
         if ((Now - *Last) < CooldownSec)
@@ -1027,8 +1234,36 @@ void UUIManagerSubsystem::ShowRewardToast(const TArray<FMissionReward>& Rewards,
     LastRewardToast = RewardToast;
 }
 
+void UUIManagerSubsystem::ShowPackageRewards(const TArray<FMissionReward>& Rewards, const FText& Title)
+{
+    if (Rewards.IsEmpty()) return;
+    UGameInstance* GameInstance = GetGameInstance();
+    UTableManagerSubsystem* TableMgr = GameInstance ? GameInstance->GetSubsystem<UTableManagerSubsystem>() : nullptr;
+    const TSubclassOf<UUserWidget> RevealClass = TableMgr ? TableMgr->GetWidgetClass(EWidgetType::RewardReveal) : nullptr;
+    APlayerController* LocalPC = GameInstance ? GameInstance->GetFirstLocalPlayerController() : nullptr;
+    URewardRevealPresentationWidget* PackageReveal = RevealClass && LocalPC
+        ? CreateWidget<URewardRevealPresentationWidget>(LocalPC, RevealClass) : nullptr;
+    if (!PackageReveal)
+    {
+        UE_LOG(LogTemp, Warning, TEXT("[UIManagerSubsystem] ShowPackageRewards: RewardReveal unavailable."));
+        ShowRewardToast(Rewards, Title, true);
+        return;
+    }
+    if (URewardRevealPresentationWidget* PreviousReveal = LastPackageRewardReveal.Get())
+    {
+        PreviousReveal->RemoveFromParent();
+    }
+    PackageReveal->AddToViewport(10000);
+    PackageReveal->SetupPackageRewards(Rewards, Title);
+    LastPackageRewardReveal = PackageReveal;
+}
+
 bool UUIManagerSubsystem::IsRewardToastShown() const
 {
+    if (const URewardRevealPresentationWidget* PackageReveal = LastPackageRewardReveal.Get(); PackageReveal && PackageReveal->IsInViewport())
+    {
+        return true;
+    }
     const URewardRevealPresentationWidget* Toast = LastRewardToast.Get();
     return Toast && Toast->IsInViewport();
 }
@@ -1088,6 +1323,36 @@ FGameplayTag UUIManagerSubsystem::GetNotificationSoundTag(ENotificationType Type
     default:
         return CGUISoundTags::NotificationInfo;
     }
+}
+
+void UUIManagerSubsystem::EnsureAccountNoticePresenter()
+{
+    // 같은 월드에서 UIBase 만 다시 만들 때는 그대로 둔다 — 떠 있던 안내가 끊기지 않는다
+    if (IsValid(AccountNoticePresenter) && AccountNoticePresenter->IsInViewport())
+    {
+        return;
+    }
+    UTableManagerSubsystem* TableMgr = GetGameInstance()->GetSubsystem<UTableManagerSubsystem>();
+    const TSubclassOf<UUserWidget> ModalClass = TableMgr ? TableMgr->GetWidgetClass(EWidgetType::AccountNoticeModal) : nullptr;
+    if (!ModalClass || !ModalClass->IsChildOf(UAccountNoticeModalWidget::StaticClass()))
+    {
+        UE_LOG(LogTemp, Warning, TEXT("[UIManagerSubsystem] AccountNoticeModal 위젯 클래스 없음 — 계정 안내는 공용 확인 창으로 뜬다(DT_WidgetClass 확인)"));
+        return;
+    }
+    APlayerController* PC = GetWorld() ? GetWorld()->GetFirstPlayerController() : nullptr;
+    if (!PC)
+    {
+        return;
+    }
+    AccountNoticePresenter = CreateWidget<UAccountNoticeModalWidget>(PC, ModalClass);
+    if (!AccountNoticePresenter)
+    {
+        UE_LOG(LogTemp, Error, TEXT("[UIManagerSubsystem] AccountNoticeModal 생성 실패"));
+        return;
+    }
+    // 표시자 등록은 위젯의 NativeConstruct 가 한다 — 뷰포트에 올리기 전에 켜 둔다
+    AccountNoticePresenter->SetPresentsAuthNotices(true);
+    AccountNoticePresenter->AddToViewport(UAccountNoticeModalWidget::PresenterZOrder);
 }
 
 UNotificationContainerWidget* UUIManagerSubsystem::GetOrCreateNotificationContainer()
@@ -1179,37 +1444,40 @@ UConfirmCancelWidget* UUIManagerSubsystem::ShowConfirmDialog(
         return nullptr;
     }
 
+    // 콜백이 새 대화상자를 열면 CurrentDialog 가 그 창으로 바뀐다 — 이 창일 때만 닫아야 후속 창이 살아남는다
+    const TWeakObjectPtr<UConfirmCancelWidget> ThisDialog = CurrentDialog;
+
     // 콜백 바인딩 (확인 버튼)
     if (OnConfirm.IsBound())
     {
-        CurrentDialog->OnConfirm.AddLambda([this, OnConfirm]()
+        CurrentDialog->OnConfirm.AddLambda([this, OnConfirm, ThisDialog]()
         {
             OnConfirm.ExecuteIfBound();
-            CloseCurrentDialog();
+            if (CurrentDialog == ThisDialog.Get()) CloseCurrentDialog();
         });
     }
     else
     {
-        CurrentDialog->OnConfirm.AddLambda([this]()
+        CurrentDialog->OnConfirm.AddLambda([this, ThisDialog]()
         {
-            CloseCurrentDialog();
+            if (CurrentDialog == ThisDialog.Get()) CloseCurrentDialog();
         });
     }
 
     // 콜백 바인딩 (취소 버튼)
     if (OnCancel.IsBound())
     {
-        CurrentDialog->OnCancel.AddLambda([this, OnCancel]()
+        CurrentDialog->OnCancel.AddLambda([this, OnCancel, ThisDialog]()
         {
             OnCancel.ExecuteIfBound();
-            CloseCurrentDialog();
+            if (CurrentDialog == ThisDialog.Get()) CloseCurrentDialog();
         });
     }
     else
     {
-        CurrentDialog->OnCancel.AddLambda([this]()
+        CurrentDialog->OnCancel.AddLambda([this, ThisDialog]()
         {
-            CloseCurrentDialog();
+            if (CurrentDialog == ThisDialog.Get()) CloseCurrentDialog();
         });
     }
 
@@ -1289,15 +1557,17 @@ UConfirmCancelWidget* UUIManagerSubsystem::CreateConfirmDialog(const FText& Titl
     CurrentDialog->SetTitle(Title);
     CurrentDialog->SetMessage(Message);
 
-    // 기본 닫기 동작 바인딩 (블루프린트에서 추가 콜백 바인딩 가능)
-    CurrentDialog->OnConfirm.AddLambda([this]()
+    // 기본 닫기 동작 바인딩 (블루프린트에서 추가 콜백 바인딩 가능).
+    // 멀티캐스트는 역순 호출이라 호출부 핸들러가 먼저 돈다 — 그 핸들러가 새 창을 열었으면 그 창은 닫지 않는다
+    const TWeakObjectPtr<UConfirmCancelWidget> ThisDialog = CurrentDialog;
+    CurrentDialog->OnConfirm.AddLambda([this, ThisDialog]()
     {
-        CloseCurrentDialog();
+        if (CurrentDialog == ThisDialog.Get()) CloseCurrentDialog();
     });
 
-    CurrentDialog->OnCancel.AddLambda([this]()
+    CurrentDialog->OnCancel.AddLambda([this, ThisDialog]()
     {
-        CloseCurrentDialog();
+        if (CurrentDialog == ThisDialog.Get()) CloseCurrentDialog();
     });
 
     // 높은 ZOrder로 뷰포트에 추가

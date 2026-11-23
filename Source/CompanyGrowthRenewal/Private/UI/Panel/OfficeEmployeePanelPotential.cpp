@@ -14,7 +14,9 @@
 #include "Manager/UIManagerSubsystem.h"
 #include "UI/UIBase.h"
 #include "UI/Element/Employee/PotentialResetWorkspaceWidget.h"
-#include "UI/Panel/PotentialOddsWidget.h"
+#include "Manager/EmployeeManager.h"
+#include "UI/Panel/ProbabilityInfo/ProbabilityInfoPanelWidget.h"
+#include "UI/Panel/ProbabilityInfo/ProbabilityInfoSpecBuilders.h"
 
 namespace OfficeEmployeePanelPotential
 {
@@ -76,33 +78,30 @@ void UOfficeEmployeePanelWidget::SuspendPotentialWorkspace()
 
 void UOfficeEmployeePanelWidget::OpenOddsTable(int32 EmployeeId)
 {
-	UTableManagerSubsystem* TableMgr = GetGameInstance() ? GetGameInstance()->GetSubsystem<UTableManagerSubsystem>() : nullptr;
-	const TSubclassOf<UUserWidget> OddsClass = TableMgr ? TableMgr->GetWidgetClass(EWidgetType::PotentialOddsPanel) : nullptr;
-	if (!OddsClass)
+	const FEmployeeInstance* Employee = EmployeeManager ? EmployeeManager->FindEmployee(EmployeeId) : nullptr;
+	if (!Employee)
 	{
-		UE_LOG(LogTemp, Warning, TEXT("[OfficeEmployeePanel] PotentialOddsPanel 클래스 미등록 — DT_WidgetClass 확인"));
+		UE_LOG(LogTemp, Warning, TEXT("[OfficeEmployeePanel] 확률표 요청 직원 %d 을 찾지 못했습니다"), EmployeeId);
 		return;
 	}
 	// 연타 시 딤이 겹치지 않게 열린 것을 걷고 새로 연다
 	CloseOddsTable();
+	const EItemType SelectedCard = PotentialWorkspace ? PotentialWorkspace->GetSelectedCard() : EItemType::BusinessCardPaper;
 	// ⚠ ActivateWidget 금지 — 뷰포트 루트 활성화의 Menu 입력 설정이 닫힌 뒤에도 남는다(직원창 선례)
-	if (UPotentialOddsWidget* Odds = Cast<UPotentialOddsWidget>(CreateWidget(GetOwningPlayer(), OddsClass.Get())))
-	{
-		Odds->AddToViewport(OfficeEmployeePanelPotential::OddsOverlayZOrder);
-		OpenOddsPanel = Odds;
-	}
+	OpenOddsPanel = UProbabilityInfoPanelWidget::Open(GetOwningPlayer(),
+		ProbabilityInfoSpec::BuildPotential(this, *Employee, SelectedCard), OfficeEmployeePanelPotential::OddsOverlayZOrder);
 }
 
 bool UOfficeEmployeePanelWidget::CloseOddsTable()
 {
-	UPotentialOddsWidget* Odds = OpenOddsPanel.Get();
+	UProbabilityInfoPanelWidget* Odds = OpenOddsPanel.Get();
 	OpenOddsPanel.Reset();
 	// 확률표가 스스로 닫혔으면 부모가 없다
 	if (!Odds || !Odds->IsInViewport())
 	{
 		return false;
 	}
-	Odds->RemoveFromParent();
+	Odds->Close();
 	return true;
 }
 

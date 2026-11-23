@@ -1,4 +1,5 @@
 #include "Manager/ShopManagerSubsystem.h"
+#include "Utils/CGTimerUtils.h"
 #include "Manager/TableManagerSubsystem.h"
 #include "Manager/ResourceItemManager.h"
 #include "Manager/ItemInventoryManager.h"
@@ -7,8 +8,15 @@
 #include "Manager/GameClockSubsystem.h"
 #include "Data/GameClockRules.h"
 #include "Manager/QuestSubsystem.h"
+#include "Manager/CloudEconomySubsystem.h"
+#include "Manager/FirebaseAuthSubsystem.h"
+#include "Data/CloudCommerceRules.h"
+#include "Data/GameSaveData.h"
+#include "Global/CGDevSettings.h"
 #include "Table/ShopItemTable.h"
 #include "Utils/EquipmentTicketShopRules.h"
+#include "Engine/GameInstance.h"
+#include "TimerManager.h"
 
 namespace
 {
@@ -22,6 +30,13 @@ namespace
 
 bool UShopManagerSubsystem::PurchaseItem(FName RowName)
 {
+	if (UCGDevSettings::IsServerEconomy())
+	{
+		// 서버 경제의 지갑·인벤토리·한도는 서버가 정한다 ― 기기에서 바로 사면 다음 동기화가 지급을 지운다
+		UE_LOG(LogTemp, Error, TEXT("[ShopManager] PurchaseItem 은 로컬 경제 전용 ― 서버 경제는 RequestPurchase 를 쓸 것 (%s)"),
+			*RowName.ToString());
+		return false;
+	}
 	if (bTicketPurchaseExecuting) return false;
 	UTableManagerSubsystem* TableMgr = GetGameInstance()->GetSubsystem<UTableManagerSubsystem>();
 	if (!TableMgr)
@@ -32,6 +47,11 @@ bool UShopManagerSubsystem::PurchaseItem(FName RowName)
 	FShopItemTable Row;
 	if (!TableMgr->GetShopItemRow(RowName, Row))
 	{
+		return false;
+	}
+	if (!TableMgr->IsShopRowUnlocked(Row))
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[ShopManager] Purchase blocked - item locked: %s"), *RowName.ToString());
 		return false;
 	}
 
@@ -137,7 +157,10 @@ bool UShopManagerSubsystem::QuoteEquipmentTickets(FName RowName, FEquipmentTicke
     OutQuote.Price = Row.Price;
     OutQuote.LimitCount = Row.LimitCount;
     OutQuote.Tab = Row.Tab;
-    OutQuote.RemainingCount = EquipmentTicketShopRules::RemainingCount(RowName, Row, ShopData, ClockUtcNow(GetGameInstance()));
+    // 서버 경제의 한도는 서버 카운트가 권위다 ― 로컬 장비권 주기 기록은 서버 경제에서 갱신되지 않는다
+    OutQuote.RemainingCount = UCGDevSettings::IsServerEconomy()
+        ? RemainingFromCounts(RowName, Row)
+        : EquipmentTicketShopRules::RemainingCount(RowName, Row, ShopData, ClockUtcNow(GetGameInstance()));
     OutQuote.bCanAfford = Resources->GetResourceAmount(Row.Currency == EShopCurrency::Money ? EResourceType::Money : EResourceType::Diamond) >= Row.Price;
     OutQuote.CatalogFingerprint = EquipmentTicketShopRules::CatalogFingerprint(RowName, Row);
     return true;
@@ -150,6 +173,7 @@ bool UShopManagerSubsystem::PrepareEquipmentTicketPurchase(FName RowName, FEquip
     const USaveLoadManager* SaveMgr = GetGameInstance()->GetSubsystem<USaveLoadManager>();
     const UItemInventoryManager* Items = GetGameInstance()->GetSubsystem<UItemInventoryManager>();
     if (bTicketPurchaseExecuting || !SaveMgr || !SaveMgr->CanCommitEquipmentTransaction() || !Items) OutError = TEXT("StateNotReady");
+    else if (!IsRowUnlocked(RowName)) OutError = TEXT("ItemLocked");
     else if (OutQuote.RemainingCount == 0) OutError = TEXT("PurchaseLimit");
     else if (!OutQuote.bCanAfford) OutError = TEXT("InsufficientCurrency");
     else if (Items->GetItemCount(OutQuote.Item) < 0 || Items->GetItemCount(OutQuote.Item) > MAX_int32 - OutQuote.Quantity) OutError = TEXT("BalanceOverflow");
@@ -164,6 +188,13 @@ FEquipmentTicketShopResult UShopManagerSubsystem::PurchaseEquipmentTickets(const
 {
     FEquipmentTicketShopResult Result;
     Result.OperationId = Request.OperationId;
+    if (UCGDevSettings::IsServerEconomy())
+    {
+        // 서버 경제의 장비권도 /shop/purchase 로 산다 ― 로컬 영수증으로 사면 서버 인벤토리와 어긋난다
+        Result.ErrorCode = TEXT("ServerEconomy");
+        UE_LOG(LogTemp, Error, TEXT("[TicketShop] PurchaseEquipmentTickets 는 로컬 경제 전용 ― RequestPurchase 를 쓸 것 (%s)"), *Request.RowName.ToString());
+        return Result;
+    }
     if (EquipmentTicketShopRules::TryReplay(Request, ShopData, Result))
     {
         if (!Result.bCommitted) UE_LOG(LogTemp, Warning, TEXT("[TicketShop] Rejected %s: %s"), *Request.OperationId.ToString(), *Result.ErrorCode.ToString());
@@ -179,6 +210,7 @@ FEquipmentTicketShopResult UShopManagerSubsystem::PurchaseEquipmentTickets(const
         FGameSaveData Candidate;
         if (!SaveMgr || !SaveMgr->CanCommitEquipmentTransaction() || !Tables) Result.ErrorCode = TEXT("StateNotReady");
         else if (!Tables->GetShopItemRow(Request.RowName, Row)) Result.ErrorCode = TEXT("InvalidProduct");
+        else if (!Tables->IsShopRowUnlocked(Row)) Result.ErrorCode = TEXT("ItemLocked");
         else if (!SaveMgr->BuildCurrentSnapshot(Candidate)) Result.ErrorCode = TEXT("StateNotReady");
         else if (EquipmentTicketShopRules::BuildPurchaseCandidate(Request, Row, ClockUtcNow(GetGameInstance()), Candidate, Result))
         {
@@ -197,6 +229,13 @@ FEquipmentTicketShopResult UShopManagerSubsystem::PurchaseEquipmentTickets(const
     return Result;
 }
 
+bool UShopManagerSubsystem::IsRowUnlocked(FName RowName) const
+{
+	const UTableManagerSubsystem* TableMgr = GetGameInstance()->GetSubsystem<UTableManagerSubsystem>();
+	const FShopItemTable* Row = TableMgr ? TableMgr->FindShopItemRow(RowName) : nullptr;
+	return Row && TableMgr->IsShopRowUnlocked(*Row);
+}
+
 bool UShopManagerSubsystem::CanAfford(FName RowName) const
 {
 	UTableManagerSubsystem* TableMgr = GetGameInstance()->GetSubsystem<UTableManagerSubsystem>();
@@ -205,13 +244,13 @@ bool UShopManagerSubsystem::CanAfford(FName RowName) const
 		return false;
 	}
 
-	FShopItemTable Row;
-	if (!TableMgr->GetShopItemRow(RowName, Row))
+	const FShopItemTable* Row = TableMgr->FindShopItemRow(RowName);
+	if (!Row)
 	{
 		return false;
 	}
 
-    if (EquipmentTicketShopRules::IsTicket(Row.Item))
+    if (EquipmentTicketShopRules::IsTicket(Row->Item))
     {
         FEquipmentTicketShopQuote Quote;
         FName Error;
@@ -221,11 +260,11 @@ bool UShopManagerSubsystem::CanAfford(FName RowName) const
 	const UResourceItemManager* ResourceMgr = GetGameInstance()->GetSubsystem<UResourceItemManager>();
 	const URecruitmentManagerSubsystem* RecruitMgr = GetGameInstance()->GetSubsystem<URecruitmentManagerSubsystem>();
 
-	switch (Row.Currency)
+	switch (Row->Currency)
 	{
-	case EShopCurrency::Money:   return ResourceMgr && ResourceMgr->HasResource(EResourceType::Money, Row.Price);
-	case EShopCurrency::Diamond: return ResourceMgr && ResourceMgr->HasResource(EResourceType::Diamond, Row.Price);
-	case EShopCurrency::Mileage: return RecruitMgr && RecruitMgr->GetMileagePoints() >= static_cast<int32>(Row.Price);
+	case EShopCurrency::Money:   return ResourceMgr && ResourceMgr->HasResource(EResourceType::Money, Row->Price);
+	case EShopCurrency::Diamond: return ResourceMgr && ResourceMgr->HasResource(EResourceType::Diamond, Row->Price);
+	case EShopCurrency::Mileage: return RecruitMgr && RecruitMgr->GetMileagePoints() >= static_cast<int32>(Row->Price);
 	default: return false;
 	}
 }
@@ -238,17 +277,22 @@ int32 UShopManagerSubsystem::GetRemainingCount(FName RowName) const
 		return 0;
 	}
 
-	FShopItemTable Row;
-	if (!TableMgr->GetShopItemRow(RowName, Row))
+	const FShopItemTable* Row = TableMgr->FindShopItemRow(RowName);
+	if (!Row)
 	{
 		return 0;
 	}
-    if (EquipmentTicketShopRules::IsTicket(Row.Item))
+    if (EquipmentTicketShopRules::IsTicket(Row->Item))
     {
         FEquipmentTicketShopQuote Quote;
         FName Error;
         return QuoteEquipmentTickets(RowName, Quote, Error) ? Quote.RemainingCount : 0;
     }
+	return RemainingFromCounts(RowName, *Row);
+}
+
+int32 UShopManagerSubsystem::RemainingFromCounts(FName RowName, const FShopItemTable& Row) const
+{
 	if (Row.LimitCount <= 0)
 	{
 		return -1;
@@ -310,10 +354,13 @@ void UShopManagerSubsystem::ResetTabCounts(EShopTab Tab)
 		return;
 	}
 
-	for (const FName& Name : TableMgr->GetShopItemRowsForTab(Tab))
+	// 로컬 장비권은 자기 주기 기록으로 리셋한다. 서버 경제는 장비권도 서버 카운트라 같이 비운다
+	// 진열 필터를 거치지 않는다 ― 지금 잠긴 행의 구매 횟수도 기간이 바뀌면 비워야 해금 뒤 지난 기간 횟수가 남지 않는다
+	const bool bTicketsUseServerCounts = UCGDevSettings::IsServerEconomy();
+	for (const FName& Name : TableMgr->GetAllShopItemRowsForTab(Tab))
 	{
         FShopItemTable Row;
-        if (TableMgr->GetShopItemRow(Name, Row) && !EquipmentTicketShopRules::IsTicket(Row.Item)) ShopData.PurchaseCounts.Remove(Name);
+        if (TableMgr->GetShopItemRow(Name, Row) && (bTicketsUseServerCounts || !EquipmentTicketShopRules::IsTicket(Row.Item))) ShopData.PurchaseCounts.Remove(Name);
 	}
 }
 
@@ -322,5 +369,311 @@ void UShopManagerSubsystem::SaveGameData()
 	if (USaveLoadManager* SaveMgr = GetGameInstance()->GetSubsystem<USaveLoadManager>())
 	{
 		SaveMgr->SaveGameData();
+	}
+}
+
+// ===== 서버 경제 구매 (POST /shop/purchase) =====
+
+void UShopManagerSubsystem::Deinitialize()
+{
+	if (FTimerManager* Timers = CGTimer::GetLive(GetGameInstance()))
+	{
+		Timers->ClearTimer(PurchaseRetryTimer);
+	}
+	UnresolvedPurchases.Empty();
+	PurchaseOpsInFlight.Empty();
+	PendingNoticeSent.Empty();
+	ForeignJournalLogged.Empty();
+
+	Super::Deinitialize();
+}
+
+bool UShopManagerSubsystem::IsRowPurchasePending(FName RowName) const
+{
+	for (const TPair<FString, FName>& Pair : UnresolvedPurchases)
+	{
+		if (Pair.Value == RowName)
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+bool UShopManagerSubsystem::RequestPurchase(FName RowName, FName& OutRejectCode)
+{
+	OutRejectCode = NAME_None;
+	if (!UCGDevSettings::IsServerEconomy())
+	{
+		OutRejectCode = CloudErr::BadRequest;
+		UE_LOG(LogTemp, Error, TEXT("[ShopManager] RequestPurchase 는 서버 경제 전용 ― 로컬 경제는 PurchaseItem (%s)"), *RowName.ToString());
+		return false;
+	}
+
+	UGameInstance* GI = GetGameInstance();
+	const UCloudEconomySubsystem* Cloud = GI->GetSubsystem<UCloudEconomySubsystem>();
+	const UFirebaseAuthSubsystem* Auth = GI->GetSubsystem<UFirebaseAuthSubsystem>();
+	if (!Cloud || !Cloud->IsEconomyReady() || !Auth || Auth->GetPid().IsEmpty())
+	{
+		OutRejectCode = CloudErr::AuthRequired;
+		return false;
+	}
+	if (IsPurchasePending())
+	{
+		return false;
+	}
+
+	const UTableManagerSubsystem* Tables = GI->GetSubsystem<UTableManagerSubsystem>();
+	FShopItemTable Row;
+	// 탭 None 행은 표시용 메타라 서버가 팔지 않는다(CATALOG_MISMATCH) ― 보내기 전에 막는다
+	if (!Tables || !Tables->GetShopItemRow(RowName, Row) || Row.Tab == EShopTab::None)
+	{
+		OutRejectCode = CloudErr::CatalogMismatch;
+		return false;
+	}
+	// 서버도 같은 해금 레벨(itemUnlocks.json)로 409 NOT_CLAIMABLE 을 돌려준다 ― 보내기 전에 같은 코드로 막는다
+	if (!Tables->IsShopRowUnlocked(Row))
+	{
+		OutRejectCode = CloudErr::NotClaimable;
+		return false;
+	}
+
+	// 서버 state 미러로 먼저 거른다. Money 는 서버가 보지 않으므로 이 검사가 유일한 잔액 확인이다
+	if (GetRemainingCount(RowName) == 0)
+	{
+		OutRejectCode = CloudErr::PurchaseLimit;
+		return false;
+	}
+	if (!CanAfford(RowName))
+	{
+		OutRejectCode = CloudErr::InsufficientFunds;
+		return false;
+	}
+
+	USaveLoadManager* Save = GI->GetSubsystem<USaveLoadManager>();
+	USaveGame_GameData* SaveData = Save ? Save->GetCurrentSaveData() : nullptr;
+	if (!SaveData && Save && Save->SaveGameData())
+	{
+		SaveData = Save->GetCurrentSaveData();
+	}
+	if (!SaveData)
+	{
+		OutRejectCode = CloudErr::Internal;
+		UE_LOG(LogTemp, Error, TEXT("[ShopManager] 구매 저널을 남길 세이브가 없다 (%s)"), *RowName.ToString());
+		return false;
+	}
+
+	FShopPurchaseTransaction Transaction;
+	Transaction.OpId = FCloudEconomyData::MakeOpId();
+	Transaction.Pid = Auth->GetPid();
+	Transaction.RowName = RowName;
+	Transaction.QuotedCurrency = Row.Currency;
+	Transaction.QuotedPrice = Row.Price;
+	SaveData->GameData.PendingShopPurchases.Add(Transaction);
+
+	// 저널이 디스크에 있어야 응답 유실·재시작 뒤에도 Money 를 정확히 1회 뺀다(같은 opId 리플레이)
+	if (!Save->SaveGameData())
+	{
+		SaveData->GameData.PendingShopPurchases.RemoveAll(
+			[&Transaction](const FShopPurchaseTransaction& Entry) { return Entry.OpId == Transaction.OpId; });
+		OutRejectCode = CloudErr::Internal;
+		UE_LOG(LogTemp, Error, TEXT("[ShopManager] 구매 저널 저장 실패 ― 요청하지 않는다 (%s)"), *RowName.ToString());
+		return false;
+	}
+
+	UE_LOG(LogTemp, Log, TEXT("[ShopManager] server purchase journaled op=%s row=%s"),
+		*Transaction.OpId.Left(8), *RowName.ToString());
+	DispatchPurchase(Transaction);
+	return true;
+}
+
+void UShopManagerSubsystem::DispatchPurchase(const FShopPurchaseTransaction& Transaction)
+{
+	UCloudEconomySubsystem* Cloud = GetGameInstance()->GetSubsystem<UCloudEconomySubsystem>();
+	if (!Cloud || PurchaseOpsInFlight.Contains(Transaction.OpId))
+	{
+		return;
+	}
+
+	UnresolvedPurchases.Add(Transaction.OpId, Transaction.RowName);
+	PurchaseOpsInFlight.Add(Transaction.OpId);
+	// 대기 중인 카드의 구매 버튼을 잠근다
+	OnShopStockChanged.Broadcast();
+
+	const FString OpId = Transaction.OpId;
+	Cloud->RequestShopPurchase(Transaction, UCloudEconomySubsystem::FOnCloudOp::CreateWeakLambda(this,
+		[this, OpId](const FCloudOpResult& Result)
+		{
+			FinishPurchase(OpId, Result);
+		}));
+}
+
+void UShopManagerSubsystem::FinishPurchase(const FString& OpId, const FCloudOpResult& Result)
+{
+	PurchaseOpsInFlight.Remove(OpId);
+
+	UGameInstance* GI = GetGameInstance();
+	USaveLoadManager* Save = GI->GetSubsystem<USaveLoadManager>();
+	USaveGame_GameData* SaveData = Save ? Save->GetCurrentSaveData() : nullptr;
+	if (!SaveData)
+	{
+		UE_LOG(LogTemp, Error, TEXT("[ShopManager] 구매 응답을 반영할 세이브가 없다 op=%s ― 같은 opId 로 재시도"), *OpId.Left(8));
+		SchedulePurchaseRetry();
+		return;
+	}
+
+	FShopPurchaseOutcome Outcome;
+	Outcome.RowName = UnresolvedPurchases.FindRef(OpId);
+	Outcome.bReplayed = Result.bReplayed;
+
+	FShopPurchaseServerResult Parsed;
+	bool bUsedQuote = false;
+	const EShopJournalStep Step = FCloudCommerceRules::ResolveShopJournal(
+		SaveData->GameData.PendingShopPurchases, OpId, Result, Parsed, bUsedQuote);
+
+	switch (Step)
+	{
+	case EShopJournalStep::Retry:
+		SchedulePurchaseRetry();
+		if (!PendingNoticeSent.Contains(OpId))
+		{
+			PendingNoticeSent.Add(OpId);
+			Outcome.bPending = true;
+			Outcome.Code = Result.Code.IsNone() ? CloudErr::Internal : Result.Code;
+			OnPurchaseCompleted.Broadcast(Outcome);
+		}
+		return;
+
+	case EShopJournalStep::Missing:
+		// 효과를 이미 적용한 opId 의 늦은 응답 ― 다시 차감하면 이중 차감이다
+		UE_LOG(LogTemp, Warning, TEXT("[ShopManager] 이미 정리된 구매의 늦은 응답 op=%s ― 무시"), *OpId.Left(8));
+		UnresolvedPurchases.Remove(OpId);
+		PendingNoticeSent.Remove(OpId);
+		OnShopStockChanged.Broadcast();
+		return;
+
+	case EShopJournalStep::Rejected:
+		Outcome.Code = Result.Code.IsNone() ? CloudErr::Internal : Result.Code;
+		UE_LOG(LogTemp, Warning, TEXT("[ShopManager] 서버 구매 거절 op=%s row=%s code=%s http=%d"),
+			*OpId.Left(8), *Outcome.RowName.ToString(), *Outcome.Code.ToString(), Result.HttpStatus);
+		Save->RequestDeferredSave();
+		break;
+
+	default:
+	{
+		PurchaseRetryAttempt = 0;
+		Outcome.bOk = true;
+		Outcome.SpentAmount = Parsed.SpentAmount;
+		Outcome.RemainingCount = Parsed.RemainingCount;
+		if (const UEnum* CurrencyEnum = StaticEnum<EShopCurrency>())
+		{
+			const int64 CurrencyValue = CurrencyEnum->GetValueByNameString(Parsed.SpentCurrency.ToString());
+			if (CurrencyValue != INDEX_NONE)
+			{
+				Outcome.SpentCurrency = static_cast<EShopCurrency>(CurrencyValue);
+			}
+		}
+		for (const TPair<FName, int32>& Grant : Parsed.Granted)
+		{
+			EItemType ItemType = EItemType::None;
+			if (FCloudEconomyData::ItemTypeFromName(Grant.Key, ItemType))
+			{
+				Outcome.Granted.Add(ItemType, Grant.Value);
+			}
+		}
+
+		if (bUsedQuote)
+		{
+			UE_LOG(LogTemp, Error, TEXT("[ShopManager] 구매 result 를 읽지 못해 요청 견적으로 정산 op=%s row=%s"),
+				*OpId.Left(8), *Outcome.RowName.ToString());
+		}
+
+		// 서버는 Money 를 검사·차감하지 않는다 ― 응답 spent 로 기기에서 opId 당 한 번만 뺀다
+		const int64 MoneyOwed = FCloudCommerceRules::MoneyToDeduct(Parsed);
+		if (MoneyOwed > 0)
+		{
+			if (UResourceItemManager* Resources = GI->GetSubsystem<UResourceItemManager>())
+			{
+				const int64 Deduct = FCloudCommerceRules::ClampDeduction(
+					Resources->GetResourceAmount(EResourceType::Money), MoneyOwed);
+				if (Deduct < MoneyOwed)
+				{
+					UE_LOG(LogTemp, Error, TEXT("[ShopManager] 응답 대기 중 Money 가 줄어 %lld 중 %lld 만 차감 op=%s"),
+						MoneyOwed, Deduct, *OpId.Left(8));
+				}
+				if (Deduct > 0)
+				{
+					Resources->SpendResource(EResourceType::Money, Deduct, /*bShouldSave=*/false);
+				}
+			}
+		}
+
+		if (UQuestSubsystem* QuestMgr = GI->GetSubsystem<UQuestSubsystem>())
+		{
+			QuestMgr->ReportCounter(EQuestCounter::ShopPurchase, 1);
+		}
+
+		// Money 차감과 저널 제거가 같은 스냅샷이어야 한다 ― 갈리면 재시작 뒤 이중 차감이나 무료 구매가 된다
+		Save->SaveGameData();
+
+		UE_LOG(LogTemp, Log, TEXT("[ShopManager] server purchase applied op=%s row=%s spent=%s:%lld replayed=%d"),
+			*OpId.Left(8), *Outcome.RowName.ToString(), *Parsed.SpentCurrency.ToString(), Parsed.SpentAmount,
+			Result.bReplayed ? 1 : 0);
+		break;
+	}
+	}
+
+	UnresolvedPurchases.Remove(OpId);
+	PendingNoticeSent.Remove(OpId);
+	OnShopStockChanged.Broadcast();
+	OnPurchaseCompleted.Broadcast(Outcome);
+}
+
+void UShopManagerSubsystem::SchedulePurchaseRetry()
+{
+	PurchaseRetryAttempt = FMath::Min(PurchaseRetryAttempt + 1, 4);
+	const float DelaySeconds = FCloudCommerceRules::RetryDelaySeconds(PurchaseRetryAttempt);
+	UE_LOG(LogTemp, Warning, TEXT("[ShopManager] 서버 구매 미확정 ― %.0f초 뒤 같은 opId 로 재전송"), DelaySeconds);
+	GetGameInstance()->GetTimerManager().SetTimer(PurchaseRetryTimer, this,
+		&UShopManagerSubsystem::ResumePendingPurchases, DelaySeconds, /*bLoop=*/false);
+}
+
+void UShopManagerSubsystem::ResumePendingPurchases()
+{
+	if (!UCGDevSettings::IsServerEconomy())
+	{
+		return;
+	}
+
+	UGameInstance* GI = GetGameInstance();
+	const UCloudEconomySubsystem* Cloud = GI->GetSubsystem<UCloudEconomySubsystem>();
+	const UFirebaseAuthSubsystem* Auth = GI->GetSubsystem<UFirebaseAuthSubsystem>();
+	USaveLoadManager* Save = GI->GetSubsystem<USaveLoadManager>();
+	if (!Cloud || !Cloud->IsEconomyReady() || !Auth || Auth->GetPid().IsEmpty() || !Save)
+	{
+		return;
+	}
+
+	const USaveGame_GameData* SaveData = Save->GetCurrentSaveData();
+	if (!SaveData)
+	{
+		return;
+	}
+
+	const TArray<FShopPurchaseTransaction> Pending = SaveData->GameData.PendingShopPurchases;
+	for (const FShopPurchaseTransaction& Transaction : Pending)
+	{
+		if (Transaction.Pid != Auth->GetPid())
+		{
+			// 다른 계정의 구매는 이 토큰으로 보낼 수 없다 ― 원래 계정으로 돌아오면 그때 보낸다
+			if (!ForeignJournalLogged.Contains(Transaction.OpId))
+			{
+				ForeignJournalLogged.Add(Transaction.OpId);
+				UE_LOG(LogTemp, Warning, TEXT("[ShopManager] 다른 계정의 구매 저널 보류 op=%s row=%s"),
+					*Transaction.OpId.Left(8), *Transaction.RowName.ToString());
+			}
+			continue;
+		}
+		DispatchPurchase(Transaction);
 	}
 }

@@ -23,7 +23,6 @@ enum class EResourceType : uint8
 	RareEarth UMETA(DisplayName = "RareEarth"),
 	Gold UMETA(DisplayName = "Gold"),
 	Silicon UMETA(DisplayName = "Silicon"),
-	Wood UMETA(DisplayName = "Wood"),
 	Lithium UMETA(DisplayName = "Lithium"),
 	DiamondOre UMETA(DisplayName = "DiamondOre"),
 	Count UMETA(Hidden)

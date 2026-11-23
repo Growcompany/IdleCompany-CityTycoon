@@ -258,7 +258,7 @@ bool FDamageNumberRenderCapture::RunTest(const FString& Parameters)
 			continue;
 		}
 		Container->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
-		// 한 장에 하나만 띄운다 — 겹침 해소가 끼면 자리가 흔들려 비교가 안 된다
+		// 한 장에 하나만 띄워 각 표본의 외형을 독립적으로 비교한다.
 		Container->SpawnScoreNumber(FVector2D(CaptureWidth * 0.5f, RowHeight * 0.5f),
 			Case.Amount, Case.Step, Case.bCritical);
 

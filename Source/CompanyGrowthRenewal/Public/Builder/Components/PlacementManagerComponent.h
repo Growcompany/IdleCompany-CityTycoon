@@ -14,20 +14,24 @@ class COMPANYGROWTHRENEWAL_API UPlacementManagerComponent : public UActorCompone
 
 
 	// Internal Variables
+	UPROPERTY()
 	class UCameraComponent* _camera;
 	/*
 		the placement actor spawned to the world as preview and its placement not yet been accepted
 	*/
+	UPROPERTY()
 	class APlacementActor* _previewPlacement;
 
 	/*
 		the placement actor spawned to the world as preview and its placement not yet been accepted	
 	*/
+	UPROPERTY()
 	class APlacementActor* _HoveredPlacement;
 
 	/*
 		the placement actor spawned to the world as preview and its placement not yet been accepted
 	*/
+	UPROPERTY()
 	class APlacementActor* _SelectedPlacement;
 
 	/*
@@ -39,6 +43,7 @@ protected:
 	/*
 		the placement actor spawned to the world as preview and its placement not yet been accepted
 	*/
+	UPROPERTY()
 	class AGridManager* _GridManager;
 
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Placement Component | Grid")

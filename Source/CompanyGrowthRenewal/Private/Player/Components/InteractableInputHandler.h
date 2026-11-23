@@ -15,6 +15,7 @@ class UEnhancedInputLocalPlayerSubsystem;
 class UInputMappingContext;
 class UInputAction;
 class UFactoryPanelWidget;
+class UPlotPurchasePanelWidget;
 
 UCLASS( ClassGroup=(Custom), meta=(BlueprintSpawnableComponent) )
 class UInteractableInputHandler : public UActorComponent, public IInputHandler
@@ -34,12 +35,16 @@ protected:
 public:
 	// Interactable
 	bool TryGetFactoryHoldAnchor(FVector2D& OutAbsolutePosition) const;
+	bool IsFactoryCameraInputLocked() const { return FactoryPressPhase != CGRFactoryTapHoldPolicy::EPhase::None; }
 	void OnInteractionStarted(const FInputActionValue& Value);
 	void OnInteractionTriggered(const FInputActionValue& Value);
 	void OnInteractionFinish(const FInputActionValue& Value);
 	void OnInteractionCanceled(const FInputActionValue& Value);
 
 	void OnTapCompleted(const FInputActionValue& Value);
+
+	// 두 손가락 이상이 닿았던 터치 제스처의 해제. 카메라 조작으로 보고 드래그 해제와 같이 정리하며 탭으로 처리하지 않는다.
+	void OnMultiTouchGestureReleased();
 
 	// 책상 클릭/빈 좌석 버블 클릭 시 우측 도킹 WorkstationInfo 패널 열기 (Normal 모드 전용)
 	// FocusEmployeeID 를 주면 그 직원을, 아니면 0번 좌석 직원을 보여준다
@@ -114,5 +119,9 @@ private:
 	void HandleFactoryTapOpen();
 	UFactoryPanelWidget* GetTopFactoryPanel() const;
 	UFactoryPanelWidget* GetActiveFactoryPanel() const;
+	UPlotPurchasePanelWidget* GetActivePlotPurchasePanel() const;
+	bool IsPressInsidePlotPurchasePanel(const UPlotPurchasePanelWidget* Panel) const;
+	// Returns true when the press belongs to the purchase card, so world release must not run.
+	bool HandlePlotPurchasePanelTap();
 
 };

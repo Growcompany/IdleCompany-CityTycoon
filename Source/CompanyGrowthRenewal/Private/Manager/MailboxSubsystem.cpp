@@ -6,7 +6,9 @@
 #include "Manager/ItemInventoryManager.h"
 #include "Manager/UIManagerSubsystem.h"
 #include "Data/MailboxRules.h"
+#include "Data/MailPackageRules.h"
 #include "Data/RewardGrant.h"
+#include "Data/CloudEconomyData.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogMailbox, Log, All);
 
@@ -68,12 +70,19 @@ void UMailboxSubsystem::HandleServerTimeValidityChanged(bool bValid)
 	if (bValid) PurgeExpiredNow();
 }
 
-void UMailboxSubsystem::HandleQuestRewardsExpired(const FText& Title, const TArray<FMissionReward>& Rewards)
+void UMailboxSubsystem::HandleQuestRewardsExpired(const FText& Title, const TArray<FMissionReward>& Rewards, const TArray<FString>& Sources)
 {
-	AddSystemMail(Title, FText::FromString(TEXT("받지 않은 보상을 우편으로 보냈습니다.")), Rewards, 7);
+	AddSystemMail(Title, FText::FromString(TEXT("받지 않은 보상을 우편으로 보냈습니다.")), Rewards, 7, Sources);
 }
 
-void UMailboxSubsystem::AddSystemMail(const FText& Title, const FText& Body, const TArray<FMissionReward>& Rewards, int32 ExpireDays)
+TArray<FString> UMailboxSubsystem::RewardSourcesOf(const FMailEntry& Entry)
+{
+	if (!Entry.SourceKey.IsEmpty()) return { CloudRewardSource::Mail(Entry.SourceKey) };
+	return Entry.RewardSources;
+}
+
+void UMailboxSubsystem::AddSystemMail(const FText& Title, const FText& Body, const TArray<FMissionReward>& Rewards, int32 ExpireDays,
+	const TArray<FString>& RewardSources)
 {
 	if (Rewards.Num() == 0) return;
 	if (!IsClockAuthoritative())
@@ -91,15 +100,17 @@ void UMailboxSubsystem::AddSystemMail(const FText& Title, const FText& Body, con
 	E.Title = Title;
 	E.Body = Body;
 	E.Rewards = Rewards;
+	E.RewardSources = RewardSources;
 	E.ReceivedUnix = NowUnix();
 	E.ExpireUnix = E.ReceivedUnix + static_cast<int64>(FMath::Max(1, ExpireDays)) * 86400;
 	FMailboxRules::Push(Save, E);
 	if (USaveLoadManager* SaveMgr = GetGameInstance()->GetSubsystem<USaveLoadManager>()) SaveMgr->RequestDeferredSave();
-	UE_LOG(LogMailbox, Log, TEXT("system mail: %s (%d rewards)"), *Title.ToString(), Rewards.Num());
+	UE_LOG(LogMailbox, Log, TEXT("system mail: %s (%d rewards, %d sources)"), *Title.ToString(), Rewards.Num(), RewardSources.Num());
 	OnMailboxChanged.Broadcast();
 }
 
-bool UMailboxSubsystem::TryDeliverGlobalMail(const FString& SourceKey, const FText& Title, const FText& Body, const TArray<FMissionReward>& Rewards, int32 ExpireDays)
+bool UMailboxSubsystem::TryDeliverGlobalMail(const FString& SourceKey, const FText& Title, const FText& Body, const TArray<FMissionReward>& Rewards, int32 ExpireDays,
+	const FText& PackageTitle, const TSoftObjectPtr<UTexture2D>& PackageIcon)
 {
 	if (!FMailboxRules::CanReceiveGlobal(Save, SourceKey)) return false;
 	if (!IsClockAuthoritative())
@@ -115,6 +126,8 @@ bool UMailboxSubsystem::TryDeliverGlobalMail(const FString& SourceKey, const FTe
 	FMailEntry E;
 	E.Id = FGuid::NewGuid();
 	E.SourceKey = SourceKey;
+	E.PackageTitle = PackageTitle;
+	E.PackageIcon = PackageIcon;
 	E.Title = Title;
 	E.Body = Body;
 	E.Rewards = Rewards;
@@ -166,14 +179,20 @@ bool UMailboxSubsystem::ClaimMail(const FGuid& Id)
 	if (FMailboxRules::IsExpired(*Found, NowUnix()))
 	{
 		UE_LOG(LogMailbox, Log, TEXT("claim rejected — 만료됨 %s"), *Found->Title.ToString());
+		// 창이 열린 채 만료 시각을 넘긴 행은 버튼이 살아 있다 — 정리·방송으로 행을 걷어 낸다 (Found 는 여기서 죽는다)
+		PurgeExpiredNow();
 		return false;
 	}
 	// 배열에서 지우면 Found 가 죽으므로 먼저 복사한다
 	const FMailEntry Copy = *Found;
-	FRewardGrant::Commit(GetGameInstance(), Copy.Rewards);
+	FRewardGrant::Commit(GetGameInstance(), Copy.Rewards, RewardSourcesOf(Copy));
 	Save.Mails.RemoveAll([&Id](const FMailEntry& E) { return E.Id == Id; });
 	if (USaveLoadManager* SaveMgr = GetGameInstance()->GetSubsystem<USaveLoadManager>()) SaveMgr->SaveGameData();
-	if (UUIManagerSubsystem* UIMgr = GetGameInstance()->GetSubsystem<UUIManagerSubsystem>()) UIMgr->ShowRewardToast(Copy.Rewards, Copy.Title, true);
+	if (UUIManagerSubsystem* UIMgr = GetGameInstance()->GetSubsystem<UUIManagerSubsystem>())
+	{
+		if (FMailPackageRules::IsPackage(Copy)) UIMgr->ShowPackageRewards(Copy.Rewards, Copy.PackageTitle);
+		else UIMgr->ShowRewardToast(Copy.Rewards, Copy.Title, true);
+	}
 	UE_LOG(LogMailbox, Log, TEXT("claimed mail: %s"), *Copy.Title.ToString());
 	OnMailboxChanged.Broadcast();
 	return true;
@@ -190,11 +209,34 @@ int32 UMailboxSubsystem::ClaimAll()
 	PurgeExpiredNow();
 	const int64 Now = NowUnix();
 	TArray<FMissionReward> Merged;
+	// 출처 있는 우편은 우편마다 따로 수령한다(우편 1통 = 서버 수령 요청 1건). 서버는 한 요청의 출처 중 하나라도
+	// 지급 불가(기간 밖·정의 내려감)면 요청 전체를 버리므로, 묶어 보내면 함께 실린 정상 우편의 서버 몫까지 사라진다
+	struct FSourcedMailGrant
+	{
+		TArray<FMissionReward> Rewards;
+		TArray<FString> Sources;
+	};
+	TArray<FSourcedMailGrant> SourcedGrants;
+	// 출처 없는 우편(치트 테스트 우편 등)은 서버가 검증할 근거가 없어 한 번에 기기 지급한다
+	TArray<FMissionReward> UnsourcedRewards;
 	int32 Count = 0;
+	bool bContainsPackage = false;
 	for (const FMailEntry& E : Save.Mails)
 	{
 		if (FMailboxRules::IsExpired(E, Now)) continue;
+		bContainsPackage |= FMailPackageRules::IsPackage(E);
 		Merged.Append(E.Rewards);
+		TArray<FString> MailSources = RewardSourcesOf(E);
+		if (MailSources.IsEmpty())
+		{
+			UnsourcedRewards.Append(E.Rewards);
+		}
+		else
+		{
+			FSourcedMailGrant& Grant = SourcedGrants.AddDefaulted_GetRef();
+			Grant.Rewards = E.Rewards;
+			Grant.Sources = MoveTemp(MailSources);
+		}
 		++Count;
 	}
 	if (Count == 0)
@@ -202,10 +244,20 @@ int32 UMailboxSubsystem::ClaimAll()
 		UE_LOG(LogMailbox, Log, TEXT("claim all rejected — 수령 가능한 우편 없음 (보유 %d)"), Save.Mails.Num());
 		return 0;
 	}
-	FRewardGrant::Commit(GetGameInstance(), Merged);
+	// 지급은 순회가 끝난 뒤 사본으로 한다 ― 지급 방송의 리스너가 우편함을 바꿔도 순회가 깨지지 않게
+	for (const FSourcedMailGrant& Grant : SourcedGrants)
+	{
+		FRewardGrant::Commit(GetGameInstance(), Grant.Rewards, Grant.Sources);
+	}
+	if (UnsourcedRewards.Num() > 0) FRewardGrant::Commit(GetGameInstance(), UnsourcedRewards);
 	Save.Mails.Reset();
 	if (USaveLoadManager* SaveMgr = GetGameInstance()->GetSubsystem<USaveLoadManager>()) SaveMgr->SaveGameData();
-	if (UUIManagerSubsystem* UIMgr = GetGameInstance()->GetSubsystem<UUIManagerSubsystem>()) UIMgr->ShowRewardToast(Merged, FText::FromString(TEXT("우편 보상")), true);
+	if (UUIManagerSubsystem* UIMgr = GetGameInstance()->GetSubsystem<UUIManagerSubsystem>())
+	{
+		const FText RewardTitle = FText::FromString(TEXT("우편 보상"));
+		if (bContainsPackage) UIMgr->ShowPackageRewards(Merged, RewardTitle);
+		else UIMgr->ShowRewardToast(Merged, RewardTitle, true);
+	}
 	UE_LOG(LogMailbox, Log, TEXT("claimed all: %d mails"), Count);
 	OnMailboxChanged.Broadcast();
 	return Count;

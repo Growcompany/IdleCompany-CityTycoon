@@ -59,7 +59,7 @@ public:
 
     /**
      * 제목/버튼 라벨을 WBP Default* 값으로 되돌린다.
-     * Default* 는 NativePreConstruct 에서만 적용되는데 프롬프트 스택 풀 재사용 시 PreConstruct 는 다시 돌지 않아,
+     * Default* 는 런타임에 받은 값이 없을 때만 NativePreConstruct 에서 적용되므로,
      * 상황별로 라벨을 갈아끼운 소비자는 다음 오픈에 그 라벨이 그대로 남는다. 재사용 진입점에서 이걸 먼저 호출할 것.
      */
     UFUNCTION(BlueprintCallable, Category = "Dialog")
@@ -158,4 +158,14 @@ protected:
     UFUNCTION()
     void OnCancelButtonClicked();
 
+private:
+    // 런타임 값 기록 없이 제목/아이콘을 화면에 입힌다(PreConstruct 기본값 적용·RestoreDefaultTexts 용)
+    void ApplyTitle(const FText& Title);
+    void ApplyTitleIcon(EConfirmDialogIcon Type);
+
+    // 런타임에 제목·아이콘·버튼 라벨을 받았는가 — 재구성 PreConstruct 가 저작 기본값으로 덮지 않게 한다
+    bool bHasRuntimeTitle = false;
+    bool bHasRuntimeTitleIcon = false;
+    bool bHasRuntimeConfirmText = false;
+    bool bHasRuntimeCancelText = false;
 };

@@ -251,9 +251,9 @@ private:
 	mutable TObjectPtr<ATimeCycleManager> TimeCycleManager;
 	TWeakObjectPtr<ATimeCycleManager> BoundVisualTimeManager;
 
-	// 프레임당 중복 계산 방지용 캐시
-	mutable float SunPitchCache;
-	mutable int32 SunPitchCacheTimeStamp;
+	// 프레임당 중복 계산 방지용 캐시. 시각 초는 0 이상이므로 INDEX_NONE 은 "아직 계산 안 함"이다.
+	mutable float SunPitchCache = 0.0f;
+	mutable int32 SunPitchCacheTimeStamp = INDEX_NONE;
 
 	// 갱신 스로틀 + 변경 감지 (RHI dirty 회피)
 	float UpdateAccumulator = 0.0f;

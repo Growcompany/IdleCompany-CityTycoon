@@ -3,49 +3,33 @@
 namespace
 {
 	constexpr uint32 kDioPortWhite = 0xEDEFF2;
-	constexpr uint32 kDioPortCable = 0x2B2F36;
-	constexpr uint32 kDioPortHullStripe = 0xA84438;
-	constexpr uint32 kDioPortBridgeBand = 0x2F3A48;
 
 	constexpr int32 kDioPortMaxCranes = 6;
 	constexpr double kDioPortTrolleyY = 6.9;
 	constexpr double kDioPortYardZ = -4.4;
 	constexpr double kDioPortShipZ = 7.2;
-	// 이동 중 케이블 길이(시안 stepPort len = 0.9 + drop·3.6, drop = 0)
-	constexpr double kDioPortCableRest = 0.9;
 	constexpr double kDioPortTrolleyPeriod = 1.0 / 0.11;
 	constexpr double kDioPortShipBobPeriod = UE_DOUBLE_TWO_PI / 1.3;
 	constexpr float kDioPortShipBobM = 0.15f;
 
-	constexpr int32 kDioPortYardColumns = 8;
-	constexpr int32 kDioPortShipColumns = 7;
-	constexpr int32 kDioPortShipSlots = 2 * 2 * kDioPortShipColumns;
-	// 게임에 배 적재 상태가 아직 없어 정박 화물은 절반(아래 단 전부)으로 고정한다.
-	constexpr int32 kDioPortShipLoaded = kDioPortShipSlots / 2;
 
 	FColor DioPortColor(uint32 RGB)
 	{
 		return DioramaModules::Hex(RGB);
 	}
 
-	FColor DioPortContainer(int32 Index)
-	{
-		constexpr int32 ColorCount = static_cast<int32>(UE_ARRAY_COUNT(DioramaPalette::Containers));
-		return DioPortColor(DioramaPalette::Containers[Index % ColorCount]);
-	}
-
 	TArray<double> DioPortCraneXs(int32 Count)
 	{
 		if (Count == 3)
 		{
-			return TArray<double>{ -12.0, 0.0, 12.0 };
+			return TArray<double>{ -7.0, -1.0, 5.0 };
 		}
 		if (Count == 2)
 		{
-			return TArray<double>{ -7.0, 7.0 };
+			return TArray<double>{ -6.0, 4.0 };
 		}
-		// 시안에 없는 개수는 3기 간격(12m)으로 가운데 정렬하되 안벽(±18m) 안에 들어오게 좁힌다.
-		const double Spacing = Count > 1 ? FMath::Min(12.0, 36.0 / (Count - 1)) : 0.0;
+		// 컨테이너 길이3m보다 넓은 레일 간격을 유지하고 선체 중앙에 정렬한다.
+		const double Spacing = Count > 1 ? FMath::Min(6.0, 18.0 / (Count - 1)) : 0.0;
 		TArray<double> Xs;
 		for (int32 Index = 0; Index < Count; ++Index)
 		{
@@ -64,36 +48,9 @@ namespace
 		G.Box(44, 0.06, 10.3, DioPortColor(DioramaPalette::Water), 0, 0.03, 6.85);
 	}
 
-	void DioPortYard(FDioramaGeometry& G)
-	{
-		int32 StackIndex = 0;
-		for (const double RowZ : { -7.0, -4.4 })
-		{
-			for (int32 Column = 0; Column < kDioPortYardColumns; ++Column)
-			{
-				const double StackX = -19.0 + 4.3 * Column;
-				const int32 Height = 1 + (StackIndex * 7) % 3;
-				++StackIndex;
-				for (int32 Tier = 0; Tier < Height; ++Tier)
-				{
-					G.BoxB(3.9, 1.15, 1.6, DioPortContainer(StackIndex + Tier), StackX, Tier * 1.18, RowZ);
-				}
-			}
-		}
-	}
-
-	void DioPortOffice(FDioramaGeometry& G)
-	{
-		G.PushFrame(18.6, 0, -5.4);
-		G.BoxB(3.4, 2.6, 2.8, DioPortColor(DioramaPalette::Wall), 0, 0, 0);
-		G.BoxB(3.5, 0.2, 2.9, DioPortColor(DioramaPalette::Roof), 0, 2.6, 0);
-		G.BoxB(3.42, 0.5, 0.1, DioPortColor(DioramaPalette::Glass), 0, 1.4, 1.42);
-		G.PopFrame();
-	}
-
 	void DioPortCraneFrame(FDioramaGeometry& G, double CraneX)
 	{
-		const FColor CraneColor = DioPortColor(DioramaPalette::Crane);
+		const FColor CraneColor = DioPortColor(DioramaPalette::MachY);
 		G.PushFrame(CraneX, 0, 0);
 		for (const double LegZ : { 0.25, 1.55 })
 		{
@@ -105,13 +62,38 @@ namespace
 		for (const double BeamZ : { 0.25, 1.55 })
 		{
 			G.BoxB(3.96, 0.36, 0.36, CraneColor, 0, 6.7, BeamZ);
+			for (double Sign : { -1.0, 1.0 })
+			{
+				G.Box(0.16, FMath::Sqrt(3.6 * 3.6 + 3.0 * 3.0), 0.16, CraneColor, 0, 5.1, BeamZ,
+					0.0, 0.0, Sign * FMath::Atan2(3.6, 3.0));
+			}
 		}
 		for (const double BeamX : { -1.8, 1.8 })
 		{
 			G.BoxB(0.36, 0.36, 1.66, CraneColor, BeamX, 6.7, 0.9);
 		}
 		G.BoxB(1.0, 0.5, 16.6, CraneColor, 0, 7.06, 2.8);
+		for (const double SideX : { -0.57, 0.57 })
+		{
+			G.BoxB(0.12, 0.12, 16.6, CraneColor, SideX, 8.05, 2.8);
+			for (int32 Section = 0; Section < 8; ++Section)
+			{
+				const double SectionZ = -4.45 + Section * 2.05;
+				G.Box(0.1, FMath::Sqrt(2.05 * 2.05 + 0.7 * 0.7), 0.1, CraneColor, SideX, 7.75, SectionZ,
+					(Section % 2 == 0 ? 1.0 : -1.0) * FMath::Atan2(2.05, 0.7), 0.0, 0.0);
+			}
+		}
 		G.BoxB(1.8, 1.1, 2.2, DioPortColor(kDioPortWhite), 0, 7.56, -3.6);
+		G.BoxB(1.82, 0.55, 1.5, DioPortColor(DioramaPalette::Glass), 0, 7.86, -3.6);
+		G.BoxB(2.0, 0.14, 2.4, CraneColor, 0, 8.66, -3.6);
+		for (const double RailX : { -1.15, 1.15 })
+		{
+			G.BoxB(0.07, 0.07, 3.2, DioPortColor(DioramaPalette::Steel), RailX, 8.0, -3.6);
+			for (double RailZ : { -5.1, -4.1, -3.1, -2.1 })
+			{
+				G.BoxB(0.07, 0.6, 0.07, DioPortColor(DioramaPalette::Steel), RailX, 7.4, RailZ);
+			}
+		}
 		G.PopFrame();
 	}
 
@@ -128,8 +110,6 @@ namespace
 
 		FDioramaGeometry& G = Rig.Geometry;
 		G.BoxB(1.1, 0.45, 1.1, DioPortColor(DioramaPalette::Dark), 0, -0.2, 0);
-		G.Box(0.06, kDioPortCableRest, 0.06, DioPortColor(kDioPortCable), 0, -kDioPortCableRest * 0.5, 0);
-		G.Box(3.4, 0.22, 1.25, DioPortColor(DioramaPalette::MachY), 0, -kDioPortCableRest - 0.11, 0);
 		return Rig;
 	}
 
@@ -141,31 +121,22 @@ namespace
 		Rig.Amplitude = kDioPortShipBobM;
 		Rig.Period = static_cast<float>(kDioPortShipBobPeriod);
 
-		FDioramaGeometry& G = Rig.Geometry;
-		const FColor HullColor = DioPortColor(DioramaPalette::Hull);
-		G.BoxB(21, 1.7, 4.6, HullColor, 0, -0.7, 0);
-		G.BoxB(21.05, 0.3, 4.65, DioPortColor(kDioPortHullStripe), 0, 0.06, 0);
-		G.BoxB(3.2, 1.7, 3.2, HullColor, -10.3, -0.7, 0, UE_DOUBLE_PI / 4.0);
-		G.BoxB(19.6, 0.12, 4.2, DioPortColor(DioramaPalette::Pipe), 0, 1.0, 0);
-		G.BoxB(2.6, 2.4, 4.0, DioPortColor(kDioPortWhite), 8.4, 1.1, 0);
-		G.BoxB(2.62, 0.45, 4.02, DioPortColor(kDioPortBridgeBand), 8.4, 2.6, 0);
-		G.CylB(0.55, 0.6, 1.4, DioPortColor(DioramaPalette::Crane), 9.1, 3.5, 0, 12);
-
-		int32 CargoIndex = 0;
-		for (const double CargoY : { 1.12, 2.14 })
-		{
-			for (const double CargoZ : { -0.78, 0.78 })
-			{
-				for (int32 Column = 0; Column < kDioPortShipColumns; ++Column, ++CargoIndex)
-				{
-					if (CargoIndex < kDioPortShipLoaded)
-					{
-						G.BoxB(1.8, 1.0, 1.42, DioPortContainer(CargoIndex), -8.4 + 1.92 * Column, CargoY, CargoZ);
-					}
-				}
-			}
-		}
 		return Rig;
+	}
+}
+
+void DioramaModules::BuildPortYard(const FDioramaPortSpec& Spec, TArray<FDioramaCargoStack>& Out)
+{
+	Out.Reset();
+	const TArray<double> CraneXs = DioPortCraneXs(FMath::Clamp(Spec.CraneCount, 1, kDioPortMaxCranes));
+	const int32 Count = FMath::Min(OverseasDiorama::PortCargoCount(Spec.WarehouseQuantity), CraneXs.Num() * 6);
+	const int32 StackCount = CraneXs.Num() * 2;
+	for (int32 StackIndex = 0; StackIndex < FMath::Min(Count, StackCount); ++StackIndex)
+	{
+		const int32 CraneIndex = StackIndex % CraneXs.Num();
+		const double RowZ = kDioPortYardZ + (StackIndex / CraneXs.Num()) * 2.0;
+		Out.Add({ FDioramaGeometry::ToUE(CraneXs[CraneIndex], 0.0, RowZ),
+			1 + (Count - 1 - StackIndex) / StackCount, CraneIndex });
 	}
 }
 
@@ -180,12 +151,13 @@ void DioramaModules::BuildPort(const FDioramaPortSpec& Spec, bool /*bMiniature*/
 	Out.Module = EDioramaModule::Port;
 	Out.RectXZ = PortRect();
 	Out.Static.Reset();
+	Out.Props.Reset();
+	Out.CargoStacks.Reset();
 	Out.Rigs.Reset();
 
 	FDioramaGeometry& G = Out.Static;
 	DioPortQuayAndWater(G);
-	DioPortYard(G);
-	DioPortOffice(G);
+	BuildPortYard(Spec, Out.CargoStacks);
 
 	const TArray<double> CraneXs = DioPortCraneXs(FMath::Clamp(Spec.CraneCount, 0, kDioPortMaxCranes));
 	for (int32 CraneIndex = 0; CraneIndex < CraneXs.Num(); ++CraneIndex)

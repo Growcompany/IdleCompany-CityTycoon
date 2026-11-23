@@ -3,6 +3,8 @@
 #include "CoreMinimal.h"
 #include "Subsystems/GameInstanceSubsystem.h"
 #include "Table/MissionTable.h"
+#include "Data/HQGrowthGuideRules.h"
+#include "Data/FactorySaveData.h"
 #include "Manager/EmployeeManager.h"
 // FGuideExplainCopy 가 EGuideTooltipDir 를 값으로 들기 때문에 전방선언으로는 부족하다
 #include "Enum/QuestTypes.h"
@@ -38,6 +40,36 @@ struct FBuildingTraitGachaResult;
 struct FContentGuideSpec;
 struct FBuildingEntitySaveData;
 class UWidget;
+
+namespace MineIntakeSignal
+{
+	// 채광 입고는 초마다 들어온다 ― 미션 신호는 첫 입고만 바로, 그 뒤엔 간격마다 모아서 보낸다(신호마다 저장 요청이 걸린다).
+	constexpr double FlushIntervalSec = 30.0;
+
+	struct FThrottle
+	{
+		int64 Pending = 0;
+		double LastFlushSec = -1.0e12;
+
+		// 지금 보낼 양(간격 전이면 0, 모아 둔다)
+		int64 Add(int64 Qty, double NowSec, double IntervalSec = FlushIntervalSec)
+		{
+			Pending += FMath::Max<int64>(0, Qty);
+			return NowSec - LastFlushSec >= IntervalSec ? Flush(NowSec) : 0;
+		}
+
+		int64 Flush(double NowSec)
+		{
+			const int64 Out = Pending;
+			Pending = 0;
+			if (Out > 0)
+			{
+				LastFlushSec = NowSec;
+			}
+			return Out;
+		}
+	};
+}
 enum class EFactoryUpgradeType : uint8;
 enum class ECompanyType : uint8;
 
@@ -66,17 +98,37 @@ struct FGoalGuideStep
 {
 	int32 Index = INDEX_NONE;
 	class UWidget* Anchor = nullptr;
+	// 말풍선만 붙일 곳 ― 누를 수 있는 범위(Anchor)가 화면을 덮는 창 전체라 바깥에 자리가 없을 때 그 안의 목록을 준다. 비면 Anchor
+	class UWidget* TooltipAnchor = nullptr;
 	class AActor* Spot = nullptr;
+	// 누를 곳은 버튼(Anchor)이지만 카메라는 이 액터로 한 번 데려간다 ― 딤·손·말풍선은 걸지 않는다
+	class AActor* CameraFocus = nullptr;
 	// 누를 곳이 아니라 말풍선이 붙을 곳(남은 시간·잠긴 버튼·철거 중 건물) ― 게이트·딤·손을 걸지 않는다
 	bool bObserve = false;
+	// 생산 완료는 기다리되 실제 모형 영역을 꾹 눌러 가속할 수 있다.
+	bool bHold = false;
+	// 카메라를 옮기지 않는다 ― 같은 화면에서 결과(늘어난 자리 등)만 알려 주는 걸음
+	bool bKeepCamera = false;
+	// 진행 줄 안의 대상 ― 옆자리는 같은 줄의 다른 버튼(배속·가속)이라 말풍선을 줄 아래에 둔다
+	bool bTooltipBelow = false;
+	FName CopyGoalID = NAME_None;
+	// StepLines 문구 인자 {Material}·{Country}·{Have}·{Need} ― 원료·공장·생산 수량 안내만 채운다(나머지 걸음은 None/0)
+	EResourceType LineResource = EResourceType::None;
+	ECountryType LineCountry = ECountryType::None;
+	int64 LineHave = 0;
+	int64 LineNeed = 0;
+	// 원료 전체 대기는 현재 예약 제품 한 개분을 기준으로 계산한다.
+	int32 LineProductIndex = 0;
 };
 
-/** 설명 페이즈 툴팁 1장의 내용 + 꼬리 방향. */
+/** 안내 말풍선 1장의 내용 + 꼬리 방향. */
 struct FGuideExplainCopy
 {
 	FText Eyebrow;
 	FText Body;
 	EGuideTooltipDir Dir = EGuideTooltipDir::Up;
+	// 가리킬 대상이 없는 말풍선(화면 위 안내 자리) ― 꼬리가 빈 곳을 가리키지 않게 접는다
+	bool bHideTail = false;
 };
 
 /**
@@ -176,15 +228,13 @@ public:
 	void ResumeGuideAfterLaunchRewardConfirmed();  // 보상 리빌 [확인] 뒤 다음 미션 안내 표시
 	void NotifyProjectOperationCompleted();   // (구 완료 훅 — 현재 출시 즉시 완료라 M6엔 미사용)
 
-	// ===== M7 CollectFirstRevenue =====
-	// 수익 수집 완료(ProjectOperationManager->OnRevenueCollected, dynamic) — M7 완료 판정 (틱 적립 포함)
-	UFUNCTION()
-	void HandleRevenueCollected(int64 Amount);
-
 	// 명시 수거(OnStoredRevenueCollected, 비-dynamic) — 퀘스트 카운터 RevenueCollect 전용
 	void HandleStoredRevenueCollected(int64 Amount);
 	UFUNCTION()
-	void HandleMineResourceClaimed(ECountryType Country, EResourceType Resource, int64 ClaimedQty);
+	void HandleMineResourceIntake(ECountryType Country, EResourceType Resource, int64 Qty);
+	void FlushMineIntakeSignal();
+	MineIntakeSignal::FThrottle MineIntakeThrottle;
+	FTimerHandle MineIntakeFlushHandle;
 	UFUNCTION()
 	void HandleFactoryLineClaimed(ECountryType Country, int32 LineId, int64 FinalQty);
 
@@ -195,8 +245,6 @@ public:
 	void UnregisterTraitGachaPanel(class UBuildingTraitGachaPanelWidget* Widget);
 	void RegisterGachaReveal(class UGachaRevealPresentationWidget* Widget);
 	void UnregisterGachaReveal(class UGachaRevealPresentationWidget* Widget);
-	void NotifyGachaRevealConfirmed();
-	void NotifyTraitTabOpened();
 
 	// ===== 미션판 G8 EquipFirstSkin =====
 	void NotifySkinEquipped();    // 스킨 장착 신호 (판정은 GoalBoard)
@@ -206,6 +254,7 @@ public:
 	// ===== 미션판 G2 HQLevel =====
 	// SaveLoadManager::TryLevelUpHQ 성공 시 호출 — 본사 레벨 도달 신호 (판정은 GoalBoard)
 	void NotifyHQLevelChanged();
+	void NotifySkylineLobbyOpened();
 	// ===== 강화(스타포스) 모달 등록 =====
 	void RegisterStarforceModal(UEnhanceStarforceModalWidget* InModal);
 	void UnregisterStarforceModal(UEnhanceStarforceModalWidget* InModal);
@@ -213,10 +262,12 @@ public:
 	// ===== 미션판 G4 AcquireCompany =====
 	// CityAcquisitionManager::Acquire 성공 직후 호출 — 인수 신호 (판정은 GoalBoard)
 	void NotifyCompanyAcquired(int32 Key);
+	// 도시 지도에서 해당 회사로 실제 이동한 뒤 같은 미션의 재개 지점을 저장한다.
+	void NotifyCityMapCompanyLocated(int32 Key);
 
 	// ===== 미션판 G11 AcquireFirstPlot =====
-	// ACityPlotActor 부지 결제 성공 직후 호출 — 부지 인수 신호 (판정은 GoalBoard)
-	void NotifyPlotAcquired();
+	// ACityPlotActor 부지 결제 성공 직후 호출 — 부지 인수 신호 (판정은 GoalBoard, 튜토리얼 M30 은 관찰 기준점)
+	void NotifyPlotAcquired(FName PlotId);
 
 	// 운영시간 튜토리얼 단축 판정용
 	EMissionConditionType GetActiveConditionType() const
@@ -241,13 +292,13 @@ public:
 			? ActiveMissionRow.RequiredProjectIndex : 0;
 	}
 
-	// ===== 도출형 튜토리얼 (M8~M31, DT bDerivedGuide) =====
+	// ===== 도출형 튜토리얼 (DT bDerivedGuide) =====
 	// 걸음을 저장된 페이즈가 아니라 화면·월드 상태에서 매번 도출하는 미션이 진행 중인가
 	bool IsDerivedGuideActive() const { return HasActiveMission() && ActiveMissionRow.bDerivedGuide; }
 	// 지은 순서로 Order 번째 회사(1 = 첫 회사). 저장된 회사와 이 맵의 회사를 합쳐 BuildingIndex 순으로 센다(맵 이동·재접속에도 같은 회사)
 	int32 GetTutorialCompanyIndex(int32 Order = 1) const;
 	FContentGuideSpec MakeActiveMissionSpec() const;
-	// 활성 도출형 미션의 지금 할 한 걸음. 오버레이가 매 틱 묻으므로 캐시하지 않는다
+	// 활성 도출형 미션의 지금 할 한 걸음. 부를 때마다 화면·월드 상태에서 새로 구한다(행동 판단·검증용)
 	FGoalGuideStep GetDerivedStep() const;
 	// 이번 미션에서 래치된 걸음인가 (이름 = TutorialDerivedLatch::*)
 	bool HasDerivedLatch(const TCHAR* LatchName) const;
@@ -281,6 +332,8 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Mission")
 	FText GetCurrentMentorLine() const;
 	FText GetCurrentGuideLine() const;
+	// 지금 말풍선 문구가 부족 문구(ShortfallLine)인가 ― 누를 대상이 없거나 꺼져 있어도 말풍선은 띄워야 하는 걸음
+	bool IsGuideShortfallStep() const;
 
 	// 현 가이드 페이즈 진입 후 경과 초 — 오버레이가 소프트 존 지연 힌트 점등 판단에 사용
 	double GetPhaseElapsedSeconds() const;
@@ -293,7 +346,9 @@ public:
 
 	// 현 가이드 페이즈에서 펄스 링을 그릴 대상 (nullptr = 링 생략)
 	UWidget* GetCurrentHighlightTarget() const;
-	// 개발 중 요구점수 행의 보조 링 대상. 입력 게이트에는 사용하지 않는다.
+	// 말풍선을 링 대상 대신 붙일 곳(FGoalGuideStep::TooltipAnchor). nullptr = 링 대상에 붙인다
+	UWidget* GetCurrentGuideTooltipAnchor() const;
+	// 예상치 설명과 개발 중 요구점수의 보조 링 대상.
 	UWidget* GetCurrentSecondaryHighlightTarget() const;
 
 	// 월드 액터 스포트라이트 대상 (CollectBricks 홀드 부스트 페이즈). nullptr = 스포트라이트 없음
@@ -303,43 +358,20 @@ public:
 	EGestureHintKind GetCurrentGesture() const;
 	AActor* GetCurrentGestureAnchorActor() const;
 	float GetGuideDimScale() const;
-
-	// ===== M7 설명 페이즈 (수입 칩 · 운영 진행 게이지를 순서대로 설명) =====
-	// 지금이 설명 페이즈인가 — 타겟이 아직 안 모여도 true. 오버레이가 타임아웃을 셀 근거이자
-	// "아무 데나 탭" 을 수령 경로와 가르는 판정.
-	bool IsExplainPhaseActive() const;
-
-	/** 설명 페이즈 안에서 지금 몇 번째 설명인가(0-based). 세션 내 상태 ― 세이브하지 않는다. */
-	int32 GetExplainStep() const { return ExplainStep; }
-
-	/** 설명 대상 개수. 스텝 상한의 단일 출처. */
-	static constexpr int32 ExplainStepCount = 2;
-
-	/** 해당 스텝의 대상 하나만 해결한다. 나머지 스텝이 못 뜨는 상태여도 이 스텝은 뜬다. */
-	bool GetExplainTargetForStep(int32 Step, class UWidget*& OutTarget, FGuideExplainCopy& OutCopy) const;
-
-	// 설명 페이즈의 카메라 글라이드가 끝났는가. 카메라를 못 찾으면 true(대기하지 않는다 ― 갇히지 않는 쪽)
-	bool IsExplainCameraSettled() const;
-
-	// 설명 화면 탭 — 다음 설명으로, 마지막이면 다음 페이즈로
-	void AdvanceExplainPhase(bool bWaitForNextTarget = true);
-	// 다음 타겟 준비 전에는 현재 설명을 유지하고, 준비된 프레임에만 스텝을 커밋한다.
-	void ResolvePendingExplainAdvance(float TimeoutSeconds);
+	// 출시 확인·운영 결산·뽑기 공개처럼 결과를 보여 주는 창이 떠 있다 ― 어느 걸음이든 딤 없이 강조만
+	bool IsGuideResultScreenShown() const;
 
 	// ===== 미션판 안내 (체인 종료 후) =====
 	// 추적 미션의 "지금 할 한 걸음". **상태에서 매번 도출한다 — 인덱스를 저장하지 않는다.**
 	// 체인처럼 신호로 전진시키면 플레이어 이탈 시 어긋나 후퇴 로직이 필요해진다(2026-08-08 구 M13 딤 사고의 원인).
 	// 근거 = docs/superpowers/specs/2026-08-08-goal-guide-next-step-design.md §2
+	// 같은 프레임 안의 여러 조회는 한 번 구한 결과를 함께 쓴다(추적 대상이 바뀌면 그 프레임에도 다시 구한다)
 	FGoalGuideStep GetTrackedGoalStep() const;
 	// 걸음 판정 본체. 목표 행 대신 Spec을 받아 튜토리얼 체인도 같은 판정을 공유한다
 	FGoalGuideStep ResolveContentStep(const FContentGuideSpec& Spec) const;
 	// 현재 걸음의 안내 문구 (DT_Goal.StepLines[Index]). 범위 밖이면 빈 FText
 	FText GetTrackedGoalStepLine() const;
 
-	// 안내 중인 미션의 링 타겟. 없으면 nullptr(다른 맵이거나 위젯 미배치 — 아무것도 안 그린다)
-	UWidget* GetTrackedGoalHighlightTarget() const;
-	// 안내 중인 미션의 월드 액터 타겟(위젯 타겟보다 우선). 도시 회사/부지는 대상 조회 API 가 없어 미배선
-	AActor* GetTrackedGoalSpotlightActor() const;
 	// 안내 중인 미션을 이 맵에서 할 수 없으면 갈 곳("사무실에서"/"도시에서"), 여기서 되면 빈 FText.
 	// 멘토 밴드는 활성 미션 전용이라 미션판 추적 중엔 안 뜬다 — 이 공백을 미션판 행의 태그 칩이 대신 말한다
 	FText GetTrackedGoalPlaceHint() const;
@@ -347,12 +379,22 @@ public:
 	// 튜토리얼 입력 하드게이트 — 현재 가이드 타겟만 클릭 허용(나머지 UI 잠금). 가이드 오버레이가 구멍 밖을 차단.
 	// false = 자유 조작: 미션 없음 / 클레임 대기 / 드래그-배치 확정 서브페이즈(건물·책상·그림 배치).
 	bool IsInputGated() const;
+	// 오버레이가 지금 실제로 구멍 밖을 막고 있는가 ― 대상이 창에 가려 물러났거나 대상이 없으면 false. 뒤로가기 판정용
+	bool IsGuideGateBlocking() const;
+	// 체인에서 TeachingCondition 미션이 아직 앞에 남아 있는가 ― 그 미션이 가르칠 입구를 그때까지 잠근다
+	bool IsLockedUntilTutorialMission(EMissionConditionType TeachingCondition) const;
 	// 말풍선이 붙는 자리일 뿐 누를 곳이 아닌 걸음(개발 관찰·남은 시간·잠긴 버튼 등) ― 자동 플레이 검증이 누르지 않고 기다린다
 	bool IsGuideObserveStep() const;
+	bool IsGuideExplainStep() const;
+	void AdvanceExplainPhase();
+	// 채용 미션·성장 도움말 채용·본사 목표가 빈 책상 하나를 놓게 하는 걸음인가 ― 그 한 개로 연속 배치를 끝내야 다음 [채용] 안내가 보인다
+	bool IsTutorialSingleDeskStep() const;
 
 	// 가이드 타겟이 실제로 "누를 수 있는" 상태인지. false 면 IsInputGated 가 게이트를 풀어 소프트락을 막는다.
 	// OutReason = null / Collapsed / Hidden / Disabled / ZeroSize (로그용).
 	bool IsGuideTargetActionable(UWidget* Target, FString& OutReason) const;
+	// 켜진 비용 버튼인데 자금·벽돌이 모자라 지금 못 사면 그 재화, 아니면 None. 꺼진 버튼(잠금·만렙)은 비용 확인을 멈춰 부족으로 읽지 않는다
+	static EResourceType GetGuideCostShortfall(const UWidget* Target);
 
 	// 클레임 대기 시 가이드 오버레이가 크게 비출 대상(트래커 카드). nullptr = 풀스크린 딤만.
 	UWidget* GetClaimSpotlightTarget() const;
@@ -363,6 +405,7 @@ public:
 	bool IsClaimPresentable() const;
 	void SetRecruitmentPresentationActive(bool bActive);
 	bool IsRecruitmentPresentationActive() const { return bRecruitmentPresentationActive; }
+	void SetOfficeDevelopmentFocusActive(bool bActive);
 
 	// 보상 연출이 화면을 덮는 동안 다음 미션 안내를 띄우지 않는다
 	bool IsRewardSplashShown() const;
@@ -373,13 +416,12 @@ public:
 
 	// 채용 연출·보상 창·가운데 창(프롬프트)이 떠 있으면 성장 도움말 카드를 숨긴다 ― 창 가장자리에 잘려 두 창처럼 보이지 않게
 	bool ShouldHideGoalTracker() const;
-	// 가운데 창이 열리고 닫힐 때 UIBase 가 부른다
-	void NotifyPromptStackChanged() { RefreshTrackerPresentationSuppression(); }
+	// 가운데 창이 열리고 닫힐 때 UIBase 가 부른다 ― 같은 그리기 구간이라도 앞서 구한 도출 걸음은 쓰지 않는다
+	void NotifyPromptStackChanged() { DerivedStepCache.PaintPass = 0; RefreshTrackerPresentationSuppression(); }
 
 	// 조건 달성 후 클레임(카드 탭) 대기 중인지 — 트래커가 클릭 가능/완료 상태 전환에 사용
 	UFUNCTION(BlueprintCallable, Category = "Mission")
 	bool IsReadyToClaim() const { return bReadyToClaim; }
-	bool HasReceivedTutorialRevenue() const { return bTutorialRevenueReceived; }
 
 	// 하드 게이트 미션인지 (DT bHardGate). 소프트 존은 게이트/상시 가이드 대신 지연 힌트(오버레이)로 유도.
 	bool IsHardGateMission() const { return HasActiveMission() && ActiveMissionRow.bHardGate; }
@@ -406,12 +448,21 @@ private:
 	mutable int32 GoalProjectEstimateIndex = INDEX_NONE;
 	mutable double GoalProjectEstimateAt = -1.0;
 	mutable bool bGoalProjectNeedsPreparation = false;
+	mutable FName GoalMoneyRecoveryID = NAME_None;
+	mutable int64 GoalMoneyRecoveryCost = 0;
 	mutable int32 GoalProjectWeakDiscipline = INDEX_NONE;
+	// 성장 목표 건설 흐름 — 도크 [건설] → 모달(산업 타일·추천 카드) → 배치 [확인]. Industry=None 이면 산업을 고르지 않는다
+	void ResolveGoalBuildStep(ECompanyType Industry, int32 OpenIndex, int32 PickIndex, int32 PlaceIndex, FGoalGuideStep& OutStep) const;
+	// 본사 레벨업 조건이 모자라면 그 조건을 채우는 걸음으로 바꾼다(도시 한정). 걸음을 정했으면 true
+	bool ResolveGoalHQShortfall(FGoalGuideStep& OutStep) const;
+	bool ResolveGoalHQBrickUpgrade(FGoalGuideStep& OutStep) const;
+	// 같은 부족분에서 공장 투자를 반복 요구하지 않는다. 저장하지 않는 선택 안내다.
+	mutable HQGrowthGuideRules::FBrickUpgradeHint HQBrickUpgradeHint;
+	mutable EFactoryUpgradeType HQBrickUpgradeType = EFactoryUpgradeType::HoldProductionAmount;
 
 	// 퀘스트 원장으로 카운터 신호만 흘린다 (미션판 판정과 무관)
 	void ReportQuestCounter(EQuestCounter Counter, int64 Amount = 1);
 
-	void ReleaseExplainPresentation();
 	void HandleGameDataLoaded();
 	void HandleResourceChanged(EResourceType Type, int64 NewValue);
 
@@ -458,10 +509,36 @@ private:
 
 	// 미션판 언락/수령으로 미션판 트래커 표시 조건이 바뀌었을 때 재평가
 	void HandleGoalBoardChangedForWidgets();
+	// 수령 대기 목표 목록을 갱신한다. bAllowNotice 면 가운데 창에 가려 카드가 안 보일 때 새로 달성한 목표를 알린다
+	void RefreshReadyGoalSnapshot(bool bAllowNotice);
+	TArray<FName> LastReadyGoalIDs;
+	bool bReadyGoalSnapshotTaken = false;
+	FName ReadyGoalCloseGuideID = NAME_None;
 
 	// 미션판 안내 대상 변경 — 멘토 밴드에 그 미션의 안내문을 띄운다(해제면 내린다).
 	// 체인의 UpdateGuideNotification 을 거치지 않는다 — 그건 활성 미션 기준이라 미션판 문구를 즉시 지운다
-	void HandleTrackedGoalChanged(FName TrackedID);
+	// bFocusNow = 플레이어가 안내를 고른 순간이라 카메라를 바로 옮긴다. 레벨 시작 복원은 false(시작 구도가 먼저 걸린 뒤 폴이 옮긴다)
+	void HandleTrackedGoalChanged(FName TrackedID, bool bFocusNow);
+	// 추적 목표 걸음 판정 본체 ― GetTrackedGoalStep 이 같은 프레임 결과를 재사용하고 새 프레임에만 부른다
+	FGoalGuideStep ResolveTrackedGoalStep() const;
+	// 같은 프레임의 추적 목표 걸음. 오버레이 대상·말풍선 문구·폴이 한 프레임에 여러 번 묻는다.
+	// 대상은 약참조로 함께 들고, 그사이 사라진 대상이 있으면 다시 구한다
+	struct FTrackedGoalStepCache
+	{
+		FGoalGuideStep Step;
+		TWeakObjectPtr<UWidget> Anchor;
+		TWeakObjectPtr<UWidget> TooltipAnchor;
+		TWeakObjectPtr<AActor> Spot;
+		TWeakObjectPtr<AActor> CameraFocus;
+		TWeakObjectPtr<UWorld> World;
+		FName TrackedID = NAME_None;
+		FName ReturnGuideID = NAME_None;
+		bool bRecruitmentPresentation = false;
+		uint64 Frame = MAX_uint64;
+	};
+	mutable FTrackedGoalStepCache TrackedStepCache;
+	// 문구 인자 이름(자원·나라)이 DT 에 없다고 이미 알린 조합 ― 같은 조합은 한 번만 경고한다
+	mutable TSet<uint32> WarnedGoalLineNameKeys;
 
 	// 활성 맵 레이어(MainMap=InGameLayer / OfficeMap=OfficeLayer)에 디자이너가 배치한 임베드 트래커 탐색.
 	// 없으면 nullptr → 매니저가 뷰포트 폴백 생성.
@@ -477,15 +554,43 @@ private:
 
 	// ===== 도출형 튜토리얼 내부 =====
 	void PollDerivedGuide();
+	// 짚을 3D 대상이 바뀌면 0.5초 뒤 한 번 카메라를 데려간다(로딩 화면 중엔 미룸). null 이면 기억만 비운다.
+	// bImmediate = 플레이어가 방금 고른 안내라 시작 구도를 기다리지 않고 바로 옮긴다
+	void FocusGuideSpotOnce(AActor* Spot, bool bOnlyIfOffscreen = false, bool bImmediate = false);
 	// 도달형은 현재 상태로, 래치형은 저장된 래치로 판정한다. 연쇄 진행은 1틱 1미션
 	void EvaluateDerivedMissionCompletion();
 	bool IsDerivedMissionConditionMet() const;
 	void AddDerivedLatch(const TCHAR* LatchName);
-	void HandlePanelIntroCompleted(FName PanelKey);
-	// 부지 창 열람 시간 측정·설명 패널 코치마크 시작처럼 걸음에 딸린 세션 연출 상태
+	// 걸음에 딸린 세션 연출 상태(부지 바닥 강조·메뉴 열람 기록)
 	void UpdateDerivedPresentation(const FGoalGuideStep& Step);
 	// 오버레이 대상용 걸음 — 패널 코치마크가 도는 동안은 대상을 비워 딤 2겹을 피한다
 	FGoalGuideStep GetDerivedGuideTargets() const;
+	// 오버레이는 위젯 틱 한 번에 대상·손·딤·문구·게이트 게터 10여 개로 같은 도출 걸음을 묻는다.
+	// 슬레이트 위젯 틱·그리기 구간(PreTick~PostTick) 안에서만 한 번 구한 걸음을 함께 쓴다 ―
+	// 구간 밖(입력 처리·월드 틱·0.25초 폴·자동 검증)은 클릭·타이머가 화면을 막 바꾼 직후일 수 있어 매번 새로 구한다
+	FGoalGuideStep GetPaintPassDerivedStep() const;
+	void HandleSlatePreTick(float DeltaTime);
+	void HandleSlatePostTick(float DeltaTime);
+	// 구간 안에서도 미션·걸음 번호·래치·월드가 바뀌었거나 들고 있던 대상이 사라졌으면 다시 구한다
+	struct FDerivedStepCache
+	{
+		FGoalGuideStep Step;
+		TWeakObjectPtr<UWidget> Anchor;
+		TWeakObjectPtr<UWidget> TooltipAnchor;
+		TWeakObjectPtr<AActor> Spot;
+		TWeakObjectPtr<AActor> CameraFocus;
+		TWeakObjectPtr<UWorld> World;
+		FName MissionID = NAME_None;
+		int32 Phase = INDEX_NONE;
+		int32 LatchCount = INDEX_NONE;
+		uint64 PaintPass = 0;
+	};
+	mutable FDerivedStepCache DerivedStepCache;
+	// 지금 열린 위젯 틱·그리기 구간 번호(0 = 구간 밖). 구간마다 새 번호라 앞 구간의 걸음은 다시 쓰지 않는다
+	uint64 OpenPaintPass = 0;
+	uint64 PaintPassSerial = 0;
+	FDelegateHandle SlatePreTickHandle;
+	FDelegateHandle SlatePostTickHandle;
 	bool IsPanelIntroPlaying() const;
 	bool IsDerivedShortfallStep(const FGoalGuideStep& Step) const;
 	// 필수 튜토리얼 걸음 — 성장 도움말 걸음을 그대로 쓰는 조건이면 false(호출부가 공용 판정으로 넘어간다)
@@ -500,7 +605,7 @@ private:
 	// 클레임 보상 스플래시 — 화면 중앙 코드 트리 위젯 (자기 수명 관리)
 	void ShowRewardSplash(const FMissionTable& Mission);
 	void HandleRewardSplashClosed(TWeakObjectPtr<UUserWidget> ClosedSplash);
-	// 채용 연출이 화면을 덮으면 체인 카드를, ShouldHideGoalTracker 이면 도움말 카드를 숨긴다
+	// 채용 연출과 개발 집중 상태를 체인 카드에, ShouldHideGoalTracker 를 도움말 카드에 적용한다.
 	void RefreshTrackerPresentationSuppression();
 
 	FName ActiveMissionID = NAME_None;
@@ -508,6 +613,11 @@ private:
 
 	// 현 가이드 페이즈 진입 시각(월드 초). 소프트 존 지연 힌트 게이팅용 — 세이브 안 함.
 	double PhaseEnteredAt = 0.0;
+	bool bPitchExpectationsExplained = false;
+	// M35 — 공장 창을 한 번이라도 열었으면 닫은 뒤엔 [공장] 대신 공장 홀드로 모으게 한다 (걸음 계산이 const 라 mutable)
+	mutable bool bReinvestPanelVisited = false;
+	// M27 — 도시에 처음 나온 시각(월드 초). 운영 수익 안내를 잠깐 보여 주고 인수로 넘어간다
+	mutable double AcquireIncomeShownAt = -1.0;
 	double FactoryBoostStartedAt = -1.0;
 
 	// 타겟 이상 경고 래치 — 매 틱 평가되므로 (미션·페이즈·사유) 조합이 일정 틱 유지될 때만 1회 로그.
@@ -529,10 +639,6 @@ private:
 
 	// 가이드 단계 (MentorLines 인덱스와 1:1). 의미는 ConditionType별 — cpp 상단 BuildGuide/BrickGuide 상수 참조
 	int32 GuidePhase = 0;
-	// 설명 페이즈 안의 현재 설명 인덱스. 한 번에 한 장만 띄운다(동시 표시는 문구끼리 겹쳤다)
-	int32 ExplainStep = 0;
-	bool bExplainAdvancePending = false;
-	double ExplainAdvancePendingAt = 0.0;
 	// 모달 닫힘↔배치 시작 사이 transient 프레임 보호 (2연속 미스부터 페이즈 후퇴)
 	int32 TransitionMissCount = 0;
 	// M4 PlaceDesks — 배치한 좌석 누적 수. 동일 미션에 한해 저장·복원한다.
@@ -547,11 +653,11 @@ private:
 	// 출시 결과 리빌이 열린 동안 M7 출구 안내를 표시하지 않는다. 세션 화면 상태라 저장하지 않는다.
 	bool bGuideSuspendedForLaunchReward = false;
 	bool bRecruitmentPresentationActive = false;
+	bool bOfficeDevelopmentFocusActive = false;
 	bool bGuideOverlayVisibilitySavedForRecruitment = false;
 	ESlateVisibility GuideOverlayVisibilityBeforeRecruitment = ESlateVisibility::HitTestInvisible;
 	// 체인 마지막 미션의 카드 탭(클레임) 대기 상태. 세이브/복원되며, 중간 미션은 즉시 진행해 이 상태에 들어오지 않는다.
 	bool bReadyToClaim = false;
-	bool bTutorialRevenueReceived = false;
 	// M7 피날레 수령과 같은 원자 저장 경계에서 true가 된다. dev 스킵 계열도 일반 플레이 허용을 위해 true.
 	bool bTutorialCompleted = false;
 	// dev 미션 점프가 StartMode 스킵보다 우선한 세션 동안 일반 강화가 열리지 않게 유지한다.
@@ -562,14 +668,14 @@ private:
 	// 아래 시각들은 연출 대기용 세션 값(월드 초, -1 = 이번 세션에 못 봄) — 저장하지 않는다
 	double DerivedFloorSignalAt = -1.0;
 	double DerivedDemolishSignalAt = -1.0;
-	double DerivedPlotDialogOpenedAt = -1.0;
+	double DerivedPlotOwnedSignalAt = -1.0;
+	// M30 에서 방금 산 부지 ― 소유 전환 관찰 걸음이 비출 곳(대체 부지를 샀을 수도 있다)
+	FName DerivedPurchasedPlotId;
 	double DerivedHQLevelSignalAt = -1.0;
 	// 활성화 후 첫 판정에서 이미 충족이면 「건너뜀」 로그를 남긴다(설명 없이 지나간 미션 검출용)
 	bool bDerivedEvaluatedOnce = false;
 	// 마지막으로 미션이 넘어간 프레임 — 같은 프레임의 연쇄 완료를 다음 폴로 미룬다
 	uint64 LastMissionAdvanceFrame = MAX_uint64;
-	// 이번 미션에서 코치마크를 띄운 설명 패널 — 기록 없이 끝나면 같은 패널에 무한 재생하지 않는다
-	TWeakObjectPtr<class UUserWidget> DerivedIntroPanelWeak;
 	// 마지막으로 카메라를 옮겨 준 월드 대상 — 같은 대상에 매 틱 다시 옮기면 플레이어가 화면을 못 움직인다
 	TWeakObjectPtr<AActor> DerivedFocusedSpotWeak;
 	// 레벨 시작 구도(공장·복귀 건물 스냅)가 먼저 걸린 뒤 옮겨야 덮이지 않는다 ― 대상을 처음 본 시각(월드 초)
@@ -579,6 +685,8 @@ private:
 	// 안내 대상 회사 3단 폴백: 1채면 그 회사 / 여러 채면 마지막 관리한 회사 / 기록 없으면 nullptr(지목 생략).
 	// ⚠ 인수·철거(G4·G5)에는 쓰지 말 것 — 어느 회사를 고르냐가 게임플레이라 지목이 선택을 왜곡한다
 	ABuildingBaseActor* PickGuideBuilding() const;
+	// 사무실에서만 하는 비도출 미션(책상·첫 채용·첫 자체 개발)을 도시에서 만났을 때의 걸음 ― 다른 회사 창 닫기 → 회사 지목 → [입장]
+	bool ResolveOfficeMissionCityStep(FGoalGuideStep& OutStep) const;
 
 	TWeakObjectPtr<UBuildOpenWidget> BuildOpenWidgetWeak;
 	TWeakObjectPtr<UFactoryPanelWidget> FactoryPanelWeak;

@@ -8,6 +8,8 @@
 #include "Enum/ItemType.h"
 #include "EmployeePotentialData.generated.h"
 
+class UTableManagerSubsystem;
+
 // 등급별 확률 1행 — 기본 추첨과 래칫·상한 반영 실효 확률에 공용 (등급 내림차순)
 USTRUCT(BlueprintType)
 struct FPotentialRarityOdds
@@ -160,7 +162,7 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Employee Potential")
 	static FText GetPotentialOptionValueText(const FPotentialOptionLine& Option);
 
-	// 등급이 오를 확률(%) = 100 - 현재 등급 이하로 접히는 확률. 래칫·상한은 GetEffectiveRarityOdds 가 접는다
+	// 등급이 오를 확률(%) = 100 - 현재 등급 이하로 접히는 확률. 래칫·상한은 GetEffectiveRarityOdds 가 접는다. 표가 없으면 0
 	UFUNCTION(BlueprintPure, Category = "Employee Potential")
 	static float GetRarityUpgradeChancePercent(ELootBoxRarity CurrentRarity, ELootBoxRarity MaxAchievedRarity, ELootBoxRarity CardCeiling);
 
@@ -190,4 +192,11 @@ public:
 	 */
 	UFUNCTION(BlueprintPure, Category = "Employee Potential")
 	static FText GetAdditionalOptionName(EAdditionalOptionType OptionType);
+
+private:
+#if WITH_DEV_AUTOMATION_TESTS
+	friend struct FEmployeePotentialTestAccessor;
+	// 게임 월드 없는 자동화 테스트가 정적 헬퍼에 표를 꽂는다. nullptr = 해제
+	static void SetTableManagerOverride(UTableManagerSubsystem* Tables);
+#endif
 };

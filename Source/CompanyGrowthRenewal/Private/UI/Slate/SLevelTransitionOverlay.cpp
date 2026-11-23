@@ -18,6 +18,9 @@ namespace
 		FVector2D UV;
 	};
 
+	// 볼록 사각형을 반평면으로 한 번 자를 때마다 꼭짓점은 많아야 1개 는다 — 사각형(4) + 클립 6번 = 10 이라 힙을 타지 않는다
+	using FPaintPolygon = TArray<FPaintVertex, TInlineAllocator<12>>;
+
 	float CubicOut(float Amount)
 	{
 		const float Remaining = 1.f - FMath::Clamp(Amount, 0.f, 1.f);
@@ -30,15 +33,14 @@ namespace
 		return (Range + Inset) * CubicOut(Amount) - (bOpening ? 0.f : Inset);
 	}
 
-	void ClipAgainstLine(TArray<FPaintVertex>& Polygon, float A, float B, float C)
+	void ClipAgainstLine(FPaintPolygon& Polygon, float A, float B, float C)
 	{
 		if (Polygon.IsEmpty())
 		{
 			return;
 		}
 
-		TArray<FPaintVertex, TInlineAllocator<8>> Clipped;
-		Clipped.Reserve(Polygon.Num() + 1);
+		FPaintPolygon Clipped;
 		FPaintVertex Previous = Polygon.Last();
 		float PreviousDistance = A * Previous.Position.X + B * Previous.Position.Y + C;
 		for (const FPaintVertex& Current : Polygon)
@@ -57,11 +59,10 @@ namespace
 			Previous = Current;
 			PreviousDistance = CurrentDistance;
 		}
-		Polygon.Reset(Clipped.Num());
-		Polygon.Append(Clipped);
+		Polygon = Clipped;
 	}
 
-	void ClipToViewport(TArray<FPaintVertex>& Polygon, float Width, float Height)
+	void ClipToViewport(FPaintPolygon& Polygon, float Width, float Height)
 	{
 		ClipAgainstLine(Polygon, 1.f, 0.f, 0.f);
 		ClipAgainstLine(Polygon, -1.f, 0.f, Width);
@@ -69,7 +70,7 @@ namespace
 		ClipAgainstLine(Polygon, 0.f, -1.f, Height);
 	}
 
-	void ClipToPane(TArray<FPaintVertex>& Polygon, float Width, float Height, float Slant,
+	void ClipToPane(FPaintPolygon& Polygon, float Width, float Height, float Slant,
 		float Range, float Inset, float Edge, bool bOpening)
 	{
 		if (bOpening)
@@ -85,11 +86,10 @@ namespace
 		ClipToViewport(Polygon, Width, Height);
 	}
 
-	TArray<FPaintVertex> MakePane(float Height, float Slant, float Range, float Inset,
+	FPaintPolygon MakePane(float Height, float Slant, float Range, float Inset,
 		float Edge, bool bOpening)
 	{
-		TArray<FPaintVertex> Polygon;
-		Polygon.Reserve(4);
+		FPaintPolygon Polygon;
 		if (bOpening)
 		{
 			Polygon.Add({ FVector2D(Edge, 0.f), FVector2D::ZeroVector });
@@ -107,7 +107,7 @@ namespace
 		return Polygon;
 	}
 
-	void AddPolygon(const TArray<FPaintVertex>& Polygon, const FSlateRenderTransform& Transform,
+	void AddPolygon(const FPaintPolygon& Polygon, const FSlateRenderTransform& Transform,
 		float Width, bool bMirror, FColor Color, TArray<FSlateVertex>& Vertices,
 		TArray<SlateIndex>& Indices)
 	{
@@ -204,14 +204,18 @@ int32 SLevelTransitionOverlay::OnPaint(const FPaintArgs& Args, const FGeometry& 
 	const FColor Colors[3] = { FColor(255, 182, 92), FColor::White, FColor(51, 156, 255) };
 	const FSlateRenderTransform Transform = AllottedGeometry.ToPaintGeometry().GetAccumulatedRenderTransform();
 
+	// 그리기 요소가 정점·인덱스를 복사해 가므로 한 쌍을 비워 가며 다시 쓴다 — 매 프레임 층마다 새로 잡지 않는다
+	TArray<FSlateVertex> Vertices;
+	TArray<SlateIndex> Indices;
+
 	float BlueEdge = 0.f;
 	for (int32 Layer = 0; Layer < 3; ++Layer)
 	{
 		const float Edge = EdgeAt(Progress, Delays[Layer], Range, Inset, bOpening);
-		TArray<FPaintVertex> Pane = MakePane(Height, Slant, Range, Inset, Edge, bOpening);
+		FPaintPolygon Pane = MakePane(Height, Slant, Range, Inset, Edge, bOpening);
 		ClipToViewport(Pane, Width, Height);
-		TArray<FSlateVertex> Vertices;
-		TArray<SlateIndex> Indices;
+		Vertices.Reset();
+		Indices.Reset();
 		AddPolygon(Pane, Transform, Width, State.bExit, Colors[Layer], Vertices, Indices);
 		Submit(OutDrawElements, LayerId + Layer, SolidHandle, Vertices, Indices);
 		if (Layer == 2)
@@ -233,17 +237,19 @@ int32 SLevelTransitionOverlay::OnPaint(const FPaintArgs& Args, const FGeometry& 
 		const double Elapsed = State.bReduceMotion ? 0.0 : FMath::Max(0.0, NowSeconds - State.PatternStartTime);
 		const float OffsetX = static_cast<float>(FMath::Fmod(Elapsed * Height * .05, TileWidth));
 		const float OffsetY = -static_cast<float>(FMath::Fmod(Elapsed * Height * .025, TileHeight * 2.f));
-		TArray<FSlateVertex> Vertices;
-		TArray<SlateIndex> Indices;
 		const FVector2D ScreenCenter(Width * .5f, Height * .5f);
-		// 매 프레임 수백 개 스탬프를 찍으므로 버퍼 하나를 재사용한다(클리핑으로 꼭짓점이 늘 수 있어 여유 용량).
-		TArray<FPaintVertex> Stamp;
-		Stamp.Reserve(8);
-		for (int32 Row = FMath::FloorToInt(-ExtentY / TileHeight) - 1;
-			Row < FMath::CeilToInt(ExtentY / TileHeight) + 3; ++Row)
+		const int32 FirstRow = FMath::FloorToInt(-ExtentY / TileHeight) - 1;
+		const int32 EndRow = FMath::CeilToInt(ExtentY / TileHeight) + 3;
+		const int32 FirstCol = FMath::FloorToInt(-ExtentX / TileWidth) - 2;
+		const int32 EndCol = FMath::CeilToInt(ExtentX / TileWidth) + 1;
+		// 수백 개 스탬프가 한 버퍼에 쌓인다 — 대부분 사각형 그대로 남으므로 그 크기로 한 번에 잡아 재할당을 막는다
+		const int32 StampCount = FMath::Max(0, EndRow - FirstRow) * FMath::Max(0, EndCol - FirstCol);
+		Vertices.Reset(StampCount * 4);
+		Indices.Reset(StampCount * 6);
+		FPaintPolygon Stamp;
+		for (int32 Row = FirstRow; Row < EndRow; ++Row)
 		{
-			for (int32 Col = FMath::FloorToInt(-ExtentX / TileWidth) - 2;
-				Col < FMath::CeilToInt(ExtentX / TileWidth) + 1; ++Col)
+			for (int32 Col = FirstCol; Col < EndCol; ++Col)
 			{
 				const float X = Col * TileWidth + (Row % 2 == 0 ? 0.f : TileWidth * .5f)
 					+ TileWidth * .16f + OffsetX;
@@ -280,8 +286,8 @@ int32 SLevelTransitionOverlay::OnPaint(const FPaintArgs& Args, const FGeometry& 
 
 	if (State.Phase == ELevelTransitionPhase::Holding)
 	{
-		TArray<FSlateVertex> Vertices;
-		TArray<SlateIndex> Indices;
+		Vertices.Reset();
+		Indices.Reset();
 		for (int32 Index = 0; Index < 3; ++Index)
 		{
 			const float X = Width * .5f + (Index - 1) * Height * .065f;
@@ -291,8 +297,7 @@ int32 SLevelTransitionOverlay::OnPaint(const FPaintArgs& Args, const FGeometry& 
 				* Height * .006f;
 			const float Alpha = State.bReduceMotion ? .75f
 				: static_cast<float>(.35 + .65 * (.5 + .5 * FMath::Sin(NowSeconds * 1000.0 / 140.0 - Index * .9)));
-			TArray<FPaintVertex> Slash;
-			Slash.Reserve(4);
+			FPaintPolygon Slash;
 			Slash.Add({ Start - Normal, FVector2D::ZeroVector });
 			Slash.Add({ Start + Normal, FVector2D::ZeroVector });
 			Slash.Add({ End + Normal, FVector2D::ZeroVector });

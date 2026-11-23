@@ -13,6 +13,29 @@
 #include "Engine/GameInstance.h"
 #include "Manager/UIManagerSubsystem.h"
 #include "Utils/FWidgetAnimationUtils.h"
+#include "UI/Element/Common/STouchExtentBox.h"
+
+TSharedRef<SWidget> UButtonWidget::RebuildWidget()
+{
+	TSharedRef<SWidget> ButtonContent = Super::RebuildWidget();
+	if (TouchMinSize.X <= 0.f && TouchMinSize.Y <= 0.f)
+	{
+		return ButtonContent;
+	}
+
+	// 넓힌 테두리의 탭도 실제 클릭과 같은 경로 ― 누를 수 있는지 판정·거부 셰이크·클릭음·펀치·OnClicked 가 그대로 난다
+	return SNew(STouchExtentBox)
+		.MinTouchSize(TouchMinSize)
+		.TouchBias(TouchBias)
+		.ClickMethod(ClickMethod)
+		.TouchMethod(TouchMethod)
+		.OnClicked(FSimpleDelegate::CreateUObject(this, &UButtonWidget::SimulateClick))
+		.OnPressed(FSimpleDelegate::CreateUObject(this, &UButtonWidget::HandleButtonPressed))
+		.OnReleased(FSimpleDelegate::CreateUObject(this, &UButtonWidget::HandleButtonReleased))
+		[
+			ButtonContent
+		];
+}
 
 void UButtonWidget::NativePreConstruct()
 {

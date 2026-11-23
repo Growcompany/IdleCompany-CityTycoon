@@ -80,4 +80,18 @@ bool FCGRIncomePopupSourceVisibilityTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FCGRIncomePopupBuildingGateTest,
+	"CGR.IncomePopup.BuildingGate",
+	EAutomationTestFlags::ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FCGRIncomePopupBuildingGateTest::RunTest(const FString& Parameters)
+{
+	TestTrue(TEXT("운영 중인 프로젝트 회사는 코인을 띄운다"), ShouldStreamIncomePopup(true, true, false));
+	TestTrue(TEXT("재출시 중인 회사도 운영과 같이 코인을 띄운다"), ShouldStreamIncomePopup(true, false, true));
+	TestFalse(TEXT("운영도 재출시도 끝난 회사의 잔돈은 띄우지 않는다"), ShouldStreamIncomePopup(true, false, false));
+	TestFalse(TEXT("프로젝트 업종이 아니면 띄우지 않는다"), ShouldStreamIncomePopup(false, true, true));
+	return true;
+}
+
 #endif

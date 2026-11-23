@@ -7,6 +7,8 @@
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Engine/Texture2D.h"
 #include "Manager/SettingsManagerSubsystem.h"
+#include "Global/GlobalUtilFunctions.h"
+#include "Data/EmployeeTypes.h"
 
 // 파일 고유 네임스페이스 — 익명 ns 는 유니티 빌드에서 타 cpp 상수와 충돌 (2026-07-11 실측)
 namespace MiniCardFx
@@ -27,31 +29,22 @@ static_assert(static_cast<int32>(ELootBoxRarity::Rare) == MiniCardFx::GlintTierM
 	&& static_cast<int32>(ELootBoxRarity::Epic) == MiniCardFx::HaloTierMin,
 	"ELootBoxRarity ordinal must stay aligned with FX tier thresholds");
 
-void UEmployeeIdCardMiniWidget::SetCardData(const FGachaResultData& Result, int32 IdOrdinal,
-	const FText& DeptDisplayName, const FString& RankDisplayName)
+void UEmployeeIdCardMiniWidget::SetCardData(const FGachaResultData& Result, int32 IdOrdinal)
 {
 	RarityTier = static_cast<int32>(Result.PotentialRarity);
 	// 동시 생성 카드들의 광택 동기 스윕(와이퍼 룩) 방지 — 사번 기반 위상 분산 (리셋 겸용)
 	FxTime = IdOrdinal * 0.27f;
-	if (BandLabel)
-	{
-		BandLabel->SetText(FText::FromString(FString::Printf(TEXT("ID NO.%03d"), IdOrdinal)));
-	}
 	if (NameText)
 	{
 		NameText->SetText(FText::FromString(Result.ResultEmployee.EmployeeName));
 	}
-	if (DeptText)
+	if (DepartmentIcon)
 	{
-		// 직급이 비면 구분점만 남아 "개발 · " 이 된다 — 부서만 찍는다.
-		DeptText->SetText(FText::FromString(RankDisplayName.IsEmpty()
-			? DeptDisplayName.ToString()
-			: FString::Printf(TEXT("%s · %s"), *DeptDisplayName.ToString(), *RankDisplayName)));
-	}
-	if (RarityText)
-	{
-		RarityText->SetText(FText::FromString(FLootBoxRarityUtility::GetKoreanName(Result.PotentialRarity)));
-		RarityText->SetColorAndOpacity(FSlateColor(FLootBoxRarityUtility::GetRarityInkOnLight(Result.PotentialRarity)));
+		const FEmployeeInstance& Employee = Result.ResultEmployee;
+		UTexture2D* Icon = UGlobalUtilFunctions::GetDisciplineIcon(
+			GetPrimaryDisciplineSlot(Employee), Employee.DisciplinePoints.Num());
+		DepartmentIcon->SetBrushFromTexture(Icon, false);
+		DepartmentIcon->SetVisibility(Icon ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
 	}
 
 	const FLinearColor RarityColor = FLootBoxRarityUtility::GetRarityColor(Result.PotentialRarity);

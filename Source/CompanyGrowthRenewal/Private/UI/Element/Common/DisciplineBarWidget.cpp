@@ -28,9 +28,17 @@ void UDisciplineBarWidget::SynchronizeProperties()
 	ApplyIconProperties();
 }
 
+void UDisciplineBarWidget::SetDisciplineSlot(int32 InDisciplineSlot, int32 InProfileCount)
+{
+	DisciplineSlot = InDisciplineSlot;
+	ProfileCount = InProfileCount;
+	ApplyIconProperties();
+}
+
 void UDisciplineBarWidget::ApplyIconProperties()
 {
-	UGlobalUtilFunctions::ApplyWidgetIcon(DiscIcon, IconTexture, IconSize, IconPadding);
+	const TSoftObjectPtr<UTexture2D> Icon(UGlobalUtilFunctions::GetDisciplineIcon(DisciplineSlot, ProfileCount));
+	UGlobalUtilFunctions::ApplyWidgetIcon(DiscIcon, Icon, IconSize, IconPadding);
 }
 
 FLinearColor UDisciplineBarWidget::GetLightWellSlotFill(int32 SlotIdx)
@@ -43,6 +51,9 @@ FLinearColor UDisciplineBarWidget::GetLightWellSlotFill(int32 SlotIdx)
 void UDisciplineBarWidget::SetInfo(const FText& InName, float InAcquired, float InTarget, const FLinearColor& InFillColor)
 {
 	UnlockRevealValueWidth();
+	InvalidateRevealCache();
+	// 판정 줄은 보류 결과에서만 켠다 — 같은 막대를 성공 결과로 재사용하면 지난 판정이 남는다
+	if (Text_Footer) { Text_Footer->SetVisibility(ESlateVisibility::Collapsed); }
 	const bool bMiss = InAcquired < InTarget;
 	AchievedRatio = InTarget > 0.0f ? InAcquired / InTarget : 0.0f;
 	RevealFillColor = InFillColor;
@@ -66,6 +77,29 @@ void UDisciplineBarWidget::SetInfo(const FText& InName, float InAcquired, float 
 	}
 }
 
+void UDisciplineBarWidget::SetShortfall(int32 Missing, const FLinearColor& Ink)
+{
+	const FText Shortfall = FText::Format(NSLOCTEXT("DisciplineBar", "Shortfall", "{0} 부족"), FText::AsNumber(FMath::Max(1, Missing)));
+	InvalidateRevealCache();
+	if (Text_Value) { Text_Value->SetColorAndOpacity(FSlateColor(Ink)); }
+	if (!Text_Footer)
+	{
+		if (Text_Value) { Text_Value->SetText(Shortfall); }
+		return;
+	}
+	Text_Footer->SetText(Shortfall);
+	Text_Footer->SetColorAndOpacity(FSlateColor(Ink));
+	Text_Footer->SetVisibility(ESlateVisibility::HitTestInvisible);
+}
+
+void UDisciplineBarWidget::SetPassedFooter()
+{
+	if (!Text_Footer) { return; }
+	Text_Footer->SetText(NSLOCTEXT("DisciplineBar", "Passed", "통과"));
+	Text_Footer->SetColorAndOpacity(FSlateColor(FooterInk));
+	Text_Footer->SetVisibility(ESlateVisibility::HitTestInvisible);
+}
+
 void UDisciplineBarWidget::SetRevealProgress(float Alpha)
 {
 	if (!bActiveDiscipline) { return; }
@@ -73,16 +107,38 @@ void UDisciplineBarWidget::SetRevealProgress(float Alpha)
 	const float Shown = AchievedRatio * Progress;
 	if (Bar)
 	{
-		Bar->SetPercent(FMath::Min(Shown, 1.0f));
+		const float BarPercent = FMath::Min(Shown, 1.0f);
+		if (!bRevealBarCached || BarPercent != CachedRevealBarPercent)
+		{
+			Bar->SetPercent(BarPercent);
+			CachedRevealBarPercent = BarPercent;
+			bRevealBarCached = true;
+		}
 	}
 	if (Text_Value)
 	{
 		if (Progress < 1.0f) { LockRevealValueWidth(); }
-		Text_Value->SetText(DisciplinePercentText(FMath::FloorToInt(Shown * 100.0f)));
+		const int32 Pct = FMath::FloorToInt(Shown * 100.0f);
 		const FLinearColor& Ink = Shown >= 1.0f ? HitInk : (Progress >= 1.0f ? MissInk : ValueInk);
-		Text_Value->SetColorAndOpacity(FSlateColor(Ink));
+		if (!bRevealValueCached || Pct != CachedRevealPct)
+		{
+			Text_Value->SetText(DisciplinePercentText(Pct));
+			CachedRevealPct = Pct;
+		}
+		if (!bRevealValueCached || Ink != CachedRevealInk)
+		{
+			Text_Value->SetColorAndOpacity(FSlateColor(Ink));
+			CachedRevealInk = Ink;
+		}
+		bRevealValueCached = true;
 		if (Progress >= 1.0f) { UnlockRevealValueWidth(); }
 	}
+}
+
+void UDisciplineBarWidget::InvalidateRevealCache()
+{
+	bRevealValueCached = false;
+	bRevealBarCached = false;
 }
 
 // 값 글자는 DownOnly ScaleBox 안이라 글자 수가 늘면 줄어든다. 세는 동안 최종 값의 폭을 최소 폭으로 잡아
@@ -91,6 +147,8 @@ void UDisciplineBarWidget::LockRevealValueWidth()
 {
 	if (bRevealWidthLocked || !Text_Value) { return; }
 	RevealBaseMinWidth = Text_Value->GetMinDesiredWidth();
+	// 폭을 재려고 최종 값을 잠깐 쓰므로 리빌 기록을 버려 바로 뒤 현재 값이 다시 쓰이게 한다.
+	bRevealValueCached = false;
 	Text_Value->SetText(DisciplinePercentText(FMath::FloorToInt(AchievedRatio * 100.0f)));
 	Text_Value->ForceLayoutPrepass();
 	Text_Value->SetMinDesiredWidth(FMath::Max(RevealBaseMinWidth, static_cast<float>(Text_Value->GetDesiredSize().X)));
@@ -115,6 +173,8 @@ void UDisciplineBarWidget::SetFillFlash(float Amount)
 void UDisciplineBarWidget::SetEmpty(const FText& InName)
 {
 	UnlockRevealValueWidth();
+	InvalidateRevealCache();
+	if (Text_Footer) { Text_Footer->SetVisibility(ESlateVisibility::Collapsed); }
 	AchievedRatio = 0.0f;
 	bActiveDiscipline = false;
 	FLinearColor MutedValue = ValueInk;

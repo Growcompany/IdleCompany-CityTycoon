@@ -10,9 +10,9 @@
 // 건물 특성 세트 보너스 DataTable Row
 // Row Name 예시: "Revenue_2set", "RnD_3set"
 // 같은 Category 의 특성이 한 건물에 RequiredCount 개 장착되면 BonusValue 만큼 추가 효과
-// CSV 경로: DataImport/DT_BuildingTraitSetBonus_Import.csv (34행 = 17분야 x 2/3세트)
+// CSV 경로: DataImport/DT_BuildingTraitSetBonus_Import.csv (28행 = 14분야 x 2/3세트)
 // ⚠ 설명 텍스트 컬럼은 두지 않는다 — 표시 문구는 CalculateSetBonuses 가 FormatTraitEffectText 로 생성한다.
-// Manufacturing/Project 카테고리는 세트 보너스 없음 (본 테이블에 미포함)
+// Manufacturing 카테고리는 세트 보너스 없음 (본 테이블에 미포함)
 USTRUCT(BlueprintType)
 struct FBuildingTraitSetBonus : public FTableRowBase
 {
@@ -26,7 +26,7 @@ struct FBuildingTraitSetBonus : public FTableRowBase
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Config")
 	int32 RequiredCount = 2;
 
-	// 보너스 수치. 항상 양수 — 증가/감소 의미는 Category 의 대상이 소유한다.
+	// 보너스 수치. 항상 양수이며 표시 단위는 Category 의 대상이 소유한다.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Effect")
 	float BonusValue = 0.0f;
 

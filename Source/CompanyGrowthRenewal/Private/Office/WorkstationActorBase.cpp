@@ -23,6 +23,25 @@
 #include "Enum/PrimitiveShapeType.h"
 #include "Materials/MaterialParameterCollectionInstance.h"
 
+namespace WorkstationActorBaseLocal
+{
+	// 책상·의자·장비 메시의 월드 바운드 합집합. 하이라이트 상자와 개발 연출 조각은 빼야 자기 크기를 다시 재지 않는다.
+	FBox ComputeVisualMeshBounds(const AActor& Workstation, const UStaticMeshComponent* HighlightMesh)
+	{
+		FBox WorldBox(ForceInit);
+		TInlineComponentArray<UStaticMeshComponent*> Meshes(&Workstation);
+		for (const UStaticMeshComponent* MeshComponent : Meshes)
+		{
+			if (MeshComponent && MeshComponent != HighlightMesh && MeshComponent->GetStaticMesh()
+				&& !MeshComponent->ComponentHasTag(UWorkstationDevFxComponent::FxComponentTag))
+			{
+				WorldBox += MeshComponent->Bounds.GetBox();
+			}
+		}
+		return WorldBox;
+	}
+}
+
 AWorkstationActorBase::AWorkstationActorBase()
 {
 	PrimaryActorTick.bCanEverTick = false;
@@ -119,22 +138,6 @@ void AWorkstationActorBase::InitializeWorkstation()
 			WorkstationMesh->SetLightingChannels(false, true, false);
 		}
 	}
-	// 슬롯 상태 초기화
-	for (uint8 i = 0; i < static_cast<uint8>(EWorkstationSlot::Max); ++i)
-	{
-		EWorkstationSlot Slot = static_cast<EWorkstationSlot>(i);
-		if (Slot != EWorkstationSlot::Chair && !SlotStates.Contains(Slot))
-		{
-			FSlotSkinState NewState;
-			// 노트북은 항상 활성화
-			if (Slot == EWorkstationSlot::Laptop)
-			{
-				NewState.bIsActive = true;
-			}
-			SlotStates.Add(Slot, NewState);
-		}
-	}
-
 	// 고유 ID 생성
 	if (InstanceID.IsEmpty())
 	{
@@ -167,17 +170,7 @@ void AWorkstationActorBase::RecalcBoxExtent()
 	// MC->Bounds 는 이미 월드 공간(실제 스케일 반영)이라 상대변환/스케일 수동계산 오차가 없다.
 	if (NavBlocker)
 	{
-		FBox WorldBox(ForceInit);
-		TArray<UStaticMeshComponent*> Meshes;
-		GetComponents<UStaticMeshComponent>(Meshes);
-		for (UStaticMeshComponent* MC : Meshes)
-		{
-			if (MC && MC != HighlightSMC && MC->GetStaticMesh() && !MC->ComponentHasTag(UWorkstationDevFxComponent::FxComponentTag))
-			{
-				WorldBox += MC->Bounds.GetBox();
-			}
-		}
-
+		const FBox WorldBox = WorkstationActorBaseLocal::ComputeVisualMeshBounds(*this, HighlightSMC);
 		if (WorldBox.IsValid)
 		{
 			FVector WorldExtent = WorldBox.GetExtent();
@@ -211,19 +204,9 @@ void AWorkstationActorBase::RestoreFromSaveData(const FWorkstationSaveData& Save
 	SetActorTransform(SaveData.Transform);
 	CurrentSetupLevel = SaveData.ComputerSetupLevel;
 	UpgradeLevels = SaveData.UpgradeLevels;
-	SlotStates = SaveData.SlotStates;
 
-	// 레벨 적용 (슬롯 활성화)
+	// 레벨 적용 (슬롯 메시)
 	ApplySetupLevel();
-
-	// 스킨 복원
-	for (const auto& Pair : SlotStates)
-	{
-		if (Pair.Value.bIsActive && !Pair.Value.CurrentSkinID.IsNone())
-		{
-			SetSlotSkin(Pair.Key, Pair.Value.CurrentSkinID);
-		}
-	}
 
 	RecalculateStats();
 
@@ -239,7 +222,6 @@ FWorkstationSaveData AWorkstationActorBase::GetSaveData() const
 	SaveData.Transform = GetActorTransform();
 	SaveData.ComputerSetupLevel = CurrentSetupLevel;
 	SaveData.UpgradeLevels = UpgradeLevels;
-	SaveData.SlotStates = SlotStates;
 
 	return SaveData;
 }
@@ -453,86 +435,7 @@ bool AWorkstationActorBase::TrySwapMaxVariant()
 	return true;
 }
 
-// ========== 스킨 설정 ==========
-
-bool AWorkstationActorBase::SetSlotSkin(EWorkstationSlot Slot, FName SkinID)
-{
-	// 의자는 별도 함수 사용
-	if (Slot == EWorkstationSlot::Chair)
-	{
-		UE_LOG(LogTemp, Warning, TEXT("[WorkstationActorBase] Use SetChairSkin for chairs"));
-		return false;
-	}
-
-	// 슬롯 활성화 확인
-	if (!IsSlotActive(Slot))
-	{
-		UE_LOG(LogTemp, Warning, TEXT("[WorkstationActorBase] Slot %d is not active"), static_cast<int32>(Slot));
-		return false;
-	}
-
-	// 스킨 데이터 찾기
-	FWorkstationItemSkinData* SkinData = FindSkinData(SkinID, Slot);
-	if (!SkinData)
-	{
-		UE_LOG(LogTemp, Error, TEXT("[WorkstationActorBase] Skin not found: %s"), *SkinID.ToString());
-		return false;
-	}
-
-	// 모니터의 경우 타입 확인
-	if (Slot == EWorkstationSlot::Monitor)
-	{
-		if (SkinData->MonitorType != CurrentMonitor1Type)
-		{
-			UE_LOG(LogTemp, Warning, TEXT("[WorkstationActorBase] Monitor type mismatch. Required: %d, Skin: %d"),
-				static_cast<int32>(CurrentMonitor1Type), static_cast<int32>(SkinData->MonitorType));
-			return false;
-		}
-	}
-
-	// 메시 적용
-	if (UStaticMesh* Mesh = SkinData->Mesh.LoadSynchronous())
-	{
-		SetSlotMesh(Slot, Mesh);
-	}
-
-	// 상태 업데이트
-	if (FSlotSkinState* State = SlotStates.Find(Slot))
-	{
-		State->CurrentSkinID = SkinID;
-	}
-
-	// 즉시 저장
-	SaveWorkstationData();
-
-	UE_LOG(LogTemp, Log, TEXT("[WorkstationActorBase] Slot %d skin set to: %s and saved"),
-		static_cast<int32>(Slot), *SkinID.ToString());
-
-	return true;
-}
-
-FName AWorkstationActorBase::GetSlotSkinID(EWorkstationSlot Slot) const
-{
-	if (const FSlotSkinState* State = SlotStates.Find(Slot))
-	{
-		return State->CurrentSkinID;
-	}
-	return NAME_None;
-}
-
-bool AWorkstationActorBase::IsSlotActive(EWorkstationSlot Slot) const
-{
-	if (Slot == EWorkstationSlot::Chair)
-	{
-		return GetChairCount() > 0;
-	}
-
-	if (const FSlotSkinState* State = SlotStates.Find(Slot))
-	{
-		return State->bIsActive;
-	}
-	return false;
-}
+// ========== 슬롯 메시 ==========
 
 void AWorkstationActorBase::SetSlotMesh(EWorkstationSlot Slot, UStaticMesh* NewMesh)
 {
@@ -570,22 +473,6 @@ void AWorkstationActorBase::RecalculateStats()
 
 	UE_LOG(LogTemp, Verbose, TEXT("[WorkstationActorBase] Work speed +%.1f%%"),
 		WorkSpeedBonusRate * 100.0f);
-}
-
-FWorkstationItemSkinData* AWorkstationActorBase::FindSkinData(FName SkinID, EWorkstationSlot Slot) const
-{
-	if (!WorkstationItemSkinTable || SkinID.IsNone())
-	{
-		return nullptr;
-	}
-
-	FWorkstationItemSkinData* SkinData = WorkstationItemSkinTable->FindRow<FWorkstationItemSkinData>(SkinID, TEXT(""));
-	if (SkinData && SkinData->TargetSlot == Slot)
-	{
-		return SkinData;
-	}
-
-	return nullptr;
 }
 
 const FComputerSetupLevelData* AWorkstationActorBase::FindSetupLevelData(EComputerSetupLevel Level) const
@@ -702,12 +589,20 @@ void AWorkstationActorBase::SetHighlight(bool bEnabled)
 
 	if (bEnabled)
 	{
-		// 바운드 계산
-		FVector BoundOrigin, BoundExtent;
-		GetActorBounds(false, BoundOrigin, BoundExtent);
+		// 액터 바운드(GetActorBounds)는 숨겨 둔 하이라이트 상자·NavBlocker 까지 합쳐 켤 때마다 상자가 커진다 — 비주얼 메시만 잰다
+		const FBox VisualBounds = WorkstationActorBaseLocal::ComputeVisualMeshBounds(*this, HighlightSMC);
+		if (!VisualBounds.IsValid)
+		{
+			HighlightSMC->SetVisibility(false);
+			return;
+		}
+		const FVector BoundOrigin = VisualBounds.GetCenter();
+		const FVector BoundExtent = VisualBounds.GetExtent();
 
 		// 위치: 바운드 중심 (살짝 위로)
-		HighlightSMC->SetWorldLocation(FVector(BoundOrigin.X, BoundOrigin.Y, BoundExtent.Z + 1.0f));
+		HighlightSMC->SetWorldLocation(FVector(BoundOrigin.X, BoundOrigin.Y, BoundOrigin.Z + 1.0f));
+		// 월드 축 정렬 바운드를 그대로 덮도록 축을 월드에 맞춘다 — 책상을 90도 돌려도 가로·세로가 뒤바뀌지 않는다
+		HighlightSMC->SetWorldRotation(FRotator::ZeroRotator);
 
 		// 크기: 바운드에 맞게 (1.05배로 살짝 크게)
 		HighlightSMC->SetWorldScale3D((BoundExtent / 50.0f) * 1.05f);

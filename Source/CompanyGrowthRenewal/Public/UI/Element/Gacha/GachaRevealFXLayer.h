@@ -138,14 +138,12 @@ private:
 	FTimedScreen CurtainState;
 	FTimedScreen BeamState;
 	FPillarState PillarState;
-	EGachaCurtainShape CurtainShape = EGachaCurtainShape::Lid;
 	float SparkMul = 1.f;
 	float ShakeMul = 1.f;
 	float Speed = 1.f;
 	bool bReady = false;
 	int32 SlitOuterTexture = INDEX_NONE;
 
-	TWeakObjectPtr<UCanvasPanel> FXCanvas;
 	// 같은 좌표의 색·coverage RT를 별도 누적하고 효과 재질에서 합친다.
 	UPROPERTY(Transient)
 	TObjectPtr<URetainerBox> FXRetainer;

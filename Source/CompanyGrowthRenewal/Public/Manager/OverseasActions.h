@@ -4,27 +4,33 @@
 #include "Enum/CountryType.h"
 
 class UGameInstance;
+class UTexture2D;
 
 // 지도 말풍선·모두 받기·서랍이 같은 판정을 쓰게 모은 받기/팔기 행동. 토스트·사운드는 호출부 몫이다.
 namespace OverseasActions
 {
-	// 자동 수령 나라의 광산은 틱이 수령하므로 대기로 세지 않는다.
+	// 받을 것 = 완료된 공장 배치만. 광산은 원자재 창고로 바로 들어오므로 세지 않는다.
 	COMPANYGROWTHRENEWAL_API int32 CountPending(const UGameInstance* GI, ECountryType Country);
 	COMPANYGROWTHRENEWAL_API int32 CountAllPending(const UGameInstance* GI);
+	// 지도에 배치된 나라 중 수령 대상이 있는 나라의 수. 같은 나라는 한 번만 센다.
+	COMPANYGROWTHRENEWAL_API int32 CountPendingCountries(const UGameInstance* GI, const TArray<ECountryType>& Countries);
+	// ClaimCountry와 같은 순서의 첫 수령 대상 공장 제품. DT가 비어 있으면 다른 그림으로 대체하지 않는다.
+	COMPANYGROWTHRENEWAL_API UTexture2D* GetPendingIcon(const UGameInstance* GI, ECountryType Country);
+	// 가장 먼저 완료될 공장 배치 하나의 진행도. 진행 중인 라인이 없으면 false.
+	COMPANYGROWTHRENEWAL_API bool GetProductionProgress(const UGameInstance* GI, ECountryType Country, float& OutProgress);
 
-	// 나라 하나는 덜 찬 광산도 받는다(1개 이상). 반환 = 받은 총량.
+	// 반환 = 받은 총량.
 	COMPANYGROWTHRENEWAL_API int64 ClaimCountry(UGameInstance* GI, ECountryType Country);
 
-	// 서랍 시설 페이지의 큰 버튼 ― 한 시설만 받는다(ClaimCountry = 두 합).
+	// 서랍 공장 페이지의 큰 버튼.
 	COMPANYGROWTHRENEWAL_API int64 ClaimCountryFactory(UGameInstance* GI, ECountryType Country);
-	COMPANYGROWTHRENEWAL_API int64 ClaimCountryMine(UGameInstance* GI, ECountryType Country);
 
 	// 생산 시작 창과 서랍 「생산 시작」이 같은 시작 경로를 쓴다 ― 라인 시작 성공 뒤에만 재료·칩·주문 수량을 뺀다.
 	// 반환 = 새 라인 ID, 실패면 0 이하 + OutFailMessage.
 	COMPANYGROWTHRENEWAL_API int32 StartLineFromOrder(UGameInstance* GI, ECountryType Country, int32 OrderID,
 		int32 Quantity, FText& OutFailMessage);
 
-	// 범위는 도크 모두 받기와 같다 ― 완료 공장 라인 + 1개 이상 쌓인 광산 라인.
+	// 범위는 도크 모두 받기와 같다 ― 완료 공장 라인.
 	COMPANYGROWTHRENEWAL_API int64 ClaimAll(UGameInstance* GI);
 
 	// 월드맵 덮개와 같은 판정(UWorldMapPanelWidget::ResolveCountryState != Locked).

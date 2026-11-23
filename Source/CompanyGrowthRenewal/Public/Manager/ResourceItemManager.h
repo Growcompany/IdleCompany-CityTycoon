@@ -6,6 +6,8 @@
 #include "Table/ConstructionCost.h"
 #include "ResourceItemManager.generated.h"
 
+struct FGameSaveData;
+
 // ResourceItemManager.h
 UCLASS()
 class COMPANYGROWTHRENEWAL_API UResourceItemManager : public UGameInstanceSubsystem
@@ -35,7 +37,7 @@ public:
     // 비용 목록(건설/배치 등)을 전부 감당할 수 있는지 검사. 하나라도 부족하면 false, 첫 부족 자원을 OutMissingType 에 담는다.
     bool CanAffordCosts(const TArray<FConstructionCost>& Costs, EResourceType& OutMissingType) const;
 
-    // 지정한 양만큼 자원을 보관(+Amount)합니다
+    // 지정한 양만큼 자원을 보관(+Amount)합니다. 사업 매출로 기록하지 않는다 ― 보상·환급·치트·시드 지급용
     // bShouldSave: true일 때 자동 저장 (기본값: true)
     // bShouldBroadcast: true일 때 변경 델리게이트 발행 (기본값: true)
     void StoreResource(
@@ -43,6 +45,14 @@ public:
         int64 Amount,
         bool bShouldSave = true,
         bool bShouldBroadcast = true);
+
+    // 사업으로 번 Money 를 지급한다 ― 누적 매출(TotalRevenueEarned)과 랭킹 주간매출 누산분에 같은 금액이 함께 잡힌다
+    void StoreRevenue(int64 Amount, bool bShouldSave = true);
+
+    // 지급과 별개로 사업 매출만 기록한다(일부만 매출인 지급 ― 인수 회수금의 순이익 등).
+    // Target 판은 은행에 직접 더해 커밋할 후보 스냅샷에 같은 규칙으로 기록한다
+    void RecordRevenue(int64 Amount);
+    void RecordRevenue(FGameSaveData& Target, int64 Amount) const;
 
     // 공장 수확 지급·퀘스트 집계·지연 저장. 비행 착지와 화면 밖 즉시 적립이 공유한다.
     void CollectFactoryBricks(int32 Amount);
@@ -94,6 +104,10 @@ private:
     // 주기적 자동 저장 타이머
     FTimerHandle PeriodicSaveTimerHandle;
 
-    // 주기적 저장 실행
+    // 마지막 자동 저장 때의 재화 — 그 뒤 바뀐 게 없으면 주기 저장을 건너뛴다
+    TMap<EResourceType, int64> LastPeriodicSaveBank;
+    bool bHasPeriodicSaveBaseline = false;
+
+    // 주기적 저장 실행 (재화가 바뀌었을 때만)
     void PeriodicSave();
 };

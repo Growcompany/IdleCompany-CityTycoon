@@ -298,3 +298,15 @@ int32 UBulkModeSelectorWidget::GetRequestedCount() const
 	default: return 1;
 	}
 }
+
+UWidget* UBulkModeSelectorWidget::GetModeCheckWidget(EEnhanceBulkMode Mode) const
+{
+	switch (Mode)
+	{
+	case EEnhanceBulkMode::x1: return BulkCheck_x1;
+	case EEnhanceBulkMode::x10: return BulkCheck_x10;
+	case EEnhanceBulkMode::x50: return BulkCheck_x50;
+	case EEnhanceBulkMode::Max: return bMaxModeEnabled ? BulkCheck_Max : nullptr;
+	default: return nullptr;
+	}
+}

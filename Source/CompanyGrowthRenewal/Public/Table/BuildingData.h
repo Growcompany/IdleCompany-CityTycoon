@@ -72,9 +72,9 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Building Stats", meta = (ClampMin = "0.0"))
 	float PerCell = 2.0f;
 
-	// 건설 비용 (Brick)
+	// 증축 비용 기준(벽돌). 0이면 카드 신축비를 사용한다.
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Building Stats", meta = (ClampMin = "0"))
-	int32 BuildCostBrick = 100;
+	int32 BuildCostBrick = 0;
 
 	// 건설 비용 (Money)
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Building Stats", meta = (ClampMin = "0"))
@@ -150,7 +150,7 @@ public:
 		, BaseEmployees(1)
 		, PerAddedFloor(1.0f)
 		, PerCell(2.0f)
-		, BuildCostBrick(100)
+		, BuildCostBrick(0)
 		, BuildCostMoney(10000)
 		, RequiredHQLevel(0)
 		, FootprintWidthCells(1)

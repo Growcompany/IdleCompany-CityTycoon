@@ -1,6 +1,7 @@
 #include "UI/Element/Cards/TradeOrderCardWidget.h"
 #include "UI/Element/Buttons/ButtonWidget.h"
 #include "Manager/TableManagerSubsystem.h"
+#include "Manager/GameClockSubsystem.h"
 #include "Global/GlobalUtilFunctions.h"
 #include "Components/TextBlock.h"
 #include "Components/ProgressBar.h"
@@ -104,7 +105,8 @@ void UTradeOrderCardWidget::ApplyOrderData()
 
 	if (RemainingTimeText)
 	{
-		const FDateTime Now = FDateTime::UtcNow();
+		// 만료 판정과 같은 경제 시각으로 남은 시간을 센다
+		const FDateTime Now = UGameClockSubsystem::GetEconomyNowUtcFor(GetGameInstance());
 		const FTimespan Remaining = (O.ExpireTime > Now) ? (O.ExpireTime - Now) : FTimespan::Zero();
 		RemainingTimeText->SetText(FText::FromString(FormatDuration(Remaining)));
 	}
@@ -156,7 +158,7 @@ void UTradeOrderCardWidget::ApplyOrderData()
 		if (O.DiamondBonus > 0)
 		{
 			DiamondBonusText->SetText(FText::FromString(
-				FString::Printf(TEXT("Diamond +%d"), O.DiamondBonus)));
+				FString::Printf(TEXT("다이아 +%d"), O.DiamondBonus)));
 			DiamondBonusText->SetVisibility(ESlateVisibility::Visible);
 		}
 		else
@@ -210,7 +212,7 @@ void UTradeOrderCardWidget::ApplyOrderData()
 		}
 		else if (bCachedSlotFull)
 		{
-			Status = TEXT("[슬롯 가득참]");
+			Status = TEXT("[주문 슬롯 가득 참]");
 		}
 
 		if (Status.IsEmpty())
@@ -229,7 +231,7 @@ void UTradeOrderCardWidget::UpdateRemainingTime()
 {
 	if (!RemainingTimeText || !bHasCachedData) return;
 
-	const FDateTime Now = FDateTime::UtcNow();
+	const FDateTime Now = UGameClockSubsystem::GetEconomyNowUtcFor(GetGameInstance());
 	const FTimespan Remaining = (CachedOrder.ExpireTime > Now)
 		? (CachedOrder.ExpireTime - Now)
 		: FTimespan::Zero();
@@ -262,7 +264,7 @@ FString UTradeOrderCardWidget::FormatDuration(const FTimespan& Duration) const
 	const int32 Minutes = (TotalSec % 3600) / 60;
 	if (Hours >= 1)
 	{
-		return FString::Printf(TEXT("%dh %dm"), Hours, Minutes);
+		return FString::Printf(TEXT("%d시간 %d분"), Hours, Minutes);
 	}
-	return FString::Printf(TEXT("%dm"), FMath::Max(1, Minutes));
+	return FString::Printf(TEXT("%d분"), FMath::Max(1, Minutes));
 }

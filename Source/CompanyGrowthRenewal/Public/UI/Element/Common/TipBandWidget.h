@@ -56,9 +56,9 @@ struct FLoadingTipBandStyle
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Icon")
 	float IconScale = 1.15f;
 
-	// 와이프 패널의 주황 ― 이 화면이 이미 가진 색이라 새 색을 들이지 않는다
+	// 공유 전구 텍스처의 흰 면과 검은 윤곽선을 보존한다.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Icon")
-	FLinearColor IconTint = FLinearColor(1.f, 0.714f, 0.361f, 1.f);
+	FLinearColor IconTint = FLinearColor::White;
 };
 
 /**

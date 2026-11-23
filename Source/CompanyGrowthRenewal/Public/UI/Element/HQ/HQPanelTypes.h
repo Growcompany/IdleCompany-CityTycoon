@@ -34,8 +34,10 @@ struct FHQRewardSlot
 {
 	EHQRewardSlotStyle Style = EHQRewardSlotStyle::Plain;
 	UObject* Icon = nullptr;
+	// 칸에는 그림만 둔다 — 이름·수량·설명은 칸을 누르면 뜨는 툴팁이 보여 준다
 	FText Caption;
 	FText Count;
+	FText Description;
 	FLinearColor Accent = FLinearColor::White;
 };
 
@@ -49,15 +51,6 @@ namespace HQIndustryPalette
 		return FLinearColor(FColor(Channel(S.R), Channel(S.G), Channel(S.B), 255));
 	}
 
-	inline FLinearColor TowardWhiteSRGB(const FLinearColor& Accent, float AccentAmount)
-	{
-		const FColor S = Accent.ToFColor(true);
-		auto Channel = [AccentAmount](uint8 V) { return static_cast<uint8>(FMath::Clamp(FMath::RoundToInt(255.f + (V - 255.f) * AccentAmount), 0, 255)); };
-		return FLinearColor(FColor(Channel(S.R), Channel(S.G), Channel(S.B), 255));
-	}
-
+	// 업종 표식색(업종 카드 띠·아이콘 테, 보유 빌딩 테두리)
 	inline FLinearColor RibbonTop(const FLinearColor& Accent)    { return ScaleSRGB(Accent, 0.92f); }
-	inline FLinearColor RibbonBottom(const FLinearColor& Accent) { return ScaleSRGB(Accent, 0.76f); }
-	inline FLinearColor StripFill(const FLinearColor& Accent)    { return TowardWhiteSRGB(Accent, 0.15f); }
-	inline FLinearColor StripInk(const FLinearColor& Accent)     { return ScaleSRGB(Accent, 0.52f); }
 }

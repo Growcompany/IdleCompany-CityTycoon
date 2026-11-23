@@ -56,19 +56,20 @@ void UPortfolioCellWidget::ConfigureDiscovered(const FText& Name, const FString&
 	if (WellGloss) { WellGloss->SetVisibility(ESlateVisibility::HitTestInvisible); }
 
 	// 실제 게임 이미지 주입 — 라운드 머티리얼(M_UI_RoundedThumb) MID 의 Tex 파라미터. Icon 없으면 디자인타임 기본 유지.
+	// 브러시가 머티리얼이 아니면 라운드 머티리얼을 먼저 입히고, MID 는 GetDynamicMaterial 이 한 번만 만들어 재구성 때 재사용한다
 	if (ThumbnailImage && IconTex)
 	{
-		UMaterialInterface* Base = Cast<UMaterialInterface>(ThumbnailImage->GetBrush().GetResourceObject());
-		if (!Base)
+		if (!Cast<UMaterialInterface>(ThumbnailImage->GetBrush().GetResourceObject()))
 		{
-			Base = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(
-				TEXT("/Game/CompanyGrowth/UI/Materials/M_UI_RoundedThumb.M_UI_RoundedThumb"))).LoadSynchronous();
+			if (UMaterialInterface* Base = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(
+				TEXT("/Game/CompanyGrowth/UI/Materials/M_UI_RoundedThumb.M_UI_RoundedThumb"))).LoadSynchronous())
+			{
+				ThumbnailImage->SetBrushFromMaterial(Base);
+			}
 		}
-		if (Base)
+		if (UMaterialInstanceDynamic* MID = ThumbnailImage->GetDynamicMaterial())
 		{
-			UMaterialInstanceDynamic* MID = UMaterialInstanceDynamic::Create(Base, this);
 			MID->SetTextureParameterValue(FName("Tex"), IconTex);
-			ThumbnailImage->SetBrushFromMaterial(MID);
 		}
 	}
 	if (ThumbnailImage) { ThumbnailImage->SetVisibility(ESlateVisibility::HitTestInvisible); }

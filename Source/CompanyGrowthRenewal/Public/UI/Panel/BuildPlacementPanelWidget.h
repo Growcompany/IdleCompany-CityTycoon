@@ -66,7 +66,8 @@ protected:
 	FLinearColor RemoveIconTint = FLinearColor(0.552011f, 0.033105f, 0.023153f, 1.0f);
 
 private:
-	APlayerCamera* Player = nullptr;
+	UPROPERTY(Transient)
+	TObjectPtr<APlayerCamera> Player = nullptr;
 	bool bIsOfficeEditMode = false;
 	UPROPERTY(Transient) TObjectPtr<UButton> RemoveButton;
 	void BuildOfficeRemoveButton();

@@ -137,7 +137,8 @@ void UGachaPanelBaseWidget::MakeBannerGroup(const TArray<UCommonButtonBase*>& Ba
 	}
 	// OnButtonBaseClicked = 매 클릭 발동. OnSelectedButtonBaseChanged 는 selectable 아닌 버튼에서 침묵해 전환이 안 먹는다.
 	BannerGroup->OnButtonBaseClicked.AddDynamic(this, &UGachaPanelBaseWidget::OnBannerSelected);
-	BannerGroup->SelectButtonAtIndex(0);
+	// 패널을 열 때의 초기 선택이라 클릭음을 내지 않는다
+	BannerGroup->SelectButtonAtIndex(0, /*bAllowSound*/ false);
 	// 그룹 선택은 클릭 델리게이트를 타지 않으므로 파생 티어 상태도 직접 맞춘다
 	SetBannerIndex(0);
 }
@@ -213,7 +214,10 @@ void UGachaPanelBaseWidget::ApplyPullButton(UIconWithButtonWidget* Button, const
 void UGachaPanelBaseWidget::SetExchangeLabel(int32 Points)
 {
 	if (!MileageExchangeButton) { return; }
-	MileageExchangeButton->SetButtonText(FText::FromString(FString::Printf(TEXT("마일리지 교환 %dP"), Points)));
+	// 0 이하 = 규칙 행 없음 ― 숫자 없이 기능어만
+	MileageExchangeButton->SetButtonText(FText::FromString(Points > 0
+		? FString::Printf(TEXT("마일리지 교환 %dP"), Points)
+		: FString(TEXT("마일리지 교환"))));
 }
 
 UUserWidget* UGachaPanelBaseWidget::CreateOverlayWidget(EWidgetType Type)

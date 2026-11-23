@@ -212,7 +212,6 @@ namespace GachaRevealWidgetTestUtil
 			LowTok += G < 2 ? 1 : 0;
 		}
 		Add(TagName(CGUISoundTags::GachaBoxLand), 1);
-		Add(TagName(CGUISoundTags::GachaBoxZip), 1);
 		Add(TagName(CGUISoundTags::GachaBoxZipEnd), 1);
 		Add(TagName(CGUISoundTags::GachaBoxJolt1), FMath::Min(Steps, 1));
 		Add(TagName(CGUISoundTags::GachaBoxJolt2), FMath::Max(0, Steps - 1));
@@ -463,6 +462,40 @@ bool FCGRGachaRevealWidgetTapAdvancesOneBeatTest::RunTest(const FString& Paramet
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FCGRGachaRevealWidgetSettlePanelFilledTest,
+	"CGR.Gacha.Reveal.Widget.SettlePanelFilled",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FCGRGachaRevealWidgetSettlePanelFilledTest::RunTest(const FString& Parameters)
+{
+	using namespace GachaRevealWidgetTestUtil;
+	// 「이번 최고」 칸은 Settle 에서 날아들기 시작할 때 이미 결과 값이어야 한다(WBP 견본 글이 Result 까지 보이던 문제)
+	struct FCase { TArray<int32> Grades; const TCHAR* Panel; const TCHAR* NameText; const TCHAR* Expected; };
+	const FCase Cases[] = {
+		{ TenGrades, TEXT("BestPanel"), TEXT("BestName"), TEXT("시험 장비 4") },
+		{ { 1 }, TEXT("SingleInfo"), TEXT("SingleName"), TEXT("시험 장비 0") },
+	};
+	for (const FCase& Case : Cases)
+	{
+		FRig Rig;
+		ON_SCOPE_EXIT { Destroy(Rig); };
+		if (!Make(*this, Rig, false)) { return false; }
+		UGachaRevealPresentationWidget& W = *Rig.Widget;
+		FAccess::Begin(W, Case.Grades);
+		const UWidget* Panel = FAccess::Named(W, Case.Panel);
+		const bool bShown = AdvanceUntil(W, [&W, Panel]()
+		{
+			if (W.GetRunner().IsWaiting()) { W.DebugTap(); }
+			return W.IsOnBeat(EGachaRevealBeat::Settle) && Panel && Panel->GetVisibility() != ESlateVisibility::Collapsed;
+		});
+		if (!TestTrue(*FString::Printf(TEXT("%s: Settle 에서 칸이 보임"), Case.Panel), bShown)) { return false; }
+		const UTextBlock* NameLabel = Cast<UTextBlock>(FAccess::Named(W, Case.NameText));
+		TestEqual(*FString::Printf(TEXT("%s: 보이는 순간 이름 = 이번 최고"), Case.Panel), NameLabel ? NameLabel->GetText().ToString() : FString(), FString(Case.Expected));
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 	FCGRGachaRevealWidgetSingleCardSizeTest,
 	"CGR.Gacha.Reveal.Widget.SingleCardSize",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
@@ -477,13 +510,13 @@ bool FCGRGachaRevealWidgetSingleCardSizeTest::RunTest(const FString& Parameters)
 	const TSharedRef<SWidget> SlateWidget = W.TakeWidget();
 	FAccess::Begin(W, {4});
 	const float Width = FAccess::Width(W);
-	TestTrue(TEXT("1회 배분 카드 200"), FAccess::CardAt(FAccess::DealtCard(W, 0), Width / 2.f - 100.f, 460.f, 200.f, 200.f));
+	TestTrue(TEXT("1회 배분 카드 360"), FAccess::CardAt(FAccess::DealtCard(W, 0), Width / 2.f - 180.f, 380.f, 360.f, 360.f));
 	if (!TestTrue(TEXT("1회 고등급 단독 장면 도달"), AdvanceUntil(W, [&W]()
 		{ return W.IsOnBeat(EGachaRevealBeat::Spotlight) && FAccess::SpotlightCard(W)->GetRenderOpacity() > .99f; }))) { return false; }
-	TestTrue(TEXT("1회 단독 장면 카드 220"), FAccess::CardAt(FAccess::SpotlightCard(W), Width / 2.f - 360.f, 450.f, 220.f, 220.f));
+	TestTrue(TEXT("1회 단독 장면 카드 396"), FAccess::CardAt(FAccess::SpotlightCard(W), Width / 2.f - 536.f, 362.f, 396.f, 396.f));
 	TestTrue(TEXT("1회 단독 장면도 Single 묶음"), FAccess::SpotlightCard(W)->GetCardSize() == EGachaCardSize::Single);
 	W.DebugSkipToResult();
-	TestTrue(TEXT("고등급 건너뛰기 결과 카드 200"), FAccess::CardAt(FAccess::DealtCard(W, 0), Width / 2.f - 340.f, 460.f, 200.f, 200.f));
+	TestTrue(TEXT("고등급 건너뛰기 결과 카드 360"), FAccess::CardAt(FAccess::DealtCard(W, 0), Width / 2.f - 500.f, 380.f, 360.f, 360.f));
 	FAccess::Back(W);
 
 	FAccess::SetWidth(W, 3120.f);
@@ -619,9 +652,9 @@ bool FCGRGachaRevealWidgetTallyFreshSessionTest::RunTest(const FString& Paramete
     TestEqual(TEXT("first setup hides summary"), Summary->GetVisibility(), ESlateVisibility::Collapsed);
     TestTrue(TEXT("first setup clears summary"), BestGradeText->GetText().IsEmpty());
     TestEqual(TEXT("first setup zero text"), Count->GetText().ToString(), FString(TEXT("0")));
-    TestTrue(TEXT("first setup grade opacity"), FMath::IsNearlyEqual(Grade->GetRenderOpacity(), .4f));
-    TestTrue(TEXT("first setup Korean grade opacity"), FMath::IsNearlyEqual(Korean->GetRenderOpacity(), .4f));
-    TestTrue(TEXT("first setup count opacity"), FMath::IsNearlyEqual(Count->GetRenderOpacity(), .28f));
+    TestTrue(TEXT("first setup grade opacity"), FMath::IsNearlyEqual(Grade->GetRenderOpacity(), .72f));
+    TestTrue(TEXT("first setup Korean grade opacity"), FMath::IsNearlyEqual(Korean->GetRenderOpacity(), .72f));
+    TestTrue(TEXT("first setup count opacity"), FMath::IsNearlyEqual(Count->GetRenderOpacity(), .55f));
     FAccess::Bump(W, 2);
     TestEqual(TEXT("bump count"), Count->GetText().ToString(), FString(TEXT("1")));
     TestTrue(TEXT("bump grade opacity"), FMath::IsNearlyEqual(Grade->GetRenderOpacity(), 1.f));
@@ -631,8 +664,8 @@ bool FCGRGachaRevealWidgetTallyFreshSessionTest::RunTest(const FString& Paramete
     TestEqual(TEXT("result shows summary"), Summary->GetVisibility(), ESlateVisibility::SelfHitTestInvisible);
     TestFalse(TEXT("result fills summary"), BestGradeText->GetText().IsEmpty());
     TestEqual(TEXT("result recomputes positive count"), Count->GetText().ToString(), FString(TEXT("2")));
-    TestTrue(TEXT("result zero grade opacity"), FMath::IsNearlyEqual(ZeroGrade->GetRenderOpacity(), .4f));
-    TestTrue(TEXT("result zero count opacity"), FMath::IsNearlyEqual(ZeroCount->GetRenderOpacity(), .28f));
+    TestTrue(TEXT("result zero grade opacity"), FMath::IsNearlyEqual(ZeroGrade->GetRenderOpacity(), .72f));
+    TestTrue(TEXT("result zero count opacity"), FMath::IsNearlyEqual(ZeroCount->GetRenderOpacity(), .55f));
     W.DebugAdvanceTime(.55f);
     FAccess::ClickConfirm(W);
     TestEqual(TEXT("first session closed"), Rig.ClosedCount, 1);
@@ -646,8 +679,8 @@ bool FCGRGachaRevealWidgetTallyFreshSessionTest::RunTest(const FString& Paramete
         TestTrue(*FString::Printf(TEXT("reuse clears %s"), Name), Text->GetText().IsEmpty());
     }
     TestEqual(TEXT("reuse resets count"), Count->GetText().ToString(), FString(TEXT("0")));
-    TestTrue(TEXT("reuse resets grade opacity"), FMath::IsNearlyEqual(Grade->GetRenderOpacity(), .4f));
-    TestTrue(TEXT("reuse resets count opacity"), FMath::IsNearlyEqual(Count->GetRenderOpacity(), .28f));
+    TestTrue(TEXT("reuse resets grade opacity"), FMath::IsNearlyEqual(Grade->GetRenderOpacity(), .72f));
+    TestTrue(TEXT("reuse resets count opacity"), FMath::IsNearlyEqual(Count->GetRenderOpacity(), .55f));
     FAccess::Back(W);
     return true;
 }

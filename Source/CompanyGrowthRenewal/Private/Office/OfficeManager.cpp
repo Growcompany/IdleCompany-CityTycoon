@@ -8,7 +8,6 @@
 #include "Office/DecorationActor.h"
 #include "Office/WorkstationActorBase.h"
 #include "TimerManager.h"
-#include "UI/Element/Building/WallSelectionWidget.h"
 #include "Office/OfficeInterior.h"
 #include "Player/OfficeCameraPawn.h"
 #include "Manager/CloudEconomySubsystem.h"
@@ -42,12 +41,6 @@ void UOfficeManager::Initialize(FSubsystemCollectionBase& Collection)
 
 void UOfficeManager::Deinitialize()
 {
-	if (WallSelectionWidget)
-	{
-		WallSelectionWidget->RemoveFromParent();
-		WallSelectionWidget = nullptr;
-	}
-
 	Super::Deinitialize();
 
 	UE_LOG(LogTemp, Log, TEXT("[OfficeManager] WorldSubsystem Deinitialized"));
@@ -97,8 +90,6 @@ void UOfficeManager::ExitDecorationMode()
 
 	bIsInDecorationMode = false;
 	SelectedDecorationData = FDecorationCardTable();
-
-	HideWallSelectionWidget();
 
 	if (CameraPawn && CameraPawn->IsInWallEditMode())
 	{
@@ -163,40 +154,6 @@ void UOfficeManager::OnFloorTileSelected(FName TileRowName)
 	}
 }
 
-// ========== 벽 선택 콜백 ==========
-
-void UOfficeManager::OnWallSelected(EWallSide WallSide)
-{
-	UE_LOG(LogTemp, Warning, TEXT("[OfficeManager] OnWallSelected: %s"),
-		WallSide == EWallSide::Left ? TEXT("Left") : TEXT("Right"));
-
-	HideWallSelectionWidget();
-
-	if (CameraPawn)
-	{
-		CameraPawn->FocusOnWall(WallSide);
-
-		if (!SelectedDecorationData.RowName.IsNone())
-		{
-			CameraPawn->BeginWallDecorationPlacement(SelectedDecorationData, WallSide);
-		}
-	}
-}
-
-void UOfficeManager::OnWallSelectionCancelled()
-{
-	UE_LOG(LogTemp, Warning, TEXT("[OfficeManager] OnWallSelectionCancelled"));
-
-	HideWallSelectionWidget();
-
-	if (CameraPawn && CameraPawn->IsInWallEditMode())
-	{
-		CameraPawn->ExitWallEditMode();
-	}
-
-	SelectedDecorationData = FDecorationCardTable();
-}
-
 // ========== 내부 헬퍼 함수 ==========
 
 void UOfficeManager::StartWallDecorationFlow()
@@ -215,16 +172,6 @@ void UOfficeManager::StartWallDecorationFlow()
 	}
 }
 
-void UOfficeManager::StartFloorDecorationFlow()
-{
-	UE_LOG(LogTemp, Warning, TEXT("[OfficeManager] StartFloorDecorationFlow"));
-
-	if (CameraPawn && !SelectedDecorationData.RowName.IsNone())
-	{
-		CameraPawn->BeginDecorationPlacement(SelectedDecorationData);
-	}
-}
-
 void UOfficeManager::StartGridDecorationFlow()
 {
 	UE_LOG(LogTemp, Warning, TEXT("[OfficeManager] StartGridDecorationFlow"));
@@ -233,63 +180,6 @@ void UOfficeManager::StartGridDecorationFlow()
 	{
 		CameraPawn->BeginDecorationPlacement(SelectedDecorationData);
 	}
-}
-
-void UOfficeManager::CreateWallSelectionWidget()
-{
-	if (!WallSelectionWidgetClass)
-	{
-		UE_LOG(LogTemp, Error, TEXT("[OfficeManager] WallSelectionWidgetClass is not set"));
-		return;
-	}
-
-	UWorld* World = GetWorld();
-	if (!World)
-	{
-		return;
-	}
-
-	WallSelectionWidget = CreateWidget<UWallSelectionWidget>(World, WallSelectionWidgetClass);
-	if (!WallSelectionWidget)
-	{
-		UE_LOG(LogTemp, Error, TEXT("[OfficeManager] Failed to create WallSelectionWidget"));
-		return;
-	}
-
-	WallSelectionWidget->OnWallSelected.AddDynamic(this, &UOfficeManager::OnWallSelected);
-	WallSelectionWidget->OnSelectionCancelled.AddDynamic(this, &UOfficeManager::OnWallSelectionCancelled);
-
-	UE_LOG(LogTemp, Warning, TEXT("[OfficeManager] WallSelectionWidget created successfully"));
-}
-
-void UOfficeManager::ShowWallSelectionWidget()
-{
-	if (!WallSelectionWidget)
-	{
-		CreateWallSelectionWidget();
-	}
-
-	if (!WallSelectionWidget)
-	{
-		UE_LOG(LogTemp, Error, TEXT("[OfficeManager] WallSelectionWidget is null"));
-		return;
-	}
-
-	UE_LOG(LogTemp, Warning, TEXT("[OfficeManager] ShowWallSelectionWidget"));
-
-	WallSelectionWidget->AddToViewport();
-}
-
-void UOfficeManager::HideWallSelectionWidget()
-{
-	if (!WallSelectionWidget)
-	{
-		return;
-	}
-
-	UE_LOG(LogTemp, Warning, TEXT("[OfficeManager] HideWallSelectionWidget"));
-
-	WallSelectionWidget->RemoveFromParent();
 }
 
 // ========== 장식품 등록/해제 ==========
@@ -1349,9 +1239,20 @@ void UOfficeManager::RequestExpand(EOfficeExpandDirection Direction, FOnCloudEco
 	FCloudMeta Meta;
 	Meta.Add(TEXT("direction"), FCloudMetaValue::FromInt(static_cast<int32>(Direction)));
 
+	// 응답 전에 오피스를 떠나 이 매니저가 사라져도 효과를 세이브에 반영할 수 있게 대상 건물과 상한을 지금 잡아 둔다
+	const UCGGameInstance* RequestGI = Cast<UCGGameInstance>(GI);
+	const int32 BuildingIndex = RequestGI ? RequestGI->GetCurrentManagedBuildingIndex() : INDEX_NONE;
+	const FIntPoint MaxTileCount = Interior->GetMaxTileCount();
+	// meta 는 방향뿐이라 다른 건물의 같은 방향 확장과 같은 행동 키가 된다 ― 앞선 미확정 opId 는 그 건물의 확장에만 다시 쓴다
+	const FString ReuseScope = FString::Printf(TEXT("building:%d"), BuildingIndex);
+
+	// 응답 전에 오피스를 떠나 이 매니저가 사라져도 pending 키는 풀어야 한다 ― 계정 수명 서브시스템에 남으면
+	// 세션 끝까지 같은 방향 확장이 모든 오피스에서 "진행 중"으로 막힌다
+	TWeakObjectPtr<UOfficeManager> WeakThis(this);
+	TWeakObjectPtr<UCloudEconomySubsystem> WeakCloud(Cloud);
 	Cloud->RequestSpend(CloudCurrency::Diamond, Cost, GetExpandSpendReason(), Meta,
-		UCloudEconomySubsystem::FOnCloudOp::CreateWeakLambda(this,
-			[this, Direction, ActionKey, Done](const FCloudOpResult& OpResult)
+		UCloudEconomySubsystem::FOnCloudOp::CreateLambda(
+			[WeakThis, WeakCloud, Direction, ActionKey, Done, BuildingIndex, MaxTileCount](const FCloudOpResult& OpResult)
 	{
 		if (!OpResult.bOk)
 		{
@@ -1359,10 +1260,32 @@ void UOfficeManager::RequestExpand(EOfficeExpandDirection Direction, FOnCloudEco
 				*OpResult.Code.ToString(), OpResult.HttpStatus);
 		}
 
-		// 확장은 크기를 1 늘리는 것이라 bReplayed 를 보면 앱이 죽어 놓친 확장을 영구히 잃는다.
-		// 대신 CanExpand 재검사가 상한을 지킨다(이미 최대면 아래에서 false 로 떨어진다).
-		FinishExpand(Direction, OpResult.bOk, OpResult.Code, ActionKey, Done);
-	}));
+		if (UOfficeManager* Self = WeakThis.Get())
+		{
+			// 확장은 크기를 1 늘리는 것이라 bReplayed 를 보면 앱이 죽어 놓친 확장을 영구히 잃는다.
+			// 대신 CanExpand 재검사가 상한을 지킨다(이미 최대면 아래에서 false 로 떨어진다).
+			Self->FinishExpand(Direction, OpResult.bOk, OpResult.Code, ActionKey, Done);
+			return;
+		}
+
+		UCloudEconomySubsystem* CloudEnd = WeakCloud.Get();
+		bool bApplied = false;
+		if (OpResult.bOk)
+		{
+			bApplied = ApplyExpandAfterOfficeLeft(CloudEnd ? CloudEnd->GetGameInstance() : nullptr, BuildingIndex, Direction, MaxTileCount);
+			if (!bApplied)
+			{
+				// 보석은 나갔는데 어디에도 반영하지 못했다 ― 조용히 넘기면 보석만 나간 사실이 묻힌다
+				UE_LOG(LogTemp, Error, TEXT("[OfficeManager] 확장 응답은 성공인데 오피스를 떠났고 세이브에도 반영하지 못했다. Building=%d Dir=%d"),
+					BuildingIndex, static_cast<int32>(Direction));
+			}
+		}
+		if (CloudEnd)
+		{
+			CloudEnd->EndPendingAction(ActionKey);
+		}
+		Done.ExecuteIfBound(bApplied, bApplied ? NAME_None : (OpResult.bOk ? CloudErr::Internal : OpResult.Code));
+	}), ReuseScope);
 }
 
 void UOfficeManager::FinishExpand(EOfficeExpandDirection Direction, bool bOk, FName FailureCode, FName ActionKey,
@@ -1372,22 +1295,8 @@ void UOfficeManager::FinishExpand(EOfficeExpandDirection Direction, bool bOk, FN
 
 	if (bOk)
 	{
-		AOfficeInterior* Interior = ResolveOfficeInterior();
-		bApplied = Interior
-			&& ((Direction == EOfficeExpandDirection::Left) ? Interior->ExpandLeft() : Interior->ExpandRight());
-
-		if (bApplied)
-		{
-			// 저장은 응답 뒤다 — 구 경로는 SpendResource(bShouldSave=true) 가 겸했다.
-			// SaveGameData 가 OfficeInterior 에서 TileCount 를 다시 읽어 세이브에 싣는다.
-			UWorld* World = GetWorld();
-			UGameInstance* GI = World ? World->GetGameInstance() : nullptr;
-			if (USaveLoadManager* SaveMgr = GI ? GI->GetSubsystem<USaveLoadManager>() : nullptr)
-			{
-				SaveMgr->SaveGameData();
-			}
-		}
-		else
+		bApplied = ApplyExpandToInterior(Direction);
+		if (!bApplied)
 		{
 			// 보석은 이미 나갔는데 확장을 못 했다 — 조용히 넘기면 플레이어가 재화만 잃는다
 			UE_LOG(LogTemp, Error, TEXT("[OfficeManager] 확장 응답은 성공인데 확장 실패. Dir=%d"),
@@ -1402,4 +1311,80 @@ void UOfficeManager::FinishExpand(EOfficeExpandDirection Direction, bool bOk, FN
 	}
 
 	Done.ExecuteIfBound(bApplied, bApplied ? NAME_None : FailureCode);
+}
+
+bool UOfficeManager::ApplyExpandToInterior(EOfficeExpandDirection Direction)
+{
+	AOfficeInterior* Interior = ResolveOfficeInterior();
+	const bool bExpanded = Interior
+		&& ((Direction == EOfficeExpandDirection::Left) ? Interior->ExpandLeft() : Interior->ExpandRight());
+	if (!bExpanded)
+	{
+		return false;
+	}
+
+	// 저장은 응답 뒤다 — SaveGameData 가 OfficeInterior 에서 TileCount 를 다시 읽어 세이브에 싣는다
+	UWorld* World = GetWorld();
+	UGameInstance* GI = World ? World->GetGameInstance() : nullptr;
+	if (USaveLoadManager* SaveMgr = GI ? GI->GetSubsystem<USaveLoadManager>() : nullptr)
+	{
+		SaveMgr->SaveGameData();
+	}
+	return true;
+}
+
+bool UOfficeManager::ApplyExpandAfterOfficeLeft(UGameInstance* GI, int32 BuildingIndex, EOfficeExpandDirection Direction,
+	FIntPoint MaxTileCount)
+{
+	const UCGGameInstance* CGI = Cast<UCGGameInstance>(GI);
+	if (!CGI || BuildingIndex < 0)
+	{
+		return false;
+	}
+
+	// 방문 중에는 내 세이브를 저장하지 않고, 귀환 로드가 디스크에서 다시 읽는다 ― 캐시에 써도 사라진다
+	if (CGI->IsVisitMode())
+	{
+		UE_LOG(LogTemp, Error, TEXT("[OfficeManager] 확장 응답이 다른 도시 방문 중에 왔다 ― 세이브에 반영할 수 없다. Building=%d Dir=%d"),
+			BuildingIndex, static_cast<int32>(Direction));
+		return false;
+	}
+
+	// 같은 건물 오피스에 다시 들어와 있으면 그 월드의 인테리어가 크기를 쥔다 ― 세이브만 고치면 다음 저장이 인테리어 값으로 되돌린다
+	UWorld* CurrentWorld = GI->GetWorld();
+	UOfficeManager* CurrentOffice = CurrentWorld ? CurrentWorld->GetSubsystem<UOfficeManager>() : nullptr;
+	if (CurrentOffice && CurrentOffice->IsInteriorRestored() && CGI->GetCurrentManagedBuildingIndex() == BuildingIndex)
+	{
+		return CurrentOffice->ApplyExpandToInterior(Direction);
+	}
+
+	// 최초 로드 전 캐시는 로드가 통째로 덮는다
+	USaveLoadManager* SaveMgr = GI->GetSubsystem<USaveLoadManager>();
+	if (!SaveMgr || !SaveMgr->IsInitialLoadComplete())
+	{
+		return false;
+	}
+	USaveGame_GameData* SaveData = SaveMgr->GetCurrentSaveData();
+	FOfficeSaveData* OfficeData = SaveData ? SaveData->GameData.OfficeDataMap.Find(BuildingIndex) : nullptr;
+	if (!OfficeData)
+	{
+		return false;
+	}
+
+	const FIntPoint Expanded = (Direction == EOfficeExpandDirection::Left)
+		? FIntPoint(OfficeData->TileCountX + 1, OfficeData->TileCountY)
+		: FIntPoint(OfficeData->TileCountX, OfficeData->TileCountY + 1);
+	// 인테리어 확장과 같은 상한 ― 넘는 크기는 다음 진입 로드가 잘라 내므로 반영으로 치지 않는다
+	if (Expanded.X > MaxTileCount.X || Expanded.Y > MaxTileCount.Y)
+	{
+		return false;
+	}
+	OfficeData->TileCountX = Expanded.X;
+	OfficeData->TileCountY = Expanded.Y;
+	UE_LOG(LogTemp, Warning, TEXT("[OfficeManager] 오피스를 떠난 뒤 온 확장 응답을 세이브에 반영했다. Building=%d Tile=%dx%d"),
+		BuildingIndex, Expanded.X, Expanded.Y);
+
+	// 세이브 포인터는 여기서 놓는다 ― 저장이 캐시를 다시 쓴다
+	SaveMgr->RequestDeferredSave();
+	return true;
 }

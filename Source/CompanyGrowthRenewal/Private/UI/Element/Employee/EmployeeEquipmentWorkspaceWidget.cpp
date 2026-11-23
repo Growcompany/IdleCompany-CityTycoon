@@ -93,7 +93,8 @@ void UEmployeeEquipmentWorkspaceWidget::NativeConstruct()
 	UGachaBannerButton* TicketButtons[] = {TicketNormalButton, TicketAdvancedButton, TicketPremiumButton};
 	for (auto* Button : TicketButtons) if (Button) { Button->SetIsSelectable(true); TicketButtonGroup->AddWidget(Button); }
 	TicketButtonGroup->OnButtonBaseClicked.AddDynamic(this, &ThisClass::HandleTicketSelected);
-	TicketButtonGroup->SelectButtonAtIndex(CurrentTicketType == EItemType::EmployeeEquipmentTicketPremium ? 2 : CurrentTicketType == EItemType::EmployeeEquipmentTicketAdvanced ? 1 : 0);
+	// 기억한 티켓을 되살리는 초기 선택은 클릭이 아니다 — 무음
+	TicketButtonGroup->SelectButtonAtIndex(CurrentTicketType == EItemType::EmployeeEquipmentTicketPremium ? 2 : CurrentTicketType == EItemType::EmployeeEquipmentTicketAdvanced ? 1 : 0, /*bAllowSound=*/false);
 	if (UEmployeeManager* Employees = GetGameInstance()->GetSubsystem<UEmployeeManager>())
 		Employees->OnEmployeePortraitUpdated.AddUObject(this, &ThisClass::HandlePortraitChanged);
 	if (InventoryView)
@@ -131,7 +132,7 @@ void UEmployeeEquipmentWorkspaceWidget::NativeConstruct()
 	}
 	SlotButtonGroup->OnButtonBaseClicked.AddDynamic(this, &ThisClass::HandleSlotButtonSelected);
 	if (bAllSlots) SlotButtonGroup->DeselectAll();
-	else SlotButtonGroup->SelectButtonAtIndex(static_cast<int32>(CurrentSlot));
+	else SlotButtonGroup->SelectButtonAtIndex(static_cast<int32>(CurrentSlot), /*bAllowSound=*/false);
 	SlotIconMaterials.SetNum(UE_ARRAY_COUNT(Slots));
 
 	// 드로어 부위 레일 — 전체가 0, 부위가 1..6. 선택 필수라 '아무것도 안 고른' 상태가 없다.
@@ -192,7 +193,14 @@ void UEmployeeEquipmentWorkspaceWidget::NativeDestruct()
 	DismissDialog();
 	if (EquipmentManager) EquipmentManager->OnEquipmentChanged.RemoveAll(this);
 	if (auto* Items = GetGameInstance()->GetSubsystem<UItemInventoryManager>()) Items->OnItemChanged.RemoveAll(this);
-	if (TicketButtonGroup) TicketButtonGroup->OnButtonBaseClicked.RemoveAll(this);
+	if (TicketButtonGroup)
+	{
+		TicketButtonGroup->OnButtonBaseClicked.RemoveAll(this);
+		// 선택 필수인 채로 비우면 엔진이 남은 버튼을 재선택한다 — 재구성 때 새 그룹이 같은 버튼을 받으므로 옛 그룹과 끊는다
+		TicketButtonGroup->SetSelectionRequired(false);
+		TicketButtonGroup->RemoveAll();
+		TicketButtonGroup = nullptr;
+	}
 	if (SlotButtonGroup)
 	{
 		SlotButtonGroup->OnButtonBaseClicked.RemoveAll(this);
@@ -221,7 +229,7 @@ void UEmployeeEquipmentWorkspaceWidget::NativeDestruct()
 	if (GradeFilterCombo) GradeFilterCombo->OnGenerateWidgetEvent.Unbind();
 	UButtonWidget* Buttons[] = {GachaButton, ShopButton, GachaShopButton, BulkButton, CurrentItemButton,
 		EffectsButton, EnhanceButton, PullOneButton, PullTenButton, PullThirtyButton, OddsButton,
-		InspectorEquipButton, InspectorEnhanceButton, InspectorDetailButton,
+		InspectorEquipButton, InspectorEnhanceButton, InspectorDetailButton, SortCycleButton,
 		SlotButton0, SlotButton1, SlotButton2, SlotButton3, SlotButton4, SlotButton5};
 	for (UButtonWidget* Button : Buttons) if (Button) Button->OnClicked().RemoveAll(this);
 	UButtonWidget* Slots[] = {SlotButton0, SlotButton1, SlotButton2, SlotButton3, SlotButton4, SlotButton5};
@@ -481,12 +489,14 @@ void UEmployeeEquipmentWorkspaceWidget::SetupFilters()
 	if (EmployeeCombo) EmployeeCombo->ClearOptions();
 	if (UEmployeeManager* Employees = GetGameInstance()->GetSubsystem<UEmployeeManager>())
 	{
-		TArray<FEmployeeInstance> List = Employees->GetAllEmployees();
-		List.Sort([](const auto& A, const auto& B) { return A.EmployeeID < B.EmployeeID; });
-		for (const auto& Employee : List)
+		// 콤보에는 ID 순서만 필요하다 ― 직원 구조체 전체를 복사·정렬하지 않고 ID 만 모아 정렬한다
+		TArray<int32> SortedEmployeeIds;
+		for (const FEmployeeInstance& Employee : Employees->GetAllEmployeesRef()) SortedEmployeeIds.Add(Employee.EmployeeID);
+		SortedEmployeeIds.Sort();
+		for (const int32 OptionEmployeeId : SortedEmployeeIds)
 		{
-			EmployeeOptionIds.Add(Employee.EmployeeID);
-			if (EmployeeCombo) EmployeeCombo->AddOption(FString::Printf(TEXT("%s · #%d"), *Employees->GetEmployeeFullName(Employee.EmployeeID), Employee.EmployeeID));
+			EmployeeOptionIds.Add(OptionEmployeeId);
+			if (EmployeeCombo) EmployeeCombo->AddOption(FString::Printf(TEXT("%s · #%d"), *Employees->GetEmployeeFullName(OptionEmployeeId), OptionEmployeeId));
 		}
 	}
 	const int32 PreviousEmployeeId = CurrentEmployeeId;
@@ -565,7 +575,7 @@ void UEmployeeEquipmentWorkspaceWidget::RefreshPortrait()
 		if (PortraitImage)
 		{
 			PortraitImage->SetRenderOpacity(1.f);
-			PortraitImage->SetBrushFromTexture(UEmployeeRosterCardWidget::LoadPortraitTexture(CurrentEmployeeId, FVector2D(360.f, 450.f)));
+			PortraitImage->SetBrushFromTexture(UEmployeeRosterCardWidget::GetCachedPortrait(CurrentEmployeeId, FVector2D(360.f, 450.f)));
 		}
 		return;
 	}
@@ -579,7 +589,7 @@ void UEmployeeEquipmentWorkspaceWidget::RefreshPortrait()
 		}
 		else
 		{
-			PortraitImage->SetBrushFromTexture(UEmployeeRosterCardWidget::LoadPortraitTexture(CurrentEmployeeId, FVector2D(360.f, 450.f)));
+			PortraitImage->SetBrushFromTexture(UEmployeeRosterCardWidget::GetCachedPortrait(CurrentEmployeeId, FVector2D(360.f, 450.f)));
 			PortraitImage->SetRenderOpacity(1.f);
 		}
 		PortraitImage->SetVisibility(ESlateVisibility::HitTestInvisible);
@@ -656,12 +666,24 @@ namespace
 
 void UEmployeeEquipmentWorkspaceWidget::UpdateFilterChipMaterialSize()
 {
-	ApplyEquipmentChipSize(Cast<USizeBox>(GetWidgetFromName(TEXT("SlotFilterComboSize"))),
-		Cast<UImage>(GetWidgetFromName(TEXT("SlotFilterChipBG"))),
-		Cast<UImage>(GetWidgetFromName(TEXT("SlotFilterChipLine"))), LastSlotChipSize);
-	ApplyEquipmentChipSize(Cast<USizeBox>(GetWidgetFromName(TEXT("GradeFilterComboSize"))),
-		Cast<UImage>(GetWidgetFromName(TEXT("GradeFilterChipBG"))),
-		Cast<UImage>(GetWidgetFromName(TEXT("GradeFilterChipLine"))), LastGradeChipSize);
+	if (!bFilterChipWidgetsCached)
+	{
+		static const TCHAR* const ChipWidgetNames[] = {
+			TEXT("SlotFilterComboSize"), TEXT("SlotFilterChipBG"), TEXT("SlotFilterChipLine"),
+			TEXT("GradeFilterComboSize"), TEXT("GradeFilterChipBG"), TEXT("GradeFilterChipLine")};
+		static_assert(UE_ARRAY_COUNT(ChipWidgetNames) == 6, "chip widget name table");
+		for (int32 Index = 0; Index < UE_ARRAY_COUNT(ChipWidgetNames); ++Index)
+		{
+			FilterChipWidgets[Index] = GetWidgetFromName(ChipWidgetNames[Index]);
+		}
+		bFilterChipWidgetsCached = true;
+	}
+	ApplyEquipmentChipSize(Cast<USizeBox>(FilterChipWidgets[0].Get()),
+		Cast<UImage>(FilterChipWidgets[1].Get()),
+		Cast<UImage>(FilterChipWidgets[2].Get()), LastSlotChipSize);
+	ApplyEquipmentChipSize(Cast<USizeBox>(FilterChipWidgets[3].Get()),
+		Cast<UImage>(FilterChipWidgets[4].Get()),
+		Cast<UImage>(FilterChipWidgets[5].Get()), LastGradeChipSize);
 }
 
 bool UEmployeeEquipmentWorkspaceWidget::PreviewDefinition(FName DefinitionId)
@@ -725,8 +747,9 @@ void UEmployeeEquipmentWorkspaceWidget::Refresh()
 	SlotIconMaterials.SetNum(UE_ARRAY_COUNT(Slots));
 	if (SlotButtonGroup)
 	{
+		// 현재 부위를 버튼 표시에 맞추는 동기화라 클릭음을 내지 않는다(클릭이었다면 그 소리는 이미 났다)
 		if (bAllSlots) SlotButtonGroup->DeselectAll();
-		else SlotButtonGroup->SelectButtonAtIndex(static_cast<int32>(CurrentSlot));
+		else SlotButtonGroup->SelectButtonAtIndex(static_cast<int32>(CurrentSlot), /*bAllowSound=*/false);
 	}
 	UEmployeeManager* SlotEmployees = GetGameInstance()->GetSubsystem<UEmployeeManager>();
 	for (int32 Index = 0; Index < UE_ARRAY_COUNT(Slots); ++Index)
@@ -870,6 +893,7 @@ void UEmployeeEquipmentWorkspaceWidget::DismissDialog()
 		RevealPresentation = nullptr;
 	}
 	if (Dialog) Dialog->RemoveFromParent();
+	DismissOdds();
 	if (PreviewStage && PreviewStage->IsHeldBy(this)) PreviewStage->ClearEquipmentAppearancePreview();
 	Dialog = nullptr;
 	if (PreviewStage && CurrentView != EEquipmentWorkspaceView::Employee) { PreviewStage->ReleaseShared(this); PreviewEmployeeId = INDEX_NONE; PreviewWarmup = -1.f; }

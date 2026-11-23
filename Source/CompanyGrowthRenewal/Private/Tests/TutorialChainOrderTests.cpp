@@ -1,6 +1,7 @@
 #include "Misc/AutomationTest.h"
 #include "Table/MissionTable.h"
 #include "Table/BuildableCardTable.h"
+#include "Table/BuildingData.h"
 #include "Manager/MissionGuidePhases.h"
 #include "Data/TutorialDerivedMissionRules.h"
 
@@ -40,12 +41,6 @@ namespace
 		Test.TestTrue(TEXT("철거 4초 뒤 완료"), FRules::IsDemolishDone(true, 5.0, 9.0));
 		Test.TestFalse(TEXT("정리된 회사가 없으면 미완"), FRules::IsDemolishDone(false, -1.0, 100.0));
 
-		Test.TestFalse(TEXT("부지 창을 막 열었으면 아직 읽지 않았다"), FRules::ShouldLatchPlotExplain(1.0, 1.5));
-		Test.TestTrue(TEXT("부지 창을 2.5초 이상 열었으면 읽었다"), FRules::ShouldLatchPlotExplain(1.0, 3.5));
-		Test.TestFalse(TEXT("창이 닫혀 있으면 래치하지 않는다"), FRules::ShouldLatchPlotExplain(-1.0, 99.0));
-		Test.TestFalse(TEXT("읽었어도 창이 열려 있으면 미완"), FRules::IsPlotExplainDone(true, true));
-		Test.TestTrue(TEXT("읽고 닫으면 완료"), FRules::IsPlotExplainDone(true, false));
-
 		Test.TestFalse(TEXT("본사 레벨이 모자라면 미완"), FRules::IsHQLevelUpDone(1, 2, -1.0, 0.0));
 		Test.TestFalse(TEXT("레벨업 직후는 축하 연출을 기다린다"), FRules::IsHQLevelUpDone(2, 2, 10.0, 11.0));
 		Test.TestTrue(TEXT("레벨업 2초 뒤 완료"), FRules::IsHQLevelUpDone(2, 2, 10.0, 12.0));
@@ -59,22 +54,14 @@ namespace
 		Test.TestEqual(TEXT("순서 0 이하는 첫 회사로 읽는다"), FRules::ResolveCompanyIndexByOrder(Owned, 0), 2);
 		Test.TestEqual(TEXT("회사가 없으면 INDEX_NONE"), FRules::ResolveCompanyIndexByOrder(TArray<int32>(), 1), static_cast<int32>(INDEX_NONE));
 
-		Test.TestFalse(TEXT("메뉴 설명을 읽기 전에는 미완"), FRules::IsMenuTourDone(false, false));
-		Test.TestFalse(TEXT("메뉴를 읽어도 프롬프트가 열려 있으면 미완"), FRules::IsMenuTourDone(true, true));
-		Test.TestTrue(TEXT("상점 방문 없이 메뉴만 읽고 닫으면 완료"), FRules::IsMenuTourDone(true, false));
+		Test.TestFalse(TEXT("메뉴를 열기 전에는 미완"), FRules::IsMenuTourDone(false, false));
+		Test.TestFalse(TEXT("메뉴를 열었어도 프롬프트가 열려 있으면 미완"), FRules::IsMenuTourDone(true, true));
+		Test.TestTrue(TEXT("메뉴를 한 번 열고 닫으면 완료"), FRules::IsMenuTourDone(true, false));
 
-		const TCHAR* HQLatch = FRules::ResolveIntroLatch(EMissionConditionType::ReachHQLevel, TEXT("HQManage"));
-		Test.TestTrue(TEXT("M29 본사 성장 조건 설명 완료 키"),
-			HQLatch && FCString::Strcmp(HQLatch, TutorialDerivedLatch::HQIntroDone) == 0);
-		const TCHAR* MenuLatch = FRules::ResolveIntroLatch(EMissionConditionType::MenuTour, TEXT("MenuPanel"));
-		Test.TestTrue(TEXT("M33 메뉴 설명 완료 키"),
-			MenuLatch && FCString::Strcmp(MenuLatch, TutorialDerivedLatch::MenuIntroDone) == 0);
-		Test.TestNull(TEXT("상점 설명은 튜토리얼 완료 조건이 아니다"),
-			FRules::ResolveIntroLatch(EMissionConditionType::MenuTour, TEXT("ShopPanel")));
-		Test.TestNull(TEXT("다른 미션의 설명은 래치하지 않는다"),
-			FRules::ResolveIntroLatch(EMissionConditionType::ReachHQLevel, TEXT("MenuPanel")));
-		Test.TestNull(TEXT("본사 설명은 메뉴 투어 래치가 아니다"),
-			FRules::ResolveIntroLatch(EMissionConditionType::MenuTour, TEXT("HQManage")));
+		Test.TestTrue(TEXT("본사 축하 창은 아무 데나 눌러 닫는다"),
+			FRules::IsTapAnywhereStep(EMissionConditionType::ReachHQLevel, HQLevelUpGuide::WatchLevelUp));
+		Test.TestFalse(TEXT("본사 [레벨업]은 그 버튼만 누르게 막는다"),
+			FRules::IsTapAnywhereStep(EMissionConditionType::ReachHQLevel, HQLevelUpGuide::PressLevelUp));
 
 		Test.TestTrue(TEXT("M13 책상 [배치]는 배치 확정 걸음"),
 			FRules::IsPlacementConfirmStep(EMissionConditionType::PlaceSecondDesk, SecondDeskGuide::Confirm));
@@ -107,13 +94,14 @@ namespace
 			FRules::IsPurchaseStep(EMissionConditionType::EnhanceBuildingStat, EnhanceStatGuide::ExitOffice));
 		Test.TestTrue(TEXT("M29 [레벨업]은 구매 걸음 ― 꺼져 있으면 부족 문구"),
 			FRules::IsPurchaseStep(EMissionConditionType::ReachHQLevel, HQLevelUpGuide::PressLevelUp));
-		Test.TestFalse(TEXT("M29 설명·축하 관찰은 구매 걸음이 아니다"),
-			FRules::IsPurchaseStep(EMissionConditionType::ReachHQLevel, HQLevelUpGuide::Explain)
-			|| FRules::IsPurchaseStep(EMissionConditionType::ReachHQLevel, HQLevelUpGuide::WatchLevelUp));
+		Test.TestFalse(TEXT("M29 축하 관찰은 구매 걸음이 아니다"),
+			FRules::IsPurchaseStep(EMissionConditionType::ReachHQLevel, HQLevelUpGuide::WatchLevelUp));
+		Test.TestTrue(TEXT("채용 미션 [빌드업]은 구매 걸음(벽돌) ― 꺼져 있으면 부족 문구"),
+			FRules::IsPurchaseStep(EMissionConditionType::RecruitGoalDiscipline, RecruitDisciplineGuide::PressBuildUp));
 		Test.TestTrue(TEXT("M30 IT 건물 카드는 구매 걸음(벽돌)"),
 			FRules::IsPurchaseStep(EMissionConditionType::BuildIndustry, SecondBuildingGuide::PickBuilding));
 
-		const TArray<FName> Saved = { FName(TutorialDerivedLatch::MenuIntroDone) };
+		const TArray<FName> Saved = { FName(TutorialDerivedLatch::MenuSeen) };
 		Test.TestEqual(TEXT("같은 미션이면 래치 복원"),
 			FRules::ResolveRestoredLatches(TEXT("M33_MenuTour"), TEXT("M33_MenuTour"), true, Saved).Num(), 1);
 		Test.TestEqual(TEXT("다른 미션(점프)이면 래치 버림"),
@@ -144,6 +132,31 @@ bool FCGRTutorialChainOrderTest::RunTest(const FString& Parameters)
 		&& Starter->ConstructionCosts.Num() == 1
 		&& Starter->ConstructionCosts[0].ResourceType == EResourceType::Brick
 		&& Opening->ConditionAmount >= Starter->ConstructionCosts[0].Cost);
+	TestEqual(TEXT("M1 수집 뒤 공장 강화 없이 첫 회사 건설"), Opening->NextMissionID, FName(TEXT("M3_BuildFirstCompany")));
+	TestNull(TEXT("M2 공장 강화 행은 체인뿐 아니라 표에서도 제거"),
+		Missions->FindRow<FMissionTable>(TEXT("M2_UpgradeFactory"), TEXT("TutorialChainOrderTest"), false));
+
+	// 건설비는 해금 레벨 순으로만 오른다(§8.30) ― 표를 손볼 때 앞뒤가 뒤집히면 건설 창 정렬과 성장 곡선이 함께 깨진다
+	const UDataTable* BuildingRows = LoadObject<UDataTable>(nullptr,
+		TEXT("/Game/CompanyGrowth/Table/Building/BuildingDataTable.BuildingDataTable"));
+	if (!TestNotNull(TEXT("빌딩 해금 표"), BuildingRows)) return false;
+	TArray<TPair<int32, int64>> CostByLevel;
+	Buildables->ForeachRow<FBuildableCardTable>(TEXT("TutorialChainOrderTest"),
+		[&CostByLevel, BuildingRows](const FName& BuildableKey, const FBuildableCardTable& Card)
+		{
+			const FBuildingData* Building = BuildingRows->FindRow<FBuildingData>(BuildableKey, TEXT("TutorialChainOrderTest"), false);
+			if (Building && Card.ConstructionCosts.Num() == 1)
+			{
+				CostByLevel.Emplace(Building->RequiredHQLevel, static_cast<int64>(Card.ConstructionCosts[0].Cost));
+			}
+		});
+	CostByLevel.Sort([](const TPair<int32, int64>& A, const TPair<int32, int64>& B) { return A.Key < B.Key; });
+	TestTrue(TEXT("건물 40종 해금 레벨·건설비가 모두 읽힌다"), CostByLevel.Num() == 40);
+	for (int32 CostIndex = 1; CostIndex < CostByLevel.Num(); ++CostIndex)
+	{
+		TestTrue(*FString::Printf(TEXT("해금 Lv%d 건설비가 앞 단계보다 비싸다"), CostByLevel[CostIndex].Key),
+			CostByLevel[CostIndex].Value > CostByLevel[CostIndex - 1].Value);
+	}
 
 	TArray<FName> Chain;
 	TSet<FName> Visited;
@@ -164,37 +177,97 @@ bool FCGRTutorialChainOrderTest::RunTest(const FString& Parameters)
 		MissionID = Row->NextMissionID;
 	}
 
-	TestEqual(TEXT("M1 에서 None 까지 33미션"), Chain.Num(), 33);
+	TestEqual(*FString::Printf(TEXT("M1 에서 None 까지 %d미션"), TutorialMissionChainLength), Chain.Num(), TutorialMissionChainLength);
 	TestEqual(TEXT("DT 행이 전부 체인에 걸려 있다"), Missions->GetRowNames().Num(), Chain.Num());
-	const FName PaintingID(TEXT("M21_PlacePainting"));
-	const FName SecondBuildingID(TEXT("M23_BuildSecond"));
-	const FName SecondDeskID(TEXT("M24_PlaceDeskSecond"));
-	const FName SecondRecruitID(TEXT("M25_RecruitSecond"));
-	const FName SecondLaunchID(TEXT("M26_LaunchSecond"));
+	const FName FirstLaunchID(TEXT("M7_InHouseProject"));
+	const FName FirstAccelerateID(TEXT("M38_AccelerateFirstOperation"));
+	const FName DeskUpgradeID(TEXT("M20_UpgradeDesk"));
 	const FName FirstCompanyGameID(TEXT("M22_LaunchGame2"));
 	const FName AcquisitionID(TEXT("M27_AcquireCompany"));
-	const int32 PaintingIndex = Chain.IndexOfByKey(PaintingID);
-	const int32 BuildingIndex = Chain.IndexOfByKey(SecondBuildingID);
-	const int32 DeskIndex = Chain.IndexOfByKey(SecondDeskID);
-	const int32 RecruitIndex = Chain.IndexOfByKey(SecondRecruitID);
-	const int32 SecondLaunchIndex = Chain.IndexOfByKey(SecondLaunchID);
+	const FName ReinvestID(TEXT("M35_ReinvestFactory"));
+	const int32 FirstLaunchIndex = Chain.IndexOfByKey(FirstLaunchID);
+	const int32 DeskUpgradeIndex = Chain.IndexOfByKey(DeskUpgradeID);
 	const int32 FirstCompanyGameIndex = Chain.IndexOfByKey(FirstCompanyGameID);
-	const int32 AcquisitionIndex = Chain.IndexOfByKey(AcquisitionID);
-	const int32 DerivedGuideStartIndex = Chain.IndexOfByKey(FName(TEXT("M9_RaiseFloor")));
-	TestTrue(TEXT("도출형 가이드 시작 미션 M9가 체인에 있다"), DerivedGuideStartIndex != INDEX_NONE);
-	TestTrue(TEXT("두 번째 회사 건설·책상·채용·출시를 첫 회사 재출시 대기 전에 마친다"),
-		PaintingIndex != INDEX_NONE && BuildingIndex == PaintingIndex + 1
-		&& DeskIndex == BuildingIndex + 1 && RecruitIndex == DeskIndex + 1
-		&& SecondLaunchIndex == RecruitIndex + 1 && FirstCompanyGameIndex == SecondLaunchIndex + 1
-		&& AcquisitionIndex == FirstCompanyGameIndex + 1);
-	const FMissionTable* SecondLaunch = Missions->FindRow<FMissionTable>(SecondLaunchID, TEXT("TutorialChainOrderTest"), false);
+	// 첫 출시 직후 가속으로 운영을 끝내고 번 돈으로 공장을 키워 모은 벽돌로 층을 올린다 ― 회사 자금 강화는 시키지 않고 특성으로
+	TestTrue(TEXT("M7 뒤 첫 운영 가속 → 공장 다시 키우기 → 층 올리기 → 특성 장착"),
+		FirstLaunchIndex != INDEX_NONE
+		&& Chain.IndexOfByKey(FirstAccelerateID) == FirstLaunchIndex + 1
+		&& Chain.IndexOfByKey(ReinvestID) == FirstLaunchIndex + 2
+		&& Chain.IndexOfByKey(FName(TEXT("M9_RaiseFloor"))) == FirstLaunchIndex + 3
+		&& Chain.IndexOfByKey(FName(TEXT("M11_EquipTrait"))) == FirstLaunchIndex + 4);
+	TestFalse(TEXT("회사 자금 강화 미션은 체인에 없다"), Chain.Contains(FName(TEXT("M10_EnhanceCompany"))));
+	// 사무실 장식(그림 걸기)은 성장 목표 G7 이 맡는다 ― 책상 강화 다음 바로 첫 회사의 두 번째 게임
+	TestTrue(TEXT("책상 강화 다음 바로 첫 회사의 두 번째 게임"),
+		DeskUpgradeIndex != INDEX_NONE && FirstCompanyGameIndex == DeskUpgradeIndex + 1);
+	// 두 번째 게임 운영은 가속하지 않는다 ― 도시에서 운영 수익을 짚은 뒤 바로 인수로 이어진다
+	TestTrue(TEXT("M22 다음은 바로 인수"),
+		FirstCompanyGameIndex != INDEX_NONE && Chain.IndexOfByKey(AcquisitionID) == FirstCompanyGameIndex + 1);
+	TestFalse(TEXT("두 번째 운영 가속 미션은 체인에 없다"), Chain.Contains(FName(TEXT("M34_AccelerateOperation"))));
+	// 출석·우편함은 튜토리얼이 끝나면 자동 창으로 뜬다 ― 메뉴 둘러보기 없이 IT 회사 세우기에서 클리어 수령
+	TestEqual(TEXT("클리어 수령은 마지막 IT 회사 세우기"), Chain.Last(), FName(TEXT("M32_BuildIT")));
+	const FMissionTable* FirstLaunch = Missions->FindRow<FMissionTable>(FirstLaunchID, TEXT("TutorialChainOrderTest"), false);
 	const FMissionTable* FirstCompanyGame = Missions->FindRow<FMissionTable>(FirstCompanyGameID, TEXT("TutorialChainOrderTest"), false);
-	if (!TestNotNull(TEXT("두 번째 회사 첫 출시 미션"), SecondLaunch)
-		|| !TestNotNull(TEXT("첫 회사 두 번째 출시 미션"), FirstCompanyGame)) return false;
-	TestTrue(TEXT("두 게임 출시는 서로 다른 회사에서 실제 출시를 요구한다"),
-		SecondLaunch->ConditionType == EMissionConditionType::LaunchGoalProject
-		&& FirstCompanyGame->ConditionType == EMissionConditionType::LaunchGoalProject
-		&& SecondLaunch->TutorialCompanyOrder == 2 && FirstCompanyGame->TutorialCompanyOrder == 1);
+	const FMissionTable* FirstAccelerate = Missions->FindRow<FMissionTable>(FirstAccelerateID, TEXT("TutorialChainOrderTest"), false);
+	if (!TestNotNull(TEXT("첫 출시 미션"), FirstLaunch) || !TestNotNull(TEXT("첫 회사 두 번째 출시 미션"), FirstCompanyGame)
+		|| !TestNotNull(TEXT("첫 운영 가속 미션"), FirstAccelerate)) return false;
+	TestEqual(TEXT("M7 예상치 설명 포함 안내 줄 수"), FirstLaunch->GuideLines.Num(), InHouseGuide::StepCount);
+	TestEqual(TEXT("M7 예상치 설명 포함 멘토 줄 수"), FirstLaunch->MentorLines.Num(), InHouseGuide::StepCount);
+	TestEqual(TEXT("M7 예상치 설명은 한 장"), FirstLaunch->ExplainLines.Num(), 1);
+	if (FirstLaunch->GuideLines.IsValidIndex(InHouseGuide::ExplainExpectations) && FirstLaunch->ExplainLines.IsValidIndex(0))
+		TestEqual(TEXT("M7 설명 문구는 ExplainLines와 일치"), FirstLaunch->GuideLines[InHouseGuide::ExplainExpectations].ToString(), FirstLaunch->ExplainLines[0].ToString());
+	TestTrue(TEXT("두 번째 게임은 첫 회사의 실제 출시를 요구한다"),
+		FirstCompanyGame->ConditionType == EMissionConditionType::LaunchGoalProject && FirstCompanyGame->TutorialCompanyOrder == 1);
+	TestTrue(TEXT("M38 은 운영 마무리 조건"), FirstAccelerate->ConditionType == EMissionConditionType::AccelerateOperation);
+
+	auto CountTickets = [](const FMissionTable& Mission)
+	{
+		int32 Tickets = 0;
+		for (const FMissionReward& Reward : Mission.Rewards)
+		{
+			Tickets += Reward.ItemType == EItemType::AccelerationTicket ? Reward.ItemAmount : 0;
+		}
+		return Tickets;
+	};
+	// 첫 게임 운영은 등급과 상관없이 3분 → 1분 가속권 3장. 그보다 적으면 [모두 사용]이 꺼진다
+	TestTrue(TEXT("M7 보상 가속권으로 첫 운영을 끝까지 가속할 수 있다"), CountTickets(*FirstLaunch) >= 3);
+	const FMissionTable* Reinvest = Missions->FindRow<FMissionTable>(ReinvestID, TEXT("TutorialChainOrderTest"), false);
+	if (!TestNotNull(TEXT("M35 공장 재투자"), Reinvest)) return false;
+	TestTrue(TEXT("M35 는 양수인 벽돌 보유량 목표"), Reinvest->ConditionType == EMissionConditionType::ReinvestFactory
+		&& Reinvest->ConditionAmount > 0);
+
+	// 튜토리얼 끝 보상은 클리어 창 한 번 ― 따로 나가던 첫 장비 상자·환영 선물이 마지막 미션 보상에 들어 있다
+	const FMissionTable* Finale = Missions->FindRow<FMissionTable>(Chain.Last(), TEXT("TutorialChainOrderTest"), false);
+	int32 FinaleEquipmentTickets = 0;
+	int32 FinaleAccelerationTickets = 0;
+	for (const FMissionReward& Reward : Finale ? Finale->Rewards : TArray<FMissionReward>())
+	{
+		FinaleEquipmentTickets += Reward.ItemType == EItemType::EmployeeEquipmentTicketNormal ? Reward.ItemAmount : 0;
+		FinaleAccelerationTickets += Reward.ItemType == EItemType::AccelerationTicket ? Reward.ItemAmount : 0;
+	}
+	TestTrue(TEXT("마지막 미션 보상에 첫 장비 상자와 가속권이 함께 있다"), FinaleEquipmentTickets > 0 && FinaleAccelerationTickets > 0);
+
+	// 뽑기 4종(채용·특성·스킨·장비)은 필수 튜토리얼에서 한 번씩 직접 뽑는다 ― 미션 정리 때 빠지면 안 된다(사용자 지시)
+	TSet<EMissionConditionType> ChainConditions;
+	int32 LaunchMissionCount = 0;
+	for (const FName& ChainMissionID : Chain)
+	{
+		if (const FMissionTable* Row = Missions->FindRow<FMissionTable>(ChainMissionID, TEXT("TutorialChainOrderTest"), false))
+		{
+			ChainConditions.Add(Row->ConditionType);
+			if (Row->ConditionType == EMissionConditionType::LaunchFirstInHouseProject
+				|| Row->ConditionType == EMissionConditionType::LaunchGoalProject)
+			{
+				++LaunchMissionCount;
+				TestTrue(TEXT("필수 출시 목표는 첫 회사의 1·2번째 게임"),
+					Row->RequiredProjectIndex >= 1 && Row->RequiredProjectIndex <= 2);
+			}
+		}
+	}
+	TestEqual(TEXT("필수 튜토리얼의 출시 목표는 두 개"), LaunchMissionCount, 2);
+	TestTrue(TEXT("채용 뽑기 미션이 체인에 있다"), ChainConditions.Contains(EMissionConditionType::RecruitEmployees));
+	TestTrue(TEXT("특성 뽑기 미션이 체인에 있다"), ChainConditions.Contains(EMissionConditionType::EquipFirstTrait));
+	TestTrue(TEXT("스킨 뽑기 미션이 체인에 있다"), ChainConditions.Contains(EMissionConditionType::EquipFirstSkin));
+	TestTrue(TEXT("장비 뽑기 미션이 체인에 있다"), ChainConditions.Contains(EMissionConditionType::EquipFirstEquipment));
 
 	for (int32 ChainIndex = 0; ChainIndex < Chain.Num(); ++ChainIndex)
 	{
@@ -204,19 +277,18 @@ bool FCGRTutorialChainOrderTest::RunTest(const FString& Parameters)
 			continue;
 		}
 		const FString Label = Chain[ChainIndex].ToString();
-		const bool bShouldManualClaim = Chain[ChainIndex] == TEXT("M8_CollectRevenue")
-			|| Chain[ChainIndex] == TEXT("M33_MenuTour");
-		TestTrue(*FString::Printf(TEXT("%s 수동 수령은 M8·M33 만"), *Label), Row->bManualClaim == bShouldManualClaim);
-		// 공장 강화(M2)는 돈이 귀한 M1 직후에 둔다 — 첫 수익 보상 뒤에는 비용이 하찮아진다
-		const bool bShouldDerived = Chain[ChainIndex] == TEXT("M2_UpgradeFactory")
-			|| (DerivedGuideStartIndex != INDEX_NONE && ChainIndex >= DerivedGuideStartIndex);
-		TestTrue(*FString::Printf(TEXT("%s 도출형은 M2·M9 이후"), *Label), Row->bDerivedGuide == bShouldDerived);
-		// 두 번째 회사 채우기(M24 책상·M25 채용·M26 첫 게임)만 두 번째 회사를 다룬다
-		const bool bSecondCompany = Chain[ChainIndex] == SecondDeskID
-			|| Chain[ChainIndex] == SecondRecruitID || Chain[ChainIndex] == SecondLaunchID;
-		TestEqual(*FString::Printf(TEXT("%s 대상 회사 순서"), *Label), Row->TutorialCompanyOrder, bSecondCompany ? 2 : 1);
-		const ECompanyType ExpectedIndustry = Chain[ChainIndex] == SecondBuildingID ? ECompanyType::Game
-			: Chain[ChainIndex] == TEXT("M32_BuildIT") ? ECompanyType::IT : ECompanyType::None;
+		const bool bShouldManualClaim = Chain[ChainIndex] == TEXT("M32_BuildIT");
+		TestTrue(*FString::Printf(TEXT("%s 수동 수령은 마지막 M32 만"), *Label), Row->bManualClaim == bShouldManualClaim);
+		// 오프닝(M1·M3~M7)만 페이즈 안내, 나머지는 화면 상태로 걸음을 구한다
+		static const TSet<FName> PhaseGuided = {
+			TEXT("M1_CollectBricks"), TEXT("M3_BuildFirstCompany"), TEXT("M4_EnterOffice"), TEXT("M5_PlaceDesk"),
+			TEXT("M6_FirstRecruit"), TEXT("M7_InHouseProject")
+		};
+		TestTrue(*FString::Printf(TEXT("%s 도출형 여부"), *Label), Row->bDerivedGuide == !PhaseGuided.Contains(Chain[ChainIndex]));
+		TestEqual(*FString::Printf(TEXT("%s 대상 회사는 첫 회사"), *Label), Row->TutorialCompanyOrder, 1);
+		TestTrue(*FString::Printf(TEXT("%s 사무실 장식은 튜토리얼 밖(성장 목표)"), *Label),
+			Row->ConditionType != EMissionConditionType::PlaceFirstPainting);
+		const ECompanyType ExpectedIndustry = Chain[ChainIndex] == TEXT("M32_BuildIT") ? ECompanyType::IT : ECompanyType::None;
 		TestTrue(*FString::Printf(TEXT("%s 건설 산업 지정"), *Label), Row->RequiredIndustry == ExpectedIndustry);
 		if (!Row->bDerivedGuide)
 		{

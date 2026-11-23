@@ -8,7 +8,7 @@
 #include "UI/Panel/InGameLayerWidget.h"
 #include "Utils/FWidgetAnimationUtils.h"
 
-void UBrickCollectWidget::InitCollect(const FVector2D& InStartPos, const FVector2D& InTargetPos, UCanvasPanelSlot* InSlot, int32 InCollectAmount, float InBurstDelayExtra, bool bInIsLastOfBatch, int32 InBatchTotal, float InLandSoundVolume)
+void UBrickCollectWidget::InitCollect(const FVector2D& InStartPos, const FVector2D& InTargetPos, UCanvasPanelSlot* InSlot, int32 InCollectAmount, float InBurstDelayExtra, bool bInIsLastOfBatch, int32 InBatchTotal)
 {
     Pos = InStartPos;
     TargetPos = InTargetPos;
@@ -17,7 +17,6 @@ void UBrickCollectWidget::InitCollect(const FVector2D& InStartPos, const FVector
     BurstDelayExtra = InBurstDelayExtra;
     bIsLastOfBatch = bInIsLastOfBatch;
     BatchTotal = InBatchTotal;
-    LandSoundVolume = InLandSoundVolume;
 
     // 수직(-Y) 기준 콘 내 랜덤 방향으로 분출
     const float ConeRad = FMath::DegreesToRadians(FMath::FRandRange(-BurstConeHalfAngleDeg, BurstConeHalfAngleDeg));
@@ -36,6 +35,26 @@ void UBrickCollectWidget::InitCollect(const FVector2D& InStartPos, const FVector
     SetRenderTransformPivot(FVector2D(0.5f, 0.5f));
     SetRenderTransformAngle(CurrentAngle);
     SetRenderScale(FVector2D(SpawnStartScale, SpawnStartScale));
+}
+
+void UBrickCollectWidget::NativeDestruct()
+{
+    // 도착 전에 위젯이 해체되면(레벨 전환·HUD 해제) 비행 중이던 생산분을 여기서 한 번 정산한다.
+    // CanvasSlot 을 비워 두면 같은 인스턴스가 다시 구성돼도 Tick 이 도착 정산을 반복하지 않는다.
+    if (CanvasSlot)
+    {
+        CanvasSlot = nullptr;
+        if (UGameInstance* GI = GetGameInstance())
+        {
+            if (UResourceItemManager* RMgr = GI->GetSubsystem<UResourceItemManager>())
+            {
+                RMgr->CollectFactoryBricks(CollectAmount);
+            }
+        }
+        SetVisibility(ESlateVisibility::Collapsed);
+    }
+
+    Super::NativeDestruct();
 }
 
 void UBrickCollectWidget::NativeTick(const FGeometry& MyGeometry, float DeltaSeconds)
@@ -123,7 +142,7 @@ void UBrickCollectWidget::FinishCollect()
                 // "+N" 팝업은 배치 합계로 마지막 도착 시 1회 (아이콘별 스팸 금지)
                 if (bIsLastOfBatch)
                 {
-                    InGame->PlayBrickCollectionFeedback(BatchTotal, LandSoundVolume);
+                    InGame->PlayBrickCollectionFeedback(BatchTotal);
                 }
             }
         }

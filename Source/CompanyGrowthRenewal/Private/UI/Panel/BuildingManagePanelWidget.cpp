@@ -89,6 +89,34 @@ void UBuildingManagePanelWidget::NativeOnActivated()
 			PC->GoToUIMode();
 			UE_LOG(LogTemp, Log, TEXT("[BuildingManagePanelWidget] NativeOnActivated - Restored to UI mode"));
 		}
+		if (UResourceItemManager* ResourceMgr = GameInstance->GetSubsystem<UResourceItemManager>())
+		{
+			ResourceMgr->OnResourceChanged.RemoveAll(this);
+			ResourceMgr->OnResourceChanged.AddWeakLambda(this, [this](EResourceType ResourceType, int64 AvailableAmount)
+			{
+				for (const TPair<EBuildingEnhancementType, UUpgradeSlot*>& SlotPair : DynamicSlots)
+				{
+					if (UUpgradeSlot* UpgradeSlot = SlotPair.Value)
+					{
+						if (UCostActionButtonWidget* UpgradeButton = UpgradeSlot->GetUpgradeButton())
+						{
+							UpgradeButton->RefreshAffordability(ResourceType, AvailableAmount);
+						}
+					}
+				}
+			});
+			for (const TPair<EBuildingEnhancementType, UUpgradeSlot*>& ActivationSlotPair : DynamicSlots)
+			{
+				if (UUpgradeSlot* ActivationSlot = ActivationSlotPair.Value)
+				{
+					if (UCostActionButtonWidget* ActiveCostButton = ActivationSlot->GetUpgradeButton())
+					{
+						const EResourceType CostResource = ActiveCostButton->GetCurrentCostResource();
+						ActiveCostButton->RefreshAffordability(CostResource, ResourceMgr->GetResourceAmount(CostResource));
+					}
+				}
+			}
+		}
 	}
 
 	// 비활성화 때 해제한 가림 고스트를 복귀 시 되살린다 — 카메라는 건드리지 않는다(프레이밍은 이미 맞다)
@@ -306,16 +334,16 @@ void UBuildingManagePanelWidget::NativeDestruct()
 			OpMgr->OnOperationCompleted.RemoveAll(this);
 			OpMgr->OnExpectedRevenueChanged.RemoveAll(this);
 		}
+		if (UResourceItemManager* ResourceMgr = GI->GetSubsystem<UResourceItemManager>())
+		{
+			ResourceMgr->OnResourceChanged.RemoveAll(this);
+		}
 
 		// 특성 매니저 델리게이트 해제
 		if (UBuildingTraitManagerSubsystem* TraitMgr = GI->GetSubsystem<UBuildingTraitManagerSubsystem>())
 		{
 			TraitMgr->OnTraitSlotChanged.RemoveAll(this);
 			TraitMgr->OnTraitSlotUnlocked.RemoveAll(this);
-		}
-
-		if (USaveLoadManager* SaveMgr = GI->GetSubsystem<USaveLoadManager>())
-		{
 		}
 
 		if (UMissionManagerSubsystem* MissionMgr = GI->GetSubsystem<UMissionManagerSubsystem>())
@@ -366,11 +394,19 @@ void UBuildingManagePanelWidget::NativeDestruct()
 		PanelCloseButton->OnCloseClicked.RemoveAll(this);
 	}
 
-	// TabButtonGroup 정리
-	if (TabButtonGroup)
+	// 풀 재사용 때 NativeConstruct 가 새 그룹에 같은 버튼을 넣으므로 옛 그룹을 비운다.
+	// 선택 필수인 채로 비우면 엔진이 남은 버튼을 재선택하므로 먼저 푼다
+	auto ReleaseGroup = [this](UCommonButtonGroupBase*& Group)
 	{
-		TabButtonGroup->OnSelectedButtonBaseChanged.RemoveAll(this);
-	}
+		if (!Group) return;
+		Group->OnSelectedButtonBaseChanged.RemoveAll(this);
+		Group->SetSelectionRequired(false);
+		Group->RemoveAll();
+		Group = nullptr;
+	};
+	ReleaseGroup(TabButtonGroup);
+	ReleaseGroup(SkinSubTabGroup);
+	ReleaseGroup(TraitSortGroup);
 
 	// SkinSubTabGroup 정리 (각 버튼의 OnPressed 람다는 WeakLambda 패턴 아니므로 명시적 해제 필요)
 	if (ExteriorBtn) { ExteriorBtn->OnPressed().RemoveAll(this); }
@@ -506,7 +542,7 @@ void UBuildingManagePanelWidget::HandlePanelIntroFinished()
 
 bool UBuildingManagePanelWidget::NativeOnHandleBackAction()
 {
-	if (!CGBackNav::IsTopWindow(*this)) return false;
+	if (!CGBackNav::IsTopWindow(*this)) return CGBackNav::ForwardToTopWindow(*this);
 
 	// 안쪽부터: 열린 특성 상세의 X → 없으면 패널 자신의 닫기 수단(루트 처리기와 같은 경로)
 	UWidget* Press = (IsTraitDetailOpen() && TraitDetailPopup)
@@ -522,7 +558,16 @@ bool UBuildingManagePanelWidget::NativeOnHandleBackAction()
 void UBuildingManagePanelWidget::NativeOnDeactivated()
 {
 	Super::NativeOnDeactivated();
+	// 누른 채 다른 창이 위에 열리면 Released 가 안 와서 가려진 채로 강화가 계속된다
+	StopEnhancementHold();
 	bCameraFocusPending = false;
+	if (UGameInstance* PanelGameInstance = GetGameInstance())
+	{
+		if (UResourceItemManager* ResourceMgr = PanelGameInstance->GetSubsystem<UResourceItemManager>())
+		{
+			ResourceMgr->OnResourceChanged.RemoveAll(this);
+		}
+	}
 
 	// 인트로는 뷰포트 오버레이라 스택이 안 거둬간다 — RemoveFromParent → NativeDestruct 가 복구 신호를 쏜다
 	if (GetWorld())
@@ -663,6 +708,13 @@ void UBuildingManagePanelWidget::SetTargetBuilding(ABuildingBaseActor* Building,
 	{
 		ContentSwitcher->SetActiveWidgetIndex(TabIndex);
 	}
+	// 이미 선택된 탭을 다시 고르면 그룹이 알리지 않아 SwitchToTab 이 돌지 않는다 —
+	// 지난 세션이 다른 탭에서 끝났으면 강화 전용 배율 선택기가 접힌 채 남으므로 여기서 탭에 맞춘다
+	if (BulkModeSelector)
+	{
+		BulkModeSelector->SetVisibility(ResolvedTab == EBuildingManageTab::Enhancement
+			? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
+	}
 }
 
 void UBuildingManagePanelWidget::OnCloseButtonClicked()
@@ -750,15 +802,6 @@ void UBuildingManagePanelWidget::OnTabSelectionChanged(UCommonButtonBase* Select
 	UE_LOG(LogTemp, Log, TEXT("[BuildingManagePanelWidget] Tab selection changed to index %d"), ButtonIndex);
 
 	SwitchToTab(NewTab);
-
-	// M11 EquipFirstTrait — 특성 탭 진입 시 OpenTraitTab→UnlockSlot 페이즈 전이
-	if (NewTab == EBuildingManageTab::Trait)
-	{
-		if (UMissionManagerSubsystem* M = GetGameInstance()->GetSubsystem<UMissionManagerSubsystem>())
-		{
-			M->NotifyTraitTabOpened();
-		}
-	}
 }
 
 void UBuildingManagePanelWidget::SwitchToTab(EBuildingManageTab NewTab)
@@ -960,11 +1003,8 @@ void UBuildingManagePanelWidget::RebuildTraitCardList()
 	TraitCardContainer->ClearChildren();
 	SpawnedTraitCards.Reset();
 
-	// 위젯 클래스 로드 (DT_WidgetClass에 UIE_TraitCard_QtyBelow 등록 필요)
-	// 일단은 ConstructorHelpers 패턴 우회 위해 EWidgetType 미정 — WBP 디자이너 카드 첫 인스턴스로부터 클래스 추출
-	// 임시: SoftClassPath 로드. 추후 EWidgetType::TraitCardQtyBelow 추가.
-	UClass* CardClass = LoadClass<UTraitCardSlotWidget>(nullptr,
-		TEXT("/Game/CompanyGrowth/UI/Elements/Cards/UIE_TraitCard_QtyBelow.UIE_TraitCard_QtyBelow_C"));
+	// 카드 클래스 = DT_WidgetClass 의 TraitCard 행(UIE_TraitCard_QtyBelow)
+	const TSubclassOf<UUserWidget> CardClass = TableMgr->GetWidgetClass(EWidgetType::TraitCard);
 	if (!CardClass)
 	{
 		UE_LOG(LogTemp, Warning, TEXT("[BuildingManagePanelWidget] UIE_TraitCard_QtyBelow 클래스 로드 실패"));
@@ -1319,8 +1359,8 @@ void UBuildingManagePanelWidget::EnsureTraitDetailPopup()
 	// 정상 경로 = 트리 정적 배치. 아래 생성은 paste 소실 폴백.
 	if (!TraitDetailPopup)
 	{
-		UClass* PopupClass = LoadClass<UTraitDetailPopupWidget>(nullptr,
-			TEXT("/Game/CompanyGrowth/UI/Elements/Building/UIE_TraitDetailPopup.UIE_TraitDetailPopup_C"));
+		UClass* PopupClass = TSoftClassPtr<UTraitDetailPopupWidget>(FSoftObjectPath(
+			TEXT("/Game/CompanyGrowth/UI/Elements/Building/UIE_TraitDetailPopup.UIE_TraitDetailPopup_C"))).LoadSynchronous();
 		if (!PopupClass)
 		{
 			UE_LOG(LogTemp, Warning, TEXT("[BuildingManagePanelWidget] UIE_TraitDetailPopup 클래스 로드 실패"));
@@ -2553,7 +2593,7 @@ UWidget* UBuildingManagePanelWidget::GetBuildingFloorUpgradeButtonWidget() const
 	return nullptr;
 }
 
-UWidget* UBuildingManagePanelWidget::GetFirstAffordableStatEnhanceButtonWidget() const
+UWidget* UBuildingManagePanelWidget::GetFirstAffordableStatEnhanceButtonWidget(bool bIncludeShort) const
 {
 	if (!IsEnhancementTabActive() || !TargetBuilding) return nullptr;
 	UGameInstance* GameInstance = GetGameInstance();
@@ -2561,11 +2601,14 @@ UWidget* UBuildingManagePanelWidget::GetFirstAffordableStatEnhanceButtonWidget()
 	const UResourceItemManager* ResMgr = GameInstance ? GameInstance->GetSubsystem<UResourceItemManager>() : nullptr;
 	if (!TableMgr || !ResMgr) return nullptr;
 
+	UCostActionButtonWidget* FirstShort = nullptr;
 	// 화면 순서(DT SortOrder)로 훑는다 — DynamicSlots 는 TMap 이라 순회 순서가 화면과 같다는 보장이 없다
 	for (const FBuildingEnhancementDefinition& Def : TableMgr->GetEnhancementsForCompanyType(TargetBuilding->GetCompanyType()))
 	{
 		const EBuildingEnhancementType Type = Def.EnhancementType;
+		// 금고용량은 처음 배울 강화가 아니다 — 안내는 인재육성·마케팅파워 쪽을 짚는다
 		if (Type == EBuildingEnhancementType::BuildingFloor
+			|| Type == EBuildingEnhancementType::VaultCapacity
 			|| LockedEnhancementTypes.Contains(Type)
 			|| !IsEnhancementInteractionAllowed(Type))
 		{
@@ -2581,8 +2624,12 @@ UWidget* UBuildingManagePanelWidget::GetFirstAffordableStatEnhanceButtonWidget()
 		{
 			return UpgradeButton;
 		}
+		if (!FirstShort)
+		{
+			FirstShort = UpgradeButton;
+		}
 	}
-	return nullptr;
+	return bIncludeShort ? FirstShort : nullptr;
 }
 
 UWidget* UBuildingManagePanelWidget::GetEquippableTraitCardWidget(FName PreferredTraitID) const
@@ -2657,21 +2704,7 @@ void UBuildingManagePanelWidget::OnEnterOfficeButtonClicked()
 		UE_LOG(LogTemp, Error, TEXT("[BuildingManagePanelWidget] GameInstance is null"));
 		return;
 	}
-	if (GameInstance->IsLevelTransitionActive()) return;
-
-	// 현재 관리 중인 건물 저장
-	GameInstance->SetCurrentManagedBuilding(TargetBuilding);
-	GameInstance->SetOfficeMode(EOfficeMode::Normal);
-
-	UE_LOG(LogTemp, Warning, TEXT("[BuildingManagePanelWidget] *** SAVING TO GAMEINSTANCE ***"));
-	UE_LOG(LogTemp, Warning, TEXT("[BuildingManagePanelWidget] TargetBuilding: %s"), *TargetBuilding->GetName());
-	UE_LOG(LogTemp, Warning, TEXT("[BuildingManagePanelWidget] TargetBuilding BuildingIndex: %d"), TargetBuilding->GetBuildingIndex());
-	UE_LOG(LogTemp, Warning, TEXT("[BuildingManagePanelWidget] TargetBuilding Address: %p"), TargetBuilding);
-
-	UE_LOG(LogTemp, Warning, TEXT("[BuildingManagePanelWidget] Transitioning to Office scene (Normal mode)"));
-
-	// 오피스 씬으로 전환 (TransitionToLevel 사용해서 MapType 설정)
-	GameInstance->TransitionToLevel(TEXT("OfficeMap"));
+	GameInstance->EnterOffice(TargetBuilding);
 }
 
 // ========== 좌측 패널 건물 정보 ==========
@@ -2787,6 +2820,15 @@ void UBuildingManagePanelWidget::UpdateProjectStatus()
 		else if (OpMgr && OpMgr->HasPendingReport(TargetBuilding->GetBuildingIndex()))
 		{
 			ProjectStatusText->SetText(FText::FromString(TEXT("프로젝트 완료")));
+		}
+		else if (OpMgr && OpMgr->IsRerunActive(TargetBuilding->GetBuildingIndex()))
+		{
+			// 재출시 중 ― 운영 중과 같은 「이름 / 남은 시간」 형식
+			const FBestLaunchRecord* Rerun = OpMgr->GetBestLaunchRecord(TargetBuilding->GetBuildingIndex());
+			const int32 Left = FMath::CeilToInt(OpMgr->GetRerunRemainingSeconds(TargetBuilding->GetBuildingIndex()));
+			ProjectStatusText->SetText(FText::Format(NSLOCTEXT("Building", "RerunStatus", "재출시 · {0}\n{1} 남음"),
+				FText::FromString(Rerun ? Rerun->ProjectName : FString()),
+				FText::FromString(FString::Printf(TEXT("%02d:%02d"), Left / 60, Left % 60))));
 		}
 		else
 		{

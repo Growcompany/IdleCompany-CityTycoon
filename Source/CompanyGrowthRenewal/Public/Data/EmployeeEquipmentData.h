@@ -122,5 +122,4 @@ struct FEmployeeEquipmentState
     UPROPERTY(SaveGame) bool bStarterClaimed = false;
     UPROPERTY(SaveGame) FEmployeeEquipmentRuntimeData RuntimeData;
     UPROPERTY(SaveGame) TMap<FGuid, FEmployeeEquipmentOperationReceipt> CompletedOperations;
-    UPROPERTY(SaveGame) TArray<FGuid> UnseenResultIds;
 };
