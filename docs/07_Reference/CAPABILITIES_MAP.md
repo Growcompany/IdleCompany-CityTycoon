@@ -193,17 +193,6 @@ Unified placement system for buildings, workstations, floor/wall decorations. Dr
 | `void StopDragging()` | Clear drag flag |
 | `bool IsDraggingPlacement() const` | Check if currently in drag-move phase |
 
-### UWallPlacementHandler
-Dedicated wall surface placement handler. Converts touch screen coords to wall plane, validates wall bounds, manages preview actor, no building/grid support (DecorActor only).
-파일: `Public/Player/Components/WallPlacementHandler.h`
-
-| API | 용도 |
-|---|---|
-| `void StartPlacement(TSubclassOf<ADecorationActor> DecorationClass, EWallSide WallSide)` | Activate wall placement mode for a decoration class on a specific wall |
-| `void EndPlacement()` | Deactivate wall placement mode and destroy preview |
-| `bool IsPlacing() const` | Check if wall placement is currently active |
-| `void SetupPlayerInputComponent(UInputComponent* PlayerInputComponent)` | Bind touch/drag input actions for wall placement |
-
 ### UInputTypeManager
 Platform input type detection (KeyMouse/Touch/GamePad). Static utility for branching UI/input logic by platform.
 파일: `Private/Player/InputTypeManager.h`
@@ -369,8 +358,6 @@ Base class for all interactable entities (buildings, facilities, factories). Man
 | `void PlayWobble()` | Play wiggle/shake animation when entity is clicked. |
 | `void EndWooble()` | Stop wobble animation immediately. |
 | `UMeshComponent* GetMainMeshComponent() const` | Get primary mesh component for rendering and collision. |
-| `void CalcTemporaryDistanceFromLocation(FVector InLocation)` | Cache squared distance for sorting (temp use in placement/selection). |
-| `float GetDistSquared() const` | Retrieve cached squared distance for sorting entities. |
 
 ### ABuildingBaseActor
 Main building entity with floors, skins, lighting, employees, and enhancement system. Handles building placement, upgrade, and management UI.
@@ -630,8 +617,6 @@ Office decoration entity (wall/floor/furniture). Manages mesh placement, unlock 
 |---|---|
 | `void SetDecorationMesh(UStaticMesh* NewMesh)` | Set or replace decoration mesh; recalcs box extent. |
 | `void RecalcBoxExtent()` | Recalculate collision box to fit mesh bounds. |
-| `bool CanPlaceOnSurface(EDecorationSurface Surface) const` | Check if decoration can be placed on surface type (wall/floor). |
-| `bool IsUnlocked(int32 CurrentLevel) const` | Check if decoration is unlocked at current building level. |
 | `EDecorationSurface GetAllowedSurface() const` | Get allowed placement surface (wall/floor/both). |
 | `EDecorationCategory GetCategory() const` | Get decoration category (wall/floor/furniture). |
 
@@ -663,6 +648,7 @@ Central DataTable repository and accessor for all game tables (UI widgets, build
 | `FResourceInfo GetResourceInfo(EResourceType ResourceType, bool& bOutSuccess) const` | Fetch resource icon, name, color metadata by type |
 | `FProjectData GetGameProjectData(int32 ProjectIndex, bool& bOutSuccess) const` | Get project (task) metadata by stage index |
 | `FProjectData GetProjectData(ECompanyType CompanyType, int32 ProjectIndex, bool& bOutSuccess) const` | Cross-industry project lookup (used by TradeOrder, WorldMap) |
+| `const TArray<FProjectData>& GetProjectsByCompanyTypeRef(ECompanyType CompanyType) const` | 업종별 프로젝트 목록(ProjectIndex 오름차순)을 복사 없이 참조로 반환 — 초기화 때 정렬 캐시. 매 프레임 판정 같은 C++ 핫 경로용(BP 는 값 반환 `GetProjectsByCompanyType`) |
 | `TArray<FBuildingEnhancementDefinition> GetEnhancementsForCompanyType(ECompanyType CompanyType) const` | Get all enhancement slot definitions (icons, names, limits) for a company type, sorted by SortOrder |
 | `bool GetBuildingTraitData(FName TraitID, FBuildingTraitTableRow& OutRow) const` | Fetch building trait metadata by ID (gacha pool, category, rarity) |
 | `TArray<FBuildingTraitTableRow> GetBuildingTraitsByRarity(ELootBoxRarity Rarity) const` | Get gacha pool by rarity tier for pull randomization |
@@ -691,7 +677,7 @@ Central DataTable repository and accessor for all game tables (UI widgets, build
 
 | API | 용도 |
 |---|---|
-| `EBuildingTraitTarget GetTargetForCategory(EBuildingTraitCategory)` | 분야 → 주대상 단일 진실원천 (19:19 1:1) |
+| `EBuildingTraitTarget GetTargetForCategory(EBuildingTraitCategory)` | 분야 → 주대상 단일 진실원천 (현행 15:15 1:1) |
 | `FText GetTraitTargetDisplayName(EBuildingTraitTarget)` | 대상 표시명. ⚠ `UEnum::GetDisplayNameTextByValue` 금지(패키징에서 식별자로 떨어짐) |
 | `ETraitTargetPolarity GetTraitTargetPolarity(EBuildingTraitTarget)` | 증가형/감소형. 값은 항상 양수로 저장하고 방향은 대상이 소유 |
 | `ETraitTargetUnit GetTraitTargetUnit(EBuildingTraitTarget)` | % / %p / 개 |
@@ -702,9 +688,9 @@ Central DataTable repository and accessor for all game tables (UI widgets, build
 | API | 용도 |
 |---|---|
 | `float GetAggregatedTraitPercent(int32 BuildingIndex, EBuildingTraitTarget)` | 장착+세트+오라+메타 전체 집계 |
-| `float GetTraitFactor(int32 BuildingIndex, EBuildingTraitTarget)` | `1 + Pct/100`. ⚠ FlatCount 대상(HRPower/ProductionCount)엔 쓰지 말 것 |
-| `float GetRawTraitPercent(int32 BuildingIndex, EBuildingTraitTarget)` | 장착+세트만. AuraPower/MetaAmplify 구할 때 (재귀 차단용) |
-| `float GetCompanyWideTraitPercent(EBuildingTraitTarget)` | 전 건물 최댓값. TradeValue 전용(항구가 건물 인자를 못 받음) |
+| `float GetTraitFactor(int32 BuildingIndex, EBuildingTraitTarget)` | `1 + Pct/100`. HRPower는 일반 채용 확률 분포의 입력값으로 직접 쓰고, ProductionEfficiency의 제조 포인트 비용은 이 배율로 나눈다 |
+| `float GetRawTraitPercent(int32 BuildingIndex, EBuildingTraitTarget)` | 장착+세트만. MetaAmplify 집계의 재귀 차단용 |
+| `float GetCompanyWideTraitPercent(EBuildingTraitTarget)` | 전 건물 최댓값. TradeValue 전용이며 Money에만 적용(항구가 건물 인자를 못 받음) |
 | `void InvalidateTraitCache()` | 슬롯 구성 변경 시 raw 집계 캐시 폐기 |
 | `bool IsFullyInitialized() const` | Check if all tables are loaded and cached (gate UI initialization) |
 | `FMissionTable GetMissionData(FName MissionID, bool& bOutSuccess) const` | 미션 체인 행 조회 (DT_Mission, RowName = MissionID) |
@@ -721,7 +707,7 @@ Central UI state and widget lifecycle manager (layer stacks, dialogs, notificati
 | `void CreateInGameLayerWidget()` | Create and register MainMap HUD (called once per level) |
 | `void ShowNotification(const FText& Message, float Duration=3.0f, ENotificationType Type=Normal)` | Display toast message with auto-color by type (Normal/Success/Error/Warning) |
 | `void ShowFundsToast(int64 Delta, float Duration=2.0f)` | 수익 수령 전용 컴팩트 토스트. `DT_Resource[Money]` 아이콘·색 + `FormatFundsAmount(Delta, true)`를 사용하며 아이콘 실패 시 숫자만 유지, 별도 알림음 없음 |
-| `void ShowRewardToast(const TArray<FMissionReward>& Rewards, const FText& Title, bool bShowTitle)` | `EWidgetType::RewardToast`로 비차단 보상 카드 토스트를 생성. `bShowTitle=true`면 `Title`과 아이콘+`xN`을 함께 표시하고, false면 제목을 접는다 |
+| `void ShowRewardToast(const TArray<FMissionReward>& Rewards, const FText& Title, bool bShowTitle)` | `EWidgetType::RewardToast`로 비차단 보상 카드 토스트를 생성. `bShowTitle=true`면 `Title`과 아이콘+`xN`을 함께 표시하고, false면 제목을 접는다. 움직임은 「A 펼침」(`RewardToastMotionMath.h`). 개발 확인 = 콘솔 `CGR.RewardToast.Preview [개수] [제목 1/0]`(지급 없음) |
 | `UConfirmCancelWidget* ShowConfirmDialog(const FText& Title, const FText& Message, FSimpleDelegate OnConfirm, FSimpleDelegate OnCancel=FSimpleDelegate())` | Show modal dialog with C++ callback binding (dual-button, async) |
 | `UConfirmCancelWidget* ShowAlertDialog(const FText& Title, const FText& Message, FSimpleDelegate OnConfirm=FSimpleDelegate())` | Show OK-only modal dialog (blocking, single callback) |
 | `void ShowColoredNotification(const FText& Message, float Duration, FLinearColor TextColor)` | Display toast with custom RGB (rarity color, score rank, etc.) |
@@ -731,6 +717,7 @@ Central UI state and widget lifecycle manager (layer stacks, dialogs, notificati
 | `void CloseCurrentDialog()` | Force-dismiss active confirm/alert modal |
 | `UInGameLayerWidget* GetInGameLayer() const` | Access MainMap HUD for widget binding or dynamic panel show/hide |
 | `UOfficeLayerWidget* GetOfficeLayer() const` | Access OfficeMap HUD for panel toggle, UI updates during building management |
+| `void SpawnTapRing(const FVector2D& AbsolutePosition)` | 월드를 누른 지점에 탭 링(D안) 1회. 지금 떠 있는 도시/사무실 레이어의 `UTapRingWidget` 에 그린다. 인자 = Slate 절대좌표(뷰포트 물리픽셀 금지) `[2026-11-19]` |
 | `void ClearAllUI()` | Destroy all active UI widgets on level transition |
 | `FOnUIInitialized OnInitializeSuccess` | Delegate: fired when Base UI (canvas, layers, containers) are fully created |
 | `FOnUIResourceChanged OnUIResourceChanged` | Delegate: fired when ResourceItemManager changes (Type, NewValue) ??UI widgets subscribe |
@@ -809,7 +796,6 @@ Employee lifecycle: hire, fire, assign to buildings, track stats, enhance, portr
 
 | API | 용도 |
 |---|---|
-| `bool HireEmployee(EEmployeeDepartment Department, int32 EnhancementLevel=0)` | Create new intern-level employee (randomized appearance, name, stats by dept) |
 | `bool HireEmployeeFromCard(const FEmployeeInstance& CardData, int32 BuildingIndex)` | Hire from gacha result (preserves appearance, potential, additional options) |
 | `bool FireEmployee(int32 EmployeeInstanceID)` | Terminate and unassign employee (frees chair, removes from building) |
 | `TArray<FEmployeeInstance> GetAllEmployees() const` | Iterate all hired employees across all buildings |
@@ -866,6 +852,7 @@ Player resource currency management (Money, Brick, Cash, etc.) with auto-save an
 | `bool HasResource(EResourceType Type, int64 Amount) const` | Check if player has at least Amount (used by purchase gates) |
 | `bool CanAffordCosts(const TArray<FConstructionCost>& Costs, EResourceType& OutMissingType) const` | Multi-resource purchase gate: true if all costs affordable, else false + first missing type (toast via GetResourceInfo().DisplayName). Used by build/placement gates |
 | `void StoreResource(EResourceType Type, int64 Amount, bool bShouldSave=true, bool bShouldBroadcast=true)` | Add resources. 피날레 원자 커밋은 save/broadcast를 모두 끄고 디스크 저장 성공 뒤 변경 이벤트를 공개한다 |
+| `void StoreRevenue(int64 Amount, ...)` / `RecordRevenue(int64)` / `RecordRevenue(FGameSaveData&, int64)` | **사업 매출** Money 지급(+누적 매출·랭킹 주간 누산 기록) / 기록만. 보상·환급·치트 Money 는 `StoreResource`(매출 아님). 분류 = DECISION_RECORDS 11차 |
 | `void SpendResource(EResourceType Type, int64 Amount, bool bShouldSave=true)` | Remove resources (cost, penalty) ??does not check balance, caller gates |
 | `bool ExtractResource(EResourceType Type, int64 Requested, int64& Withdrawn, bool bShouldSave=true)` | Withdraw up to Requested (partial allowed, returns actual); false if Type unavailable |
 | `const TMap<EResourceType, int64>& GetAllResources() const` | Bulk resource snapshot for save serialization |
@@ -901,6 +888,9 @@ Game persistence layer: serialize/deserialize all subsystem data, building/HQ/ti
 | `FOnOfflineGainsApplied OnOfflineGainsApplied` | Delegate: (TotalGained, OfflineSeconds) fired after CalculateOfflineGains (A6 modal trigger) |
 
 ### USoundManagerSubsystem
+
+- `UCGGameInstance::RefreshMusicForCurrentMap()` — 현재 맵·실제 개발 상태에 맞춰 기존 BGM을 갱신한다. 오피스 개발/최초 제품 연구도 기존 산업별 사무실 BGM을 사용하고 스카이라인은 `Skyline`이다. 도시 오프닝 활성 중 메인 BGM은 무음이며 종료 후 DT 페이드인으로 복구한다. 같은 음악이 재생 중이면 재시작하지 않는다. `FMusicTable.VolumeMultiplier`는 시작·볼륨 설정 변경에 모두 적용한다(2026-10-26).
+- 에디터 `CGR.Audio.MergeRows <Music|GameSFX> <프로젝트 상대 CSV> <쉼표로 구분한 행 목록>` — 기존 오디오 DT 객체의 지정 행만 병합한다. 미저장 표·PIE·누락/중복 행·로드 불가 음원은 거부한다. 호출자가 전체 행 비교 후 선택 저장한다. `Tools/ProjectAudio/import_audio.py` 참고(2026-10-26).
 Audio playback and mixing: UI sounds, SFX, music, volume control, settings persistence
 파일: `Public/Manager/SoundManagerSubsystem.h`
 
@@ -933,6 +923,8 @@ Building and entity spawning at runtime (from save data or player placement)
 | `AInteractableBaseActor* SpawnBuilding(const FInteractableInfo& InteractableInfo, const FBuildingEntitySaveData* LoadData=nullptr)` | Instantiate building actor from table metadata + optional save state (restore on load) |
 | `AInteractableBaseActor* SpawnNewBuilding(const FInteractableInfo& InteractableInfo, bool bIsNewlyPlaced=false)` | Create fresh building with default state (player placement, first time construction) |
 | `ACityPlotActor* GetSpawnedPlotById(FName PlotId) const` | 런타임 PlotId로 도시 부지 Actor 조회 |
+| `void GetConnectedOwnedPlotRectangles(FName SeedPlotId, TArray<FBox2D>& OutRectangles, TArray<FName>* OutPlotIds = nullptr) const` | 앵커에서 변으로 연결된 소유 부지의 실제 월드 XY 직사각형을 수집. 건물 프리뷰·보행·조경의 공통 대상 집합 |
+| `bool IsFootprintOnOwnedPlots(const FVector2D& Center, const FVector2D& HalfExtent) const` | 후보 건물 footprint 전체가 연결 소유 부지의 합집합에 덮이는지 검사. 내부 경계 횡단 허용, 미소유지·도로 틈·L자 홈 거부 |
 | `AVacantPlotDressingManager* GetVacantPlotDressingManager() const` | 월드당 하나인 동적 빈 부지 HISM 매니저 조회 |
 
 ### AVacantPlotDressingManager
@@ -1009,7 +1001,8 @@ Gacha/recruitment system: pull, pity, mileage, office seat tracking, gacha resul
 | `int32 GetMileagePoints() const` | Get mileage score (accumulated from all gacha pulls, 200pt ??Legendary exchange) |
 | `bool ExchangeMileage(int32 BuildingIndex, FGachaResultData& OutResult)` | Spend 200 mileage for guaranteed Legendary (same hire path as gacha) |
 | `bool SpendMileage(int32 Points, bool bShouldSave=true)` | Deduct arbitrary mileage (shop mileage-tab purchases); false if insufficient |
-| `int32 GetHRPower(int32 BuildingIndex) const` | Sum all HR staff enhancement levels in building (boosts gacha rarity rates) |
+| `int32 GetHRPower(int32 BuildingIndex) const` | 건물 HR 직원 강화 레벨과 HRPower 트레이트 합산. 일반 채용 등급 확률 보간에 사용 |
+| `FRecruitmentHRPowerBreakdown GetHRPowerBreakdown(int32 BuildingIndex) const` | 실제 HR 집계의 EmployeePower·TraitPower와 GetTotalPower(). 채용 확률 UI의 출처 표시/특성 미적용 비교에 사용하며 GetHRPower도 같은 집계를 재사용 |
 | `int32 GetOfficeTotalSeats(int32 BuildingIndex)` | Get max workstation capacity for building (from WorkstationManager) |
 | `int32 GetOfficeOccupiedSeats(int32 BuildingIndex)` | Get current staff count in building |
 | `bool HasAvailableSeat(int32 BuildingIndex)` | Check if building has free chair (gates hiring) |
@@ -1028,7 +1021,10 @@ Shop purchase/limit/reset backend (DT_ShopItem driven; daily/weekly local-time r
 
 | API | 용도 |
 |---|---|
-| `bool PurchaseItem(FName RowName)` | Buy a DT_ShopItem row: limit+currency validation, deduct (Money/Diamond/Mileage), grant via ItemInventoryManager, consolidated save |
+| `bool PurchaseItem(FName RowName)` | **로컬 경제 전용** 동기 구매: limit+currency validation, deduct (Money/Diamond/Mileage), grant via ItemInventoryManager, consolidated save. 서버 경제에서는 false + Error 로그 |
+| `bool RequestPurchase(FName RowName, FName& OutRejectCode)` | **서버 경제** 비동기 구매(`POST /shop/purchase`, 장비권 행 포함). 저널 동기 저장 후 전송. false = 미전송(`OutRejectCode` = `CloudErr::*`, `NAME_None` = 앞 구매 미확정) (2026-11-08) |
+| `FOnShopPurchaseCompleted OnPurchaseCompleted` | 서버 구매 결과 `FShopPurchaseOutcome{RowName,bOk,bPending,bReplayed,Code,Granted,SpentCurrency,SpentAmount,RemainingCount}`. 미확정 첫 실패 `bPending` 1회 + 확정 시 1회 |
+| `bool IsPurchasePending() const` / `IsRowPurchasePending(Row)` | 확정 전 서버 구매 유무(한 번에 1건) ― 카드 잠금용 |
 | `bool CanAfford(FName RowName) const` | Check currency sufficiency for a shop row (UI affordability tint) |
 | `int32 GetRemainingCount(FName RowName) const` | Remaining purchases this cycle (-1 = unlimited, 0 = sold out) |
 | `bool ManualResetDaily()` | Diamond 50 instant daily-limit reset |
@@ -1036,8 +1032,23 @@ Shop purchase/limit/reset backend (DT_ShopItem driven; daily/weekly local-time r
 | `FTimespan GetTimeUntilDailyReset() const` | Countdown to next local midnight (shop info line) |
 | `FOnShopStockChanged OnShopStockChanged` | Delegate: fired on purchase/reset (card state refresh) |
 
+쓰기 영구 거절(2026-11-11): `UCloudEconomySubsystem::IsWriteForbidden()` — 이 계정의 서버 쓰기가 403 FORBIDDEN 으로 거절된 상태인가(경제 밖 쓰기 경로가 보내기 전에 확인). 응답 판정 = `IsWriteForbiddenResponse(HttpStatus, Code)`, 잠금 = `NotifyWriteForbidden(Source)`. 쓰기 응답 공용 관문(2026-11-16) = `NotifyPermanentWriteRejection(HttpStatus, Code, Source)`(403 `ACCOUNT_BANNED` → 인증 정지 잠금, 403 `FORBIDDEN` → 쓰기 잠금, 순수 분류 `ClassifyWriteRejection`). 미확정 지출·소모 opId 재사용 규칙(세이브 `UnresolvedEconomyOps`) = `BuildSpendReuseKey` / `BuildConsumeReuseKey` / `ClaimUnresolvedOp` / `RecordUnresolvedOutcome` / `PruneExpiredUnresolvedOps` / `ResolveResentResultForCaller`(순수, `RequestSpend`·`RequestConsume` 이 내부에서 사용). 지출 재사용 범위 = `RequestSpend(..., ReuseScope)`(키에만 붙음, 2026-11-17). 미확정 조회 = `ResumeUnresolvedStatusChecks`(경제 준비 시 자동). 경제 요청 진행 중 = `HasEconomyRequestInFlight()`(방문 진입 게이트 `URankingManagerSubsystem::ShouldDeferVisitForEconomy`). 아이템 해금 = `UTableManagerSubsystem::IsItemUnlocked` / `GetItemUnlockData`(행 전제 아이템 = `ItemUnlockRules::RequiresUnlockRow`), 상점 탭 전체 행 = `GetAllShopItemRowsForTab`(진열 필터 없음).
+
+경제 시각 검증 조회(2026-11-11): `UGameClockSubsystem::IsEconomyTimeUnverifiedFor(GI)` · `IsOfflineGapUnsettledFor(GI)`, `UPlayerSessionSubsystem::IsOfflineGainsPending()` — 서버 시각·오프라인 공백이 아직 정산되지 않았는가(이때 새로 시작한 라인·주문은 동기 때 드러난 공백을 받지 않게 표시). 오피스 이탈 차단 = `UOfficeStageProgressManager::BlockOfficeExitWhileRetryPending(WorldContext)`(`TransitionToLevel` 이 호출).
+
+16차(2026-11-17) 재사용 API: 보상 굴림+서버 출처 지급 = `FRewardGrant::CommitRolled` / `ToClaimRoll`, `ULaunchLootManagerSubsystem::RollLoot`(지급 없음) / `GrantLoot(Rewards, Source, bSave)` / `GetRollCount` / `GetItemQuantityRange`, 출처 키 = `CloudRewardSource::Launch·Acquire·HQLevel·Capacity·Trip·Train·Skyline·EquipmentStarter·EquipmentDismantle`. 레벨 전환 성공 여부 = `UCGGameInstance::TryTransitionToLevel`, 방문 자리 비움 = `IsAwayOnVisit` · `USaveLoadManager::SettleVisitAwayGains`. 상점 행 해금 = `UTableManagerSubsystem::IsShopRowUnlocked` / `UShopManagerSubsystem::IsRowUnlocked`.
+
+Firebase 인증(3-E 2026-11-18): `UFirebaseAuthSubsystem::SignIn` / `LinkOrSwitchGoogle` / `ConfirmSwitch` / `CancelPendingSwitch` / `IsSwitchInProgress` / `RequestDisplayNameChange` / `GetDisplayName` / `GetAccountKind` / `GetPid` / `IsGoogleSignInSupported`, 방송 `OnAuthReady(bool)` · `OnProfileChanged` · `OnGoogleLinked`. 토큰 저장 = `FAuthTokenStore`, 실패 분류·전환 판정 순수 규칙 = `FAuthRules`. 세이브 귀속 = `USaveLoadManager::ConfirmOwnerForSession` / `GetConfirmedOwnerPid` / `StageRestoreBytes` / `SetAccountSwitchFrozen`.
+
+3-F(2026-11-18): 클라우드 세이브 = `UCloudSaveSubsystem::GetBackupStatus` / `RequestUploadNow` / `ResolveConflict` / `ReofferConflict` / `HasUsableBackup`, 순수 규칙 `FCloudSaveRules`. 인증 화면 API = `UFirebaseAuthSubsystem::RequestAccountDeletion` / `BeginCloudRestore` / `SetNoticePresenter` · `ClearNoticePresenter` · `ResolveNotice` · `GetActiveNotice` / `GetConnectionState` / `ShouldOfferGoogleLinkBanner`, 이름 사전 검사 `FAuthRules::PrecheckDisplayName`. 계정 상태 → 표시 = `FAccountUIRules`(시각 표기 `FormatClockTime`), 안내 창 표시자 = `UUIManagerSubsystem::EnsureAccountNoticePresenter`.
+
+쿠폰(2026-11-08): `UCloudEconomySubsystem::RequestCouponRedeem(const FString& RawCode, FOnCouponRedeemed Done)` → `FCouponRedeemOutcome{bOk, Code, Message, NormalizedCode, Campaign, Rewards, bReplayed}` 정확히 1회. 온라인이면 경제 모드 무관(로컬 경제는 rewards 를 기기 지급), 오프라인은 요청 없이 거절. 중복 제출 = `IsActionPending(UCloudEconomySubsystem::CouponActionKey())`. 코드 정규화 = `FCloudCommerceRules::NormalizeCouponCode`.
+랭킹 점수(2026-11-08): `URankingManagerSubsystem::ReportToServer(bool bForce)`(`POST /ranking/report`, 저널·60초 가드) · `AccumulateWeeklyRevenue(int64)`(누산만). PlayFab 통계 직접 쓰기 없음. 프로필 미러(아이콘 등)도 이 보고가 싣는다 ― 프로필 변경 = `ReportToServer(true)`.
+랭킹 읽기·도시(2026-11-09, 2단계): `FetchLeaderboard(Tab)` → `GET /ranking/top` → `OnLeaderboardLoaded(Tab, Entries)`(탭 = 응답 board) · `GetLeaderboardBuiltAt(Tab)`(보드 생성 unix초, 0=숨김) · `FetchOwnRank(Tab)` → `GET /ranking/around?radius=0` → `OnOwnRankLoaded(Tab, bRanked, Rank, Score)` · `FetchCitySnapshot(Pid)` → `GET /city/{pid}` · `UploadCitySnapshot()`(커밋마다 호출, 외형 서명 정책 `FRankingReadRules::DecideCitySnapshotUpload`). 순수 규칙 = `Data/RankingReadRules.h`(건물 상한 `MaxCitySnapshotBuildings` = 서버와 같은 값). 방문 스폰·프리뷰 공용 상한 = `FRankingReadRules::ClampVisitBodyModuleCopies`(층 128)·`ClampVisitBuildingScale`(0.01~10).
+세션·오프라인 초(2026-11-09, 2단계): `UPlayerSessionSubsystem` ― `Open(ESessionOpenKind::Resume)`(포그라운드 복귀, tick 잠금) · `OnOfflineGainsRequested(float)`(오프라인 정산 단일 공급원) · `GetOfflineGainsIntervalEndUtc()` · `OfflineCapSeconds` · `BroadcastLocalOfflineSeconds(float)`(개발 로컬 모드). 부팅 start·저널 리플레이·600초 tick 은 서브시스템이 스스로 한다. 순수 규칙 = `Data/PlayerSessionRules.h`.
+
 ### UWorldMapManager
-World map production system: mines, factories, raw materials, refined products, orders, auto-assign
+World map finished-product warehouse (completed products, grades, sale value). 원자재·에너지·정제유·광산·라인·자동 배정 경로는 2026-11-09 삭제(완성품 창고만 남음)
 파일: `Public/Manager/WorldMapManager.h`
 
 | API | 용도 |
@@ -1067,7 +1078,6 @@ World map production system: mines, factories, raw materials, refined products, 
 | `void EnqueueProductionOrder(const FProductionOrder& Order)` | Add order to production queue (ProductionOrderManager calls; WorldMapManager assigns to factories) |
 | `TArray<FProductionOrder> GetPendingOrders() const` | Get current queue snapshot (UI pending list, debug) |
 | **`int32 UProductionOrderManager::GetMaxProducible(const FProductionOrder&, EResourceType& OutBottleneck, bool& bOutMaterialBound) const`** | **How many units can actually be made** = `min(RemainingQuantity, min over materials of floor(Have / PerUnit))`. Ties broken by the tighter real ratio so a material that unblocks with one more unit is not named as the cap. Returns 0 when not even one is possible; recipe missing = fail-closed 0. **Line capacity is NOT included** — a line is a start gate, not a quantity cap |
-| `bool TryAutoAssignForCountry(ECountryType Country)` | Auto-fill factory lines from queue if auto-assign enabled (called each Tick) |
 | `void AddProduct(FIntPoint ProductKey, int64 Qty, EQualityGrade Grade, bool bShouldSave=true)` | Add finished product to warehouse (factory completion, purchases) with broadcast |
 | `bool ConsumeProduct(FIntPoint ProductKey, int64 Qty, bool bShouldSave=true)` | Remove product (sale, market order consumption); no balance check |
 | `int64 GetProductAmount(FIntPoint ProductKey) const` | Query quantity of specific product (CompanyType, ProjectIndex key) |
@@ -1075,11 +1085,6 @@ World map production system: mines, factories, raw materials, refined products, 
 | `TArray<FIntPoint> GetAllProductKeys() const` | Get all (CompanyType, ProjectIndex) in warehouse (UI inventory list) |
 | `int64 GetTotalWarehouseValue() const` | Sum all products by sale price (left panel networth display) |
 | `void DebugSeedRandomProducts(int32 NumSlots=24, int64 MinQty=100, int64 MaxQty=8000)` | Populate warehouse with random products for testing (auto-call if empty on modal enter) |
-| `ECountryType GetPrimaryCountryForMaterial(ERawMaterialType Mat) const` | Get major source country for material (resource panel ??country jump) |
-| `FOnMaterialChanged OnMaterialChanged` | Delegate: (Mat, NewAmount) fired on material add/consume (UI counter, storage warning) |
-| `FOnEnergyChanged OnEnergyChanged` | Delegate: (NewEnergy) fired on energy change (UI counter, boost unavailable state) |
-| `FOnRefinedOilChanged OnRefinedOilChanged` | Delegate: (NewOil) fired on refined oil change |
-| `FOnFactoryUnitCompleted OnFactoryUnitCompleted` | Delegate: (Country, LineIndex, ProductKey) fired on factory completion (anim, product add) |
 | `FOnProductAdded OnProductAdded` | Delegate: (ProductKey, NewAmount) fired on product warehouse add (UI inventory update) |
 
 ### UCGGameInstance
@@ -1151,6 +1156,7 @@ Global utility function library for number formatting, coordinate helpers, and r
 | `FText FormatExactNumber(int64 Value)` | Return full number with comma grouping (for tooltip detail view) |
 | `FText FormatDurationKorean(double Seconds)` | Korean duration text ("52초" / "11분 40초" / "2시간 5분"), two largest units, ceil. **New standard for time display** — widget-local FormatDuration copies are legacy |
 | `FText FormatEstimateDurationKorean(double Seconds)` | Estimate/forecast duration — rounds first (10s under 10min / 1min under 1hr / 10min above) then FormatDurationKorean. Use when the number is a projection, not a countdown |
+| `FText FormatProbabilityPercent(float Percent)` / `FString FormatProbabilityNumber(float Percent)` | C++ only. **Single source for every probability display** — >=10% 1 decimal, >=1% 2, <1% 3 (RoundHalfFromZero, trailing zeros removed), <=0 → 「―」(U+2015). Number variant = no % sign |
 | `FVector SteppedPosition(const FVector& position)` | Snap world position to 200-unit grid (building grid alignment) |
 | `FString GenerateRandomStringWithSeed(int32 Length)` | Generate random alphanumeric string of specified length |
 
@@ -1288,6 +1294,7 @@ Generic resource display (icon + abbreviate amount); supports fraction mode, aff
 |---|---|
 | `void SetResourceType(EResourceType type, bool bUseTypeColor = true)` | Change resource type and apply auto-coloring |
 | `void SetValue(int64 amount)` | Update resource amount; auto-abbreviates per ENumberAbbrevStyle |
+| `void SetOwnedValue(int64 amount)` | [확정 2026-10-29] 지갑 보유량을 기존 갱신·연출 경로로 전달한다. 보유 자금은 칸 폭과 무관하게 버림 한국식 축약을 쓰며 이후 값 갱신·무연출 갱신·카운트업에도 유지한다. 비용·다른 재화의 기존 정책은 유지한다. |
 | `void SetValueWithMax(int64 current, int64 max)` | Set amount and max (shows as fraction if bShowAsFraction=true) |
 | `void SetCanAfford(bool bInCanAfford)` | Tint red if cannot afford (false) or normal color (true) |
 | `FVector2D GetCachedIconScreenPos() const` | Get screen position of icon for coin flyout animation origin |
@@ -1407,7 +1414,6 @@ Manage stage/project progression, simultaneous task scoring (Planning/Developmen
 | API | 용도 |
 |---|---|
 | `void SelectProject(const FProjectData& ProjectData, int32 ProjectNumber, int32 StageNumber = 1)` | Select project for display without starting timer |
-| `void StartNewStage(const FProjectData& ProjectData, int32 ProjectNumber, int32 StageNumber = 1)` | Begin new stage with timer and employee mode change |
 | `void EndCurrentStage()` | Force terminate current stage |
 | `void StartSimultaneousTimer(bool bShowEffect = false)` | Start 15-second simultaneous task timer for 3 categories |
 | `void StopTimer()` | Pause/stop current timer |
@@ -1472,6 +1478,13 @@ Manage launched project revenue generation, warehouse accumulation, fatigue/stam
 | `FOperationData* GetOperationByIndex(int32 OperationIndex)` | Find operation pointer by index (returns nullptr if invalid) |
 | `bool GetOperationByBuildingID_BP(int32 BuildingID, FOperationData& OutData)` | Blueprint-safe query operation by building ID |
 | `bool GetOperationByIndex_BP(int32 OperationIndex, FOperationData& OutData)` | Blueprint-safe query operation by index |
+| `UTableManagerSubsystem::IsItemUnlocked(EItemType)` | 본사 레벨로 잠긴 아이템인지 판정(`DT_MenuUnlock` 의 아이템 이름 행). 상점 진열이 쓴다. 보상 지급은 막지 않는다 |
+| `bool CanUseRerunTicket(int32 BuildingID, FText& OutReason) const` | 재운영권을 쓸 수 있는가(본사 레벨 해금·출시 기록·운영 없음·보유). 못 쓰면 이유 문구 |
+| `void RequestUseRerunTicket(int32 BuildingID, FOnRerunTicketUsed Done)` | 재운영권 1장 소모 + 요청 시점 최고 출시작 운영 시간 충전. 로컬은 한 스냅샷으로 차감·충전하고, 서버 경제는 저널을 먼저 저장한 뒤 `/item/consume` 성공·리플레이에서 충전·저널 제거를 한 스냅샷으로 확정 |
+| `void ResumePendingServerReruns()` | 서버 경제에서 미확정 재운영 저널을 원래 `opId`로 재전송 |
+| `bool IsRerunActive(int32 BuildingID) const` | 재운영 수익을 내는 중인가(남은 재운영 시간 있음·운영 없음·그 사무실에서 개발 중 아님) |
+| `float GetRerunRatePerSecond(int32 BuildingID) const` | 재운영 초당 수익(핫타임 제외). 오프라인 정산도 이 값을 쓴다 |
+| `const FBestLaunchRecord* GetBestLaunchRecord(int32 BuildingID) const` | 재운영 기준이 되는 최고 출시 기록(이름·번호·등급·초당 평균). 없으면 nullptr |
 | `bool HasActiveOperation(int32 BuildingID) const` | Check if building has any running operation |
 | `bool IsPlayerInOffice(int32 BuildingID) const` | Check if player is currently in specific office |
 | `int32 GetActiveOperationCount() const` | Get total count of running operations |
@@ -1498,6 +1511,8 @@ Manage batch production lines per country with upgrades (speed, automation, qual
 | `bool UpgradeLevelUp(ECountryType Country, EWorldFactoryUpgradeType UpgradeType)` | Increase upgrade level (checks cost, applies multipliers) |
 | `int32 GetMaxLines(ECountryType Country) const` | Query max production lines (from LineExpansion upgrade) |
 | `float GetSpeedMultiplier(ECountryType Country) const` | Query production speed multiplier from upgrades |
+| `float GetSpecialtySpeedMultiplier(ECountryType Country, ECompanyType CompanyType, int32 ProductIndex) const` | 레시피 특화 국가와 일치할 때 국가 DT의 속도 배율, 그 외1 |
+| `float GetProductSpeedMultiplier(ECountryType Country, ECompanyType CompanyType, int32 ProductIndex) const` | 자동화×제품 특화 영구 속도. 생산 시작/예상 시간 공용, 홀드 제외 |
 | `float GetRewardMultiplier(ECountryType Country) const` | Query output quantity multiplier from quality/automation upgrades |
 | `int64 GetVaultCapacity(ECountryType Country) const` | Query vault storage capacity from StorageExpansion upgrade |
 | `float GetInstantFinishDiscount(ECountryType Country) const` | Query cost discount for instant finish (RushProduction) |
@@ -1512,48 +1527,17 @@ Manage batch production lines per country with upgrades (speed, automation, qual
 | `FOnWorldFactoryUpgradeChanged OnUpgradeChanged` | Delegate: upgrade level changed (Country, UpgradeType, NewLevel) |
 
 ### UWorldMapManager
-Global hub for raw materials, energy, refined oil, mining, factory line assignment, production orders, finished goods inventory (GameInstanceSubsystem)
+World map finished-product warehouse (completed products, grades, sale value). 원자재·에너지·정제유·광산·라인·자동 배정 경로는 2026-11-09 삭제(완성품 창고만 남음)
 파일: `Public/Manager/WorldMapManager.h`
 
 | API | 용도 |
 |---|---|
-| `void AddMaterial(ERawMaterialType Mat, int64 Amount, bool bShouldSave = true)` | Add raw material to global inventory |
-| `bool ConsumeMaterial(ERawMaterialType Mat, int64 Amount, bool bShouldSave = true)` | Consume raw material (checks availability) |
-| `bool HasMaterials(const FProductRecipeTable& Recipe, int32 Units = 1) const` | Check if recipe materials available without consuming |
-| `bool TryConsumeRecipe(const FProductRecipeTable& Recipe, int32 Units = 1, bool bShouldSave = true)` | Consume all recipe materials atomically |
-| `int64 GetMaterialAmount(ERawMaterialType Mat) const` | Query raw material inventory amount |
-| `void AddEnergy(int64 Amount, bool bShouldSave = true)` | Add energy to global pool |
-| `bool ConsumeEnergy(int64 Amount, bool bShouldSave = true)` | Consume energy (checks availability) |
-| `int64 GetEnergy() const` | Query current energy amount |
-| `void AddRefinedOil(int64 Amount, bool bShouldSave = true)` | Add refined oil to inventory |
-| `int64 GetRefinedOil() const` | Query refined oil inventory |
-| `bool StartMiningBoost(ECountryType Country, ERawMaterialType Mat)` | Activate boost for mine (speed/reward) |
-| `bool UpgradeMine(ECountryType Country, ERawMaterialType Mat)` | Upgrade mine facility (check cost, apply multipliers) |
-| `FMiningFacility GetMine(ECountryType Country, ERawMaterialType Mat) const` | Query single mine state |
-| `TArray<FMiningFacility> GetMinesInCountry(ECountryType Country) const` | Get all mines in country |
-| `int64 CollectMine(ECountryType Country, ERawMaterialType Mat)` | Claim stored resources from mine |
-| `bool ConstructMine(ECountryType Country, ERawMaterialType Mat)` | Build mine at Lv.1 (first time setup) |
-| `bool AssignLineAssignment(ECountryType Country, int32 LineIndex, ECompanyType CompanyType, int32 ProjectIndex, int32 OrderId, int32 Quantity, EQualityGrade Grade)` | Assign production order to factory line |
-| `bool ClearLine(ECountryType Country, int32 LineIndex)` | Unassign and clear production line |
-| `bool StartFactoryBoost(ECountryType Country, int32 LineIndex)` | Activate boost for factory line |
-| `FFactoryLine GetLine(ECountryType Country, int32 LineIndex) const` | Query single factory line state |
-| `TArray<FFactoryLine> GetFactoryLines(ECountryType Country) const` | Get all factory lines in country |
-| `void SetAutoAssign(ECountryType Country, bool bEnable)` | Enable/disable automatic order assignment |
-| `bool IsAutoAssignEnabled(ECountryType Country) const` | Query auto-assign state |
-| `void EnqueueProductionOrder(const FProductionOrder& Order)` | Queue production order for assignment |
-| `TArray<FProductionOrder> GetPendingOrders() const` | Get queued orders awaiting assignment |
-| `bool TryAutoAssignForCountry(ECountryType Country)` | Attempt automatic order-to-line assignment |
 | `void AddProduct(FIntPoint ProductKey, int64 Qty, EQualityGrade Grade, bool bShouldSave = true)` | Add finished goods to global inventory |
 | `bool ConsumeProduct(FIntPoint ProductKey, int64 Qty, bool bShouldSave = true)` | Consume finished goods (check availability) |
 | `int64 GetProductAmount(FIntPoint ProductKey) const` | Query finished goods quantity |
 | `EQualityGrade GetProductGrade(FIntPoint ProductKey) const` | Query quality grade of stored product |
 | `TArray<FIntPoint> GetAllProductKeys() const` | Get all finished goods types in inventory |
 | `int64 GetTotalWarehouseValue() const` | Calculate total market value of all stored goods |
-| `ECountryType GetPrimaryCountryForMaterial(ERawMaterialType Mat) const` | Find country with highest mining output for material |
-| `FOnMaterialChanged OnMaterialChanged` | Delegate: raw material inventory updated (Material, Amount) |
-| `FOnEnergyChanged OnEnergyChanged` | Delegate: energy inventory updated (Amount) |
-| `FOnRefinedOilChanged OnRefinedOilChanged` | Delegate: refined oil updated (Amount) |
-| `FOnFactoryUnitCompleted OnFactoryUnitCompleted` | Delegate: factory line finished (Country, LineIndex, ProductKey) |
 | `FOnProductAdded OnProductAdded` | Delegate: finished goods added (ProductKey, Amount) |
 | `FOnProductConsumed OnProductConsumed` | Delegate: finished goods consumed (ProductKey, Amount) |
 
@@ -1564,8 +1548,9 @@ Manage country-specific continuous mining with upgrades (rate, storage, line exp
 | API | 용도 |
 |---|---|
 | `void EnsureCountryLines(ECountryType Country)` | Initialize country's mine data structure |
-| `bool CreateMineLine(ECountryType Country, EResourceType Resource, int64 OverrideMaxStorage = 0)` | Activate new resource line in country (checks max lines, duplicates) |
-| `TArray<EResourceType> GetAvailableResources(ECountryType Country) const` | Get unactivated resources available for pickup |
+| `bool CreateMineLine(ECountryType Country, EResourceType Resource)` | 국가 자원 풀·최대9라인·고정 설치비를 검사하고 영구 자동 채광 라인 추가. 동일 자원 반복 설치 허용, 한도는 현재 국가 창고 강화 값 |
+| `int64 GetCreateLineCost(EResourceType Resource) const` | 선택창 표시와 설치 차감에 공통으로 쓰는 고정 설치비. `DT_Resource.BasePrice`이며 저장 강화와 독립적 |
+| `TArray<EResourceType> GetAvailableResources(ECountryType Country) const` | 빈 슬롯에 새로 설치할 수 있는 국가 자원 목록. 이미 설치된 자원도 포함 |
 | `TArray<ECountryType> GetActiveCountries() const` | Get all countries with mining operations |
 | `TArray<FMineLineState> GetActiveLines(ECountryType Country) const` | Get all active mining lines in country |
 | `bool GetLineState(ECountryType Country, EResourceType Resource, FMineLineState& OutState) const` | Query line state with lazy progress calculation |
@@ -1679,15 +1664,9 @@ Office decoration placement (walls, floors, furniture) with DataTable-driven gam
 |---|---|
 | `void SetDecorationMesh(UStaticMesh* NewMesh)` | Apply mesh to decoration |
 | `void RecalcBoxExtent()` | Update collision box to match mesh bounds |
-| `bool CanPlaceOnSurface(EDecorationSurface Surface) const` | Check if decoration can be placed on surface type |
-| `bool IsUnlocked(int32 CurrentLevel) const` | Check if unlocked at player's building level |
 | `EDecorationSurface GetAllowedSurface() const` | Get allowed surface type (wall/floor/grid) |
 | `EDecorationCategory GetCategory() const` | Get decoration category |
 | `FName DecorationCardTableRowName` | DataTable row for gameplay data |
-| `FText DecorationName` | Display name (cached from DataTable) |
-| `FText Description` | Description (cached from DataTable) |
-| `int32 Price` | Purchase price (cached from DataTable) |
-| `int32 UnlockLevel` | Required building level (cached from DataTable) |
 
 ### AOfficeInterior
 Office space geometry management with tile-based expansion, NavMesh bounds, floor tiling system

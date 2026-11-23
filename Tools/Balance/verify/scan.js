@@ -13,9 +13,8 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { runWorld, PROJECTS_PER_TIER, INDUSTRY } = require('../sim/world.js');
+const { runWorld } = require('../sim/world.js');
 const { quantiles } = require('../sim/run.js');
-const { loadValues } = require('../sim/values.js');
 
 const DEFAULT_VALUES = path.resolve(__dirname, '..', 'out', 'values.json');
 const DEFAULT_TMP = path.resolve(__dirname, '..', 'out', 'tmp');
@@ -38,7 +37,6 @@ const KNOBS = {
   'offline.progressRate': d => ({ 'offline.progressRate': 1 + d }),
   'emp.idleIncomeScale': d => ({ 'emp.idleIncomeScale': 1 + d }),
   // DT 파생 노브 — values 키가 아니라 DT 컬럼을 직접 스케일한다.
-  devCostCoef: d => ({ 'dt:DT_Project_Game.DevelopmentCost': 1 + d }),
   reqCurve: d => Object.fromEntries(REQ_SCORE_COLUMNS.map(c => [`dt:DT_Project_Game.${c}`, 1 + d])),
 };
 
@@ -105,17 +103,6 @@ function hashOf(obj) {
   return crypto.createHash('sha1').update(JSON.stringify(obj)).digest('hex').slice(0, 10);
 }
 
-// 티어 밴드 끝 행(= 그 티어에서 가장 비싼 프로젝트)의 개발비.
-// world.js 의 nextDevCost() 가 reserve 기준으로 쓰는 바로 그 행이라, "이 티어를 굴리려면 얼마가 필요한가"의
-// 시뮬 내부 기준과 일치한다. 밴드 행이 없으면(DT 결손) null → 호출자가 폴백을 쓴다.
-function tierBandDevCost(values, tier, industry = INDUSTRY) {
-  let rows;
-  try { rows = values.dt(`DT_Project_${industry}`); } catch { return null; }
-  const end = tier * PROJECTS_PER_TIER;
-  const row = rows.find(r => r.ProjectIndex === end);
-  return row && Number.isFinite(row.DevelopmentCost) ? row.DevelopmentCost : null;
-}
-
 // ── 통계 헬퍼 ───────────────────────────────────────────────────────────────
 function median(arr) {
   const s = arr.filter(Number.isFinite).slice().sort((a, b) => a - b);
@@ -129,7 +116,7 @@ function maxAbs(list) {
 // 시드 노이즈 상쇄 — 같은 시드끼리 짝지어 상대차를 낸다.
 // ⚠ 대표값은 **평균**이다. 인앱시간은 세션(7.5분) 단위로 양자화돼 있어, 노브 효과가 세션 1개
 // 미만이면 과반 시드의 페어드 차가 정확히 0 이 되고 중앙값이 0 으로 고정된다(사각지대).
-// 2026-08-02 실측: devCostCoef +20% 는 시드 1000 에서 89→91세션(+2.2%)인데 중앙값은 0.0% 였다
+// 2026-08-02 실측: 당시 Money 유출 노브 +20% 가 시드 1000 에서 89→91세션(+2.2%)인데 중앙값은 0.0% 였다
 // — 중앙값만 보면 살아있는 노브를 죽은 노브로 오판한다. 중앙값은 median 필드로 함께 남긴다.
 function pairedDiff(baseBySeed, varBySeed, sel, completedOnly) {
   const diffs = [];
@@ -151,8 +138,7 @@ function relOrAbs(base, v) {
   return base > 0 ? (v - base) / base : v - base;
 }
 
-// values = 그 런 집합이 실제로 쓴 Values(패치본이면 패치본) — 소프트락 Money 기준선 산출용.
-function summarize(results, { values = null } = {}) {
+function summarize(results) {
   const valid = results.filter(r => !r.invalid);
   const done = valid.filter(r => r.endState.completed);
   const bySeed = new Map();
@@ -163,7 +149,7 @@ function summarize(results, { values = null } = {}) {
   let softlocked = 0, inflating = 0;
   let sample = null;
   for (const r of valid) {
-    const s = detectSoftlock(r, { values });
+    const s = detectSoftlock(r);
     if (s.softlocked) {
       softlocked++;
       const c = s.cause || 'Unknown';
@@ -211,7 +197,7 @@ function sensitivityScan({
     seed, profile, valuesPath: vp, calibPath, untilTier, maxCalendarDays,
   }));
 
-  const base = summarize(runSet(valuesPath), { values: loadValues(valuesPath) });
+  const base = summarize(runSet(valuesPath));
   tick('baseline');
 
   const rows = [];
@@ -222,9 +208,7 @@ function sensitivityScan({
       overrideValues(valuesPath, knobPatches(knob, delta), dest);
       let stats;
       try {
-        // 패치본 values 로 판정한다 — devCostCoef/reqCurve 처럼 개발비를 바꾸는 노브는
-        // 소프트락 Money 기준선도 같이 움직여야 한다.
-        stats = summarize(runSet(dest), { values: loadValues(dest) });
+        stats = summarize(runSet(dest));
       } finally {
         fs.rmSync(dest, { force: true });
       }
@@ -318,9 +302,10 @@ function detectCliffs(rows, ratio = CLIFF_RATIO, minEffect = DEAD_THRESHOLD) {
 //   (b) 앞선 티어들의 전형(중앙값) 체류 대비 overrunRatio 배 이상 — 스케일 프리.
 // (a) 만 쓰면 앞 티어에서도 오래 막혔던 런(예: T8 200세션 뒤 T9 169세션 = 40%)을 놓친다(2026-08-02 실측).
 // 어느 쪽이든 최소 minStallSessions 는 넘겨야 한다(캘린더 캡 직전 진입한 티어를 정체로 오판 방지).
+// 원인 후보에 Money 는 없다 — 착수가 무료라 잔액이 티어 진행(첫클리어·빌딩Lv)을 직접 막는 경로가 없다.
+// 잔액 부족은 채용·강화가 늦어지는 간접 효과로만 나타나고, 그 결과는 DevScore(게이트 실패) 원인으로 잡힌다.
 function detectSoftlock(runResult, {
   minStallSessions = 20, stallShare = 0.5, overrunRatio = 5, gateFailShare = 0.5,
-  values = null, tierDevCost = null,
 } = {}) {
   const es = runResult.endState || {};
   const tiers = runResult.tiers || [];
@@ -336,24 +321,11 @@ function detectSoftlock(runResult, {
   const g = stall.grades || {};
   const gateFail = g.gateFail || 0;
   const launches = (stall.clears || 0) + (stall.repeats || 0) + gateFail;
-  // Money 기준선 = **정체 티어의 실제 개발비**(밴드 끝 행). 이건 world.js 의 reserve 기준
-  // (nextDevCost = 현 티어 밴드 끝 행)과 같은 참조라, 시뮬이 실제로 요구하는 금액과 일치한다.
-  // ⚠ 폴백인 "런 전체 평균 착수비(K1/착수수)"는 앞 티어의 싼 카드까지 섞여 정체 티어 실비보다
-  //    항상 낮다(실측 −35~40%) → Money 원인을 구조적으로 과소검출한다(2026-08-02 리뷰 F2).
-  const k1 = Math.abs((runResult.ledger && runResult.ledger.bySrc && runResult.ledger.bySrc['Money|K1']) || 0);
-  const avgDevCost = es.launches > 0 ? k1 / es.launches : 0;
-  const costFn = tierDevCost || (values ? t => tierBandDevCost(values, t) : null);
-  const tierCost = costFn ? costFn(stall.tier) : null;
-  const useTierCost = Number.isFinite(tierCost) && tierCost > 0;
-  const refCost = useTierCost ? tierCost : avgDevCost;
-  const costBasis = useTierCost ? 'tierDevCost' : 'avgDevCost(과소검출 편향)';
-  const moneyStarved = refCost > 0 && Number.isFinite(es.money) && es.money < refCost;
   const data = {
     tier: stall.tier, stallSessions: stall.sessions, totalSessions, sessionShare: share,
     typicalTierSessions, overrun,
     launches, gateFail, expGateBlocks: stall.expGateBlocks || 0,
-    endMoney: es.money, avgDevCost, tierDevCost: useTierCost ? tierCost : null,
-    refCost, costBasis, moneyStarved, calendarDay: es.calendarDay,
+    endMoney: es.money, calendarDay: es.calendarDay,
   };
 
   if (!((stall.sessions || 0) >= minStallSessions && (share >= stallShare || overrun >= overrunRatio))) {
@@ -371,12 +343,9 @@ function detectSoftlock(runResult, {
   } else if (launches > 0 && gateFail / launches >= gateFailShare) {
     cause = 'DevScore';
     why = `착수 ${launches}회 중 ${gateFail}회(${((gateFail / launches) * 100).toFixed(0)}%)가 개발점수 게이트 실패`;
-  } else if (moneyStarved) {
-    cause = 'Money';
-    why = `잔액 ${Math.round(es.money)} < T${stall.tier} 개발비 ${Math.round(refCost)}(${costBasis}) — 착수비 미충당`;
   } else if (launches === 0) {
     cause = 'Content';
-    why = '착수 0회인데 잔액은 충분 — 피드에 착수 가능한 카드가 없음(DT 결손 의심)';
+    why = '착수 0회 — 피드에 착수 가능한 카드가 없거나(DT 결손 의심) 개발 시간이 세션 길이를 넘는다';
   } else {
     cause = 'Unknown';
     why = `착수 ${launches}회·게이트실패 ${gateFail}회·잔액 ${Math.round(es.money)} — 단일 병목 식별 실패`;
@@ -441,12 +410,11 @@ function profileSweep({
   untilTier = 10, maxCalendarDays = 120, onProgress = null,
 }) {
   const n = profileSeeds || seeds;
-  const values = loadValues(valuesPath);
   return profiles.map(profile => {
     const runs = Array.from({ length: n }, (_, i) => runWorld({
       seed: seedStart + i, profile, valuesPath, calibPath, untilTier, maxCalendarDays,
     }));
-    const s = summarize(runs, { values });
+    const s = summarize(runs);
     if (onProgress) onProgress({ label: `profile ${profile}` });
     return Object.assign({ profile, seeds: n }, publicStats(s), { softlockSample: s.softlockSample });
   });
@@ -575,7 +543,7 @@ function main(argv) {
 if (require.main === module) process.exitCode = main(process.argv.slice(2));
 
 module.exports = {
-  overrideValues, knobPatches, KNOBS, tierBandDevCost,
+  overrideValues, knobPatches, KNOBS,
   sensitivityScan, profileSweep, summarize,
   detectDeadKnobs, detectCliffs, detectSoftlock, detectInflation,
   parseArgs, main,

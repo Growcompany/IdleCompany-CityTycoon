@@ -35,7 +35,58 @@ function extractFromText(entry, text) {
       throw new ExtractError(`[${entry.key}] float ${entry.floatCount}개 기대, ${floats.length}개 발견 — 코드 변경 의심`);
     return { v: floats, src: 'src', loc: entry.file ?? '(inline)' };
   }
+  if (entry.mode === 'csv') return extractFromCsv(entry, text);
   throw new ExtractError(`[${entry.key}] 알 수 없는 mode: ${entry.mode}`);
+}
+
+function parseCsvLine(line) {
+  const cells = [];
+  let cell = '';
+  let quoted = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (quoted) {
+      if (ch === '"' && line[i + 1] === '"') { cell += '"'; i++; }
+      else if (ch === '"') quoted = false;
+      else cell += ch;
+    } else if (ch === '"') quoted = true;
+    else if (ch === ',') { cells.push(cell); cell = ''; }
+    else cell += ch;
+  }
+  cells.push(cell);
+  return cells;
+}
+
+// DT CSV(첫 열 = 행 이름) 읽기. row+column = 숫자 1개, row(+columns) = 행 객체, rowPrefix = 행 객체 배열.
+function extractFromCsv(entry, text) {
+  const lines = text.replace(/^﻿/, '').split(/\r?\n/).filter(line => line.trim() !== '');
+  if (lines.length < 2) throw new ExtractError(`[${entry.key}] CSV 행 없음: ${entry.file}`);
+  const header = parseCsvLine(lines[0]);
+  const rows = lines.slice(1).map(line => {
+    const cells = parseCsvLine(line);
+    return Object.fromEntries(header.map((name, i) => [name, cells[i]]));
+  });
+  const nameColumn = header[0];
+  const num = (row, column) => {
+    if (!(column in row)) throw new ExtractError(`[${entry.key}] CSV 열 없음: ${column}`);
+    const v = entry.type === 'int' ? Number.parseInt(row[column], 10) : Number.parseFloat(row[column]);
+    if (!Number.isFinite(v)) throw new ExtractError(`[${entry.key}] 숫자 아님: ${row[nameColumn]}.${column}=${row[column]}`);
+    return v;
+  };
+  const toObject = row => {
+    const columns = entry.columns ?? header.slice(1);
+    return Object.fromEntries([[nameColumn, row[nameColumn]], ...columns.map(c => [c, num(row, c)])]);
+  };
+  const result = v => ({ v, src: 'src', loc: entry.file ?? '(inline)' });
+  if (entry.rowPrefix !== undefined) {
+    const matched = rows.filter(row => String(row[nameColumn]).startsWith(entry.rowPrefix)).map(toObject);
+    if (matched.length === 0) throw new ExtractError(`[${entry.key}] '${entry.rowPrefix}' 로 시작하는 행 없음`);
+    if (entry.sortBy) matched.sort((a, b) => a[entry.sortBy] - b[entry.sortBy]);
+    return result(matched);
+  }
+  const row = rows.find(r => r[nameColumn] === entry.row);
+  if (!row) throw new ExtractError(`[${entry.key}] CSV 행 없음: ${entry.row}`);
+  return result(entry.column !== undefined ? num(row, entry.column) : toObject(row));
 }
 
 function extractSrc(manifestPath, repoRoot) {

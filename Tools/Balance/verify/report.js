@@ -283,7 +283,7 @@ function generateReport(outDir, specDate, opts = {}) {
     ``,
     `| 목표 | 판정 | 근거 |`,
     `|---|---|---|`,
-    `| **G1** 플레이 곡선 실증 | **부분 달성 (+ 전제 1건 반증)** | ${allProf.length}프로필 × ${seedsOf('mid')}시드 티어별 표 생성(§3). **중위 곡선은 재현**(${num(midH)}h vs 보정 ${num(midAdj)}h = ${sgn(midErr)}). 반면 **retune 이 전제한 프로필별 시간 스프레드는 재현되지 않았다** — 완주 3프로필이 ${num(Math.min(...['mid', 'high', 'skilled'].map(p => med(aggs[p]?.inAppHoursCompleted)).filter(Number.isFinite)))}~${num(Math.max(...['mid', 'high', 'skilled'].map(p => med(aggs[p]?.inAppHoursCompleted)).filter(Number.isFinite)))}h 로 거의 동일(§3.1). 절대 시간은 개발점수 앵커 미실측이라 조건부 |`,
+    `| **G1** 플레이 곡선 실증 | **부분 달성** | ${allProf.length}프로필 × ${seedsOf('mid')}시드 티어별 표 생성(§3). **중위 곡선은 재현**(${num(midH)}h vs 보정 ${num(midAdj)}h = ${sgn(midErr)}). 프로필별 시간 스프레드 대조 = §3.1 「★」. 절대 시간은 개발점수 앵커 미실측이라 조건부 |`,
     `| **G2** 경제 파탄 지점 탐지 | **달성** | 죽은 노브 ${dead.length}종 / 절벽 ${cliffs.length}종(${cliff ? `\`${cliff.knob}\` ×${num(cliff.asymmetry, 1)}` : '—'}) / 소프트락 메커니즘 = DevScore 게이트 / 인플레 0건(단 vacuous — §6.4) |`,
     `| **G3** 파트 간 정합성 | **달성** | 어서션 ${aRes.length}종 → PASS ${aPass} / KNOWN ${aKnown} / FAIL ${aFail} (§5, §10) |`,
     `| **G4** 미실측 앵커 해소 | **부분 + 이관** | 게이트 ${gateMeasured}/${gateRows.length} 실측, 그중 ${gatePass}/${gateMeasured} 이 ±${pct(gate.tolerance ?? 0.1, 0)} 통과. A1/A2(개발점수·통과율)는 사용자 실플레이로 이관 → **retune §7-1 티어비 2.00 확정 판정은 여전히 미확정** |`,
@@ -382,13 +382,42 @@ function generateReport(outDir, specDate, opts = {}) {
     `**읽는 법 3가지 (틀리기 쉬움):**`,
     `1. **\`untilTier=10\` 은 T10 진입까지**다. retune 총량과 비교하려면 T10 파밍분을 빼야 한다 — 중위만 티어별 분해(§3-2)가 있어 정확히 뺄 수 있고(${num(RETUNE_PROFILE_TARGET.mid.inAppH, 1)} − ${num(RETUNE_MID_T10_H)} = ${num(midAdj)}h), 나머지 3프로필은 T10 시간이 분해돼 있지 않아 위 표의 대조 열은 **T10 파밍을 포함한 원표와 붙인 값**(시뮬에 불리한 방향)이다.`,
     `2. **미완주 런의 인앱시간은 캡에 걸린 값**이라 완주 런과 섞으면 무의미하다. 위 표의 인앱h는 전부 완주 런만(\`completionRate\` 와 분리 집계).`,
-    `3. **완주율이 0% 인 프로필은 "느린 게 아니라 못 깬다"**. \`low\`/\`lowTap\` 은 시간을 더 줘도 안 끝난다(캘린더 캡 소진, §6.3).`,
+    (() => {
+      const stuck = allProf.filter(p => (aggs[p]?.completionRate ?? 1) === 0);
+      return stuck.length
+        ? `3. **완주율이 0% 인 프로필은 "느린 게 아니라 못 깬다"**. ${stuck.map(p => `\`${p}\``).join('/')} 은 시간을 더 줘도 안 끝난다(캘린더 캡 소진, §6.3).`
+        : `3. **완주율 0% 프로필 없음** — 착수가 무료라 게이트에 걸린 착수는 시간만 쓴다(§6.3).`;
+    })(),
     ``,
-    `**★ 핵심 발견 — retune 이 전제한 "프로필별 총량 스프레드"가 재현되지 않는다.**`,
-    `retune §3-1 은 하위 ${num(RETUNE_PROFILE_TARGET.low.inAppH, 1)}h / 중위 ${num(RETUNE_PROFILE_TARGET.mid.inAppH, 1)}h / 상위 ${num(RETUNE_PROFILE_TARGET.high.inAppH, 1)}h / 숙련 ${num(RETUNE_PROFILE_TARGET.skilled.inAppH, 1)}h 로 **최대 ${num(RETUNE_PROFILE_TARGET.low.inAppH / RETUNE_PROFILE_TARGET.high.inAppH, 1)}배** 벌어지는 분포를 전제한다.`,
-    `그런데 이 시뮬에서 **완주하는 세 프로필은 ${num(Math.min(...['mid', 'high', 'skilled'].map(p => med(aggs[p]?.inAppHoursCompleted)).filter(Number.isFinite)))}~${num(Math.max(...['mid', 'high', 'skilled'].map(p => med(aggs[p]?.inAppHoursCompleted)).filter(Number.isFinite)))}h 로 사실상 같다** (스프레드 ${pct((Math.max(...['mid', 'high', 'skilled'].map(p => med(aggs[p]?.inAppHoursCompleted)).filter(Number.isFinite)) - Math.min(...['mid', 'high', 'skilled'].map(p => med(aggs[p]?.inAppHoursCompleted)).filter(Number.isFinite))) / (midH || 1), 1)}). 투자·숙련도를 올려도 시간이 안 줄고, **더 잘하는 프로필(high)이 오히려 약간 길다**(등급이 높으면 운영 수명이 길어져 판당 시간이 늘기 때문).`,
-    `**즉 이 값 세트에서 플레이어 역량 차이는 "완주 시간"이 아니라 "완주 가능/불가"의 이진 결과로 나타난다.** 병목이 자원 축적 속도가 아니라 **임계값(개발점수 게이트)** 이라서다 — 임계를 넘으면 다들 비슷한 속도로 흐르고, 못 넘으면 무한히 막힌다(§6.3).`,
-    `→ retune §3-1 의 프로필 분포표는 **현행 값 세트의 예측으로 쓸 수 없다.** 목표를 "분포로 재정의"하려면(retune §7-3 의 (c)안) 먼저 게이트를 연속적인 축으로 바꾸거나, 등급이 시간에 실제로 반영되는 경로를 만들어야 한다.`,
+    ...(() => {
+      // 완주한 런이 있는 프로필만 시간을 비교한다 ― 미완주 런의 인앱시간은 캡 값이다(읽는 법 2)
+      const done = ['low', 'lowTap', 'midNoTap', 'mid', 'high', 'skilled']
+        .filter(p => (aggs[p]?.completionRate ?? 0) > 0 && Number.isFinite(med(aggs[p]?.inAppHoursCompleted)))
+        .map(p => ({ p, h: med(aggs[p].inAppHoursCompleted), rate: aggs[p].completionRate }));
+      const retuneRatio = RETUNE_PROFILE_TARGET.low.inAppH / RETUNE_PROFILE_TARGET.high.inAppH;
+      const retuneLine = `retune §3-1 은 하위 ${num(RETUNE_PROFILE_TARGET.low.inAppH, 1)}h / 중위 ${num(RETUNE_PROFILE_TARGET.mid.inAppH, 1)}h / 상위 ${num(RETUNE_PROFILE_TARGET.high.inAppH, 1)}h / 숙련 ${num(RETUNE_PROFILE_TARGET.skilled.inAppH, 1)}h 로 **최대 ${num(retuneRatio, 1)}배** 벌어지는 분포를 전제한다.`;
+      if (done.length < 2) {
+        return [`**★ 프로필별 총량 스프레드 — 완주 프로필이 ${done.length}개라 비교 불가.**`, retuneLine];
+      }
+      const lo = done.reduce((x, y) => (y.h < x.h ? y : x));
+      const hi = done.reduce((x, y) => (y.h > x.h ? y : x));
+      const simRatio = hi.h / (lo.h || 1);
+      const reproduced = simRatio >= retuneRatio * 0.5;
+      const stuck = done.filter(d => d.rate < 0.5).map(d => d.p);
+      const never = ['low', 'lowTap', 'midNoTap', 'mid', 'high', 'skilled'].filter(p => aggs[p] && (aggs[p].completionRate ?? 0) === 0);
+      const highVsMid = Number.isFinite(med(aggs.high?.inAppHoursCompleted)) && Number.isFinite(midH)
+        ? med(aggs.high.inAppHoursCompleted) - midH : null;
+      return [
+        `**★ 핵심 발견 — retune 이 전제한 "프로필별 총량 스프레드"가 ${reproduced ? '대체로 재현된다' : '재현되지 않는다'}.**`,
+        retuneLine,
+        `이 시뮬의 완주 프로필 ${done.length}개는 ${num(lo.h)}h(\`${lo.p}\`)~${num(hi.h)}h(\`${hi.p}\`), 최대 ${num(simRatio, 1)}배다.`
+          + (highVsMid === null ? '' : ` 상위(\`high\`)는 중위보다 ${highVsMid > 0 ? `${num(highVsMid)}h 길다` : `${num(-highVsMid)}h 짧다`}.`),
+        ...(never.length || stuck.length
+          ? [`완주율이 낮거나 0 인 프로필(${[...never, ...stuck].map(p => `\`${p}\``).join(', ')})이 있어 역량 차이가 시간뿐 아니라 완주 여부로도 나타난다(§6.3).`]
+          : [`모든 프로필이 완주하므로 역량 차이는 완주 여부가 아니라 **시간**으로만 나타난다.`]),
+        ...(reproduced ? [] : [`→ retune §3-1 의 프로필 분포표는 **현행 값 세트의 예측으로 쓸 수 없다.** 목표를 "분포로 재정의"하려면(retune §7-3 의 (c)안) 시간 축 노브(§6.2)로 프로필 간 간격을 만들어야 한다.`]),
+      ];
+    })(),
     ``,
     `### 3.2 mid 티어별 — retune §3-2 나란히 대조`,
     ``,
@@ -449,14 +478,14 @@ function generateReport(outDir, specDate, opts = {}) {
     ``,
     `> **\`S1\` = 운영수익(수령 시점 계상, \`S2\`/\`S3\` 수령 경로 포함).** 원장은 적립(\`ProcessRevenue\`) 이 아니라 **금고→지갑 수령** 시점에 계상한다 — 적립 시점에 세면 금고 초과로 날아간 몫(\`vaultLost\`)까지 유입으로 잡히기 때문이다. 따라서 \`S2\`(MainMap 수령)/\`S3\`(OfficeMap 수령)는 별도 행이 없고 이 열에 통합돼 있다(누락 아님 — 이중계상 방지).`,
     ``,
-    `| 프로필 | 유입 합 | 유출 합 | 종료 잔액 | S10 오프라인 | S1 운영수익 | S4 방치직원 | K3 빌딩강화 | K1 개발비 | K12 상점 |`,
-    `|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|`,
+    `| 프로필 | 유입 합 | 유출 합 | 종료 잔액 | S10 오프라인 | S1 운영수익 | S4 방치직원 | K3 빌딩강화 | K12 상점 |`,
+    `|---|---:|---:|---:|---:|---:|---:|---:|---:|`,
   );
   for (const p of allProf) {
     const r = roll[p];
-    if (!r) { w(`| ${p} | — | — | — | — | — | — | — | — | — |`); continue; }
+    if (!r) { w(`| ${p} | — | — | — | — | — | — | — | — |`); continue; }
     const g = k => (r.bySrc[k] ?? 0) / r.n;
-    w(`| **${p}** | ${money(r.inflow.Money / r.n)} | ${money(-r.outflow.Money / r.n)} | ${money(r.balances.Money / r.n)} | ${money(g('Money|S10'))} | ${money(g('Money|S1'))} | ${money(g('Money|S4'))} | ${money(g('Money|K3'))} | ${money(g('Money|K1'))} | ${money(g('Money|K12'))} |`);
+    w(`| **${p}** | ${money(r.inflow.Money / r.n)} | ${money(-r.outflow.Money / r.n)} | ${money(r.balances.Money / r.n)} | ${money(g('Money|S10'))} | ${money(g('Money|S1'))} | ${money(g('Money|S4'))} | ${money(g('Money|K3'))} | ${money(g('Money|K12'))} |`);
   }
   // 축 개수는 DT 에서 읽는다 — 리터럴로 박으면 슬롯이 삭제될 때마다 리포트가 조용히 거짓말을 한다.
   const enhAxisCount = (raw.dt?.['DT_BuildingEnhancementDefinition'] ?? []).length;
@@ -554,8 +583,7 @@ function generateReport(outDir, specDate, opts = {}) {
     ``,
     `| 풀 | 성격 | 상태 |`,
     `|---|---|---|`,
-    `| **DismantleDust** (특성 분해 가루) | 게이트웨이 API(\`ResourceItemManager\`) 우회 raw 필드 — 트레이트↔티켓 폐쇄 루프, 화폐 환류 0 | \`stubbed\` 등재 완료 |`,
-    `| **Gacha Mileage** (직원 가챠) | 뽑기당 적립 → 200 에 교환. 상점 결제(\`SpendMileage\`)도 별도 존재 | \`stubbed\` 등재 + 교환 모델링 완료 |`,
+    `| **Gacha Mileage** (직원 가챠) | 프리미엄 뽑기당 적립 → 상점 결제(\`SpendMileage\`)로만 소비(직원 교환은 2026-11-17 삭제) | \`stubbed\` 등재 |`,
     `| **Skin Mileage** / **Trait Mileage** | 각각 **독립 풀**(가챠 마일리지와 별개). \`Inventory.GachaData.MileagePoints\` 직접 증감이라 API 호출 자체가 없어 스캐너가 못 본다 | \`stubbed\` + \`scanExempt\` 등재 완료 |`,
     `| **GoalBoard / LaunchLoot** | economy-map 스냅샷 **이후** 커밋으로 추가된 신규 경제 경로 | \`stubbed\`. 특히 \`LOOT-*\` 는 **출시마다 반복 유입**이라 재검증 시 모델링 1순위 |`,
     ``,
@@ -578,7 +606,7 @@ function generateReport(outDir, specDate, opts = {}) {
   const scanProf = scan?.profiles ?? [];
   w(
     SECTIONS[5], ``,
-    `### 6.1 요구곡선 절벽 — 이 검증의 최대 리스크`,
+    `### 6.1 요구곡선 절벽`,
     ``,
   );
   if (cliff) {
@@ -593,9 +621,18 @@ function generateReport(outDir, specDate, opts = {}) {
       `⚠ 한계: 단일 배율 스캔이라 **"어느 티어의 요구치가 벼랑인가"** 는 이 결과로 답할 수 없다(티어별 비율을 따로 흔든 게 아님).`,
       ``,
     );
+  } else {
+    const req = (scan?.rows ?? []).filter(r => r.knob === 'reqCurve');
+    const plus = req.find(r => r.delta > 0);
+    const minus = req.find(r => r.delta < 0);
+    w(
+      `절벽 판정 노브 없음(기준 비대칭 ×${num(scan?.meta?.cliffRatio ?? 3, 0)}).`
+        + (plus && minus ? ` 요구곡선(\`reqCurve\`) −20% 효과 ${pct(minus.effect)} / +20% 효과 ${pct(plus.effect)}, +20% 완주율 ${pct(plus.completionRate)}.` : ''),
+      ``,
+    );
   }
   w(
-    `### 6.2 Money 는 병목이 아니다 (살아있는 축 = 시간)`,
+    `### 6.2 노브 축별 감도 (Money 유입 vs 시간)`,
     ``,
     `| 노브 | 축 | 효과(최대) | 판정 |`,
     `|---|---|---:|---|`,
@@ -607,21 +644,28 @@ function generateReport(outDir, specDate, opts = {}) {
     const isDead = dead.some(d => d.knob === r.knob);
     const isCliff = cliffs.some(c => c.knob === r.knob);
     const axis = /idleIncome|multSlope|peakMult/.test(r.knob) ? 'Money 유입'
-      : /devCost/.test(r.knob) ? 'Money 유출'
       : /enhanceCost/.test(r.knob) ? '★(미모델)'
       : /gradeLifespan|progressRate/.test(r.knob) ? '**시간**'
       : /reqCurve/.test(r.knob) ? '**게이트**' : '—';
     w(`| \`${r.knob}\` | ${axis} | ${pct(eff)} | ${isCliff ? '**절벽**' : isDead ? '죽음' : '**살아있음**'} |`);
   }
+  const knobAxis = r => /idleIncome|multSlope|peakMult/.test(r.knob) ? 'money' : /gradeLifespan|progressRate/.test(r.knob) ? 'time' : 'other';
+  const upRows = (scan?.rows ?? []).filter(r => r.delta > 0);
+  const moneyKnobs = upRows.filter(r => knobAxis(r) === 'money').map(r => r.knob);
+  const timeKnobs = upRows.filter(r => knobAxis(r) === 'time').map(r => r.knob);
+  const deadMoney = moneyKnobs.filter(k => dead.some(d => d.knob === k));
+  const aliveTime = timeKnobs.filter(k => !dead.some(d => d.knob === k));
   w(
     ``,
-    `Money 유입 노브 3종 + 유출 노브 1종이 **전부 죽었다**. 반대로 살아있는 2종(\`quality.gradeLifespanMin\`, \`offline.progressRate\`)은 둘 다 **시간 축** 노브다.`,
-    `원장이 이유를 말해준다(§4.1): 유입의 ${pct(s10Share)}가 오프라인이고 유출의 ${pct(k3Share)}가 강화로 되돌아가, Money 총량을 흔들어도 진행 속도가 안 바뀐다.`,
-    `**밸런스를 시간으로 조절하려면 Money 계수가 아니라 운영 수명·오프라인 진행률·요구곡선을 만져야 한다.**`,
+    `Money 유입 노브 ${moneyKnobs.length}종 중 죽은 노브 ${deadMoney.length}종, 시간 축 노브 ${timeKnobs.length}종 중 살아있는 노브 ${aliveTime.length}종${aliveTime.length ? `(${aliveTime.map(k => `\`${k}\``).join(', ')})` : ''}.`,
+    `원장(§4.1): 유입의 ${pct(s10Share)}가 오프라인이고 유출의 ${pct(k3Share)}가 강화로 되돌아간다.`,
+    ...(moneyKnobs.length && deadMoney.length === moneyKnobs.length && aliveTime.length
+      ? [`**Money 총량을 흔들어도 진행 속도가 안 바뀐다 — 밸런스를 시간으로 조절하려면 Money 계수가 아니라 운영 수명·오프라인 진행률·요구곡선을 만져야 한다.**`]
+      : []),
     ``,
-    `### 6.3 소프트락 — 메커니즘은 DevScore 게이트, 통과 조건은 탭·투자 **이중 필요조건**`,
+    `### 6.3 소프트락과 탭·투자 4-arm 대조`,
     ``,
-    `> 아래 표는 **파탄 스캐너**(\`scan.js\`, 각 ${scan?.meta?.args?.seeds ?? 50}시드 · seedStart ${scan?.meta?.args?.seedStart ?? '?'}) 결과라 §3.1 본 런(${seedsOf('mid')}시드 · seedStart 1)과 **표본이 다르다.** 예: \`midNoTap\` 완주율이 여기선 ${pct(scanProf.find(s => s.profile === 'midNoTap')?.completionRate)}, 본 런에선 ${pct(aggs.midNoTap?.completionRate)} — 둘 다 "거의 못 깬다"로 같은 결론이지만 **숫자를 인용할 땐 본 런(${seedsOf('mid')}시드) 쪽을 쓸 것.** 소프트락률·원인 귀속은 스캐너에만 있는 지표다.`,
+    `> 아래 표는 **파탄 스캐너**(\`scan.js\`, 각 ${scan?.meta?.args?.seeds ?? 50}시드 · seedStart ${scan?.meta?.args?.seedStart ?? '?'}) 결과라 §3.1 본 런(${seedsOf('mid')}시드 · seedStart 1)과 **표본이 다르다.** 예: \`midNoTap\` 완주율이 여기선 ${pct(scanProf.find(s => s.profile === 'midNoTap')?.completionRate)}, 본 런에선 ${pct(aggs.midNoTap?.completionRate)}. **숫자를 인용할 땐 본 런(${seedsOf('mid')}시드) 쪽을 쓸 것.** 소프트락률·원인 귀속은 스캐너에만 있는 지표다.`,
     ``,
     `| 프로필 | 완주율 | 도달티어(중앙) | 소프트락률 | 원인 |`,
     `|---|---:|---:|---:|---|`,
@@ -641,12 +685,10 @@ function generateReport(outDir, specDate, opts = {}) {
     `| \`lowTap\` | 0.52 | 저(IdleIncome만) | ${pct(aggs.lowTap?.completionRate)} | ${num(med(aggs.lowTap?.reachedTier), 0)} |`,
     `| \`low\` | 0 | 저(IdleIncome만) | ${pct(aggs.low?.completionRate)} | ${num(med(aggs.low?.reachedTier), 0)} |`,
     ``,
-    `- **메커니즘**: 정체 티어에서도 착수는 계속 일어나는데(68~133회) 그중 **93~100%가 개발점수 미달로 스텝 게이트에 걸린다.** Money·빌딩EXP·컨텐츠 결손 원인은 **0건**.`,
+    `- **원인 귀속**: 소프트락 원인은 위 스캐너 표의 "원인" 열이 정본이다(착수가 무료라 Money 는 원인 후보가 아니다).`,
     sample ? `  - 대표 사례: \`${sample.detail}\`` : ``,
-    `- **통과 조건**: 탭만 켜도(\`lowTap\`) 완주 ${pct(aggs.lowTap?.completionRate)}, 투자만 해도(\`midNoTap\`) ${pct(aggs.midNoTap?.completionRate)}, **둘 다 있어야**(\`mid\`) ${pct(aggs.mid?.completionRate)}. 각각은 도달 티어를 한 칸씩 밀어줄 뿐 완주선을 넘기지 못한다.`,
-    `- ⚠ **"원인은 탭 duty"는 반증된 문장이다.** \`low\`/\`midNoTap\` 두 arm 만 보면 교락(두 축이 동시에 다름)이라 원인을 가를 수 없고, \`lowTap\` arm 을 추가해서야 이중 필요조건이 드러났다.`,
-    `- **D1("탭은 선택, 효율 +20~30%") 판정**: 이 값 세트에서 **탭은 선택이 아니다.** 단 근거는 "무탭이면 절대 못 깬다"가 아니라 "무탭이면 완주율이 ${pct(aggs.mid?.completionRate)} → ${pct(aggs.midNoTap?.completionRate)} 로 떨어지고, 완주하더라도 인앱 ${num(med(aggs.midNoTap?.inAppHoursCompleted))}h(mid 의 ${num(med(aggs.midNoTap?.inAppHoursCompleted) / (midH || 1), 1)}배)가 걸린다" 는 형태다.`,
-    `- **2차 제약**: 정체 런의 사실상 100%가 동시에 그 티어 최고가 프로젝트를 감당하지 못한다(잔액 < 티어 실비). 개발점수 문제를 풀어줘도 티어 상단 프로젝트는 여전히 못 산다 — 처방 시 이 이중 제약을 함께 볼 것.`,
+    `- **arm 대조**: 탭만(\`lowTap\`) 완주 ${pct(aggs.lowTap?.completionRate)}, 투자만(\`midNoTap\`) ${pct(aggs.midNoTap?.completionRate)}, 둘 다(\`mid\`) ${pct(aggs.mid?.completionRate)}, 둘 다 없음(\`low\`) ${pct(aggs.low?.completionRate)}.`,
+    `- **D1("탭은 선택, 효율 +20~30%") 대조**: 무탭이면 완주율 ${pct(aggs.mid?.completionRate)} → ${pct(aggs.midNoTap?.completionRate)}, 완주 런 인앱 ${num(med(aggs.midNoTap?.inAppHoursCompleted))}h(mid 의 ${num(med(aggs.midNoTap?.inAppHoursCompleted) / (midH || 1), 1)}배).`,
     ``,
     `### 6.4 인플레 0건 — 단, "건전"이 아니라 **vacuous** 다`,
     ``,
@@ -660,7 +702,6 @@ function generateReport(outDir, specDate, opts = {}) {
       const gr = money.map(r => Number(r.CostGrowthRate)).filter(Number.isFinite);
       return [
         `- Money 강화축 ${money.length}종의 \`MaxLevel\` 이 **${int(Math.min(...lv.filter(x => x > 0)))}~${int(Math.max(...lv))}**(${unlimited.length ? `\`${unlimited.join('\`/\`')}\` 은 0 = **무제한**` : ''})이고, **\`CostGrowthRate\` 가 ${num(Math.min(...gr), 3)}~${num(Math.max(...gr), 3)}** 로 극히 완만하다 — 즉 상한이 사실상 도달 불가다.`,
-        `- 정책이 매 세션 reserve 를 뺀 전액을 강화에 쏟으면 26 인앱일 만에 강화 레벨이 1,700~1,800 에 이르는데도 상한 근처에 못 간다.`,
         `- 그 결과 유입의 **${pct(k3Share)}가 강화 싱크로 흡수**된다 — 인플레가 일어날 여지 자체가 구조적으로 없다.`,
         `- **따라서 "인플레 없음"을 건전성 근거로 인용하면 안 된다.** 무한 싱크를 닫은 시나리오(\`MaxLevel\` 을 현실적 값으로 낮추거나 \`CostGrowthRate\` 를 올려서)에서 재판정하지 않은 상태다.`,
         `- ⚠ 대조 — **Brick 축인 \`BuildingFloor\` 만 \`CostGrowthRate ${num(BRICK_FACTS.floorAxis.growth, 2)}\`** 로 Money 축들보다 **${int(Math.log(BRICK_FACTS.floorAxis.growth) / Math.log(Math.max(...gr)))}배 가파르다**. Brick 쪽에는 진짜 기하급수 싱크가 있고, Money 쪽에만 없다.`,
@@ -792,8 +833,8 @@ function generateReport(outDir, specDate, opts = {}) {
       `- \`BuildPlacementWidget.cpp:332~358\` 의 \`SpendConstructionCost\` **사본** — \`UBuildPlacementWidget\` 참조 0건(죽은 경로 추정). 확인 후 제거하면 건설비 로직이 1곳으로 모인다.`,
       ``,
       `**적용 전 반드시 먼저 할 것 (순서):**`,
-      `1. \`FBuildingData\` 의 \`FootprintWidthCells/DepthCells\` 를 추출기에 등재. \`BuildingDataTable_Import.csv\` 에 컬럼은 존재하지만 이 표가 현행 추출 manifest에 없어, 위 칸수 분포는 아직 자동 검증되지 않는다.`,
-      `2. 건설비 곡선은 SOT인 \`DataImport/BuildableTable_Import.csv\` 를 수정하고 \`BuildableTable\` 을 리임포트한다.`,
+      `1. \`FBuildingData\` 의 \`FootprintWidthCells/DepthCells\` 를 추출기에 등재. **지금 이 값들은 \`BuildingDataTable.uasset\` 안에만 있고 CSV 가 없어**(\`DataImport/\` 에 부재) 위 표의 칸수 분포조차 설계 문서 인용이다 — 기계 검증이 불가능하다.`,
+      `2. \`BuildableTable\` 도 CSV 가 없다. **DT → CSV 내보내기부터** 해야 곡선을 시드할 수 있다.`,
       `3. 시드 후 **본 검증 파이프라인 재실행**(\`run.js\` → \`scan.js\`)해 P 램프가 실제로 늦춰지는지, Money 항을 넣었다면 죽은 노브가 살아나는지 확인.`,
       ``,
     );
@@ -971,24 +1012,12 @@ function generateReport(outDir, specDate, opts = {}) {
       `3. **\`S6\` 모뉴먼트 패시브** — 계수가 에디터 전용 DT 라 추출되지 않았다. 키스톤을 세우는 플레이의 Money 소스가 통째로 빠져 있다.`,
       ``,
     );
-    // F1 반전 서사용 — 구/신 부스트 모델의 크기를 DT 에서 직접 유도한다(고정 수치 박제 금지).
-    //   구모델 기대배율 = p(1+SuccessFrac) + (1−p)(1−FailFrac)   [effDps 에 곱하던 근사]
-    //   신모델 시간효과 = TimeSeconds ÷ Duration                  [TimeExtend 는 성패 무관 가산(world.js:319-320)]
-    const gRow = (raw.dt?.DT_BoostGamble ?? []).find(r => (r.Industry ?? r.Name) === 'Game') ?? null;
-    const gDur = (raw.dt?.DT_Project_Game ?? []).find(r => r.ProjectIndex === 1)?.Duration ?? null;
-    const oldExpMult = gRow ? gRow.SuccessChance * (1 + gRow.SuccessFrac) + (1 - gRow.SuccessChance) * (1 - gRow.FailFrac) : null;
-    const newTimePct = gRow && gDur ? (gRow.TimeSeconds ?? 0) / gDur : null;
     w(
-      `**검증 도구·모델 자체의 결함 5건 — 즉시 수정함** (게임 코드 아님, 조용한 통과 방지):`,
-      `1. \`coverage_check.js\` — 스프레드 순서 때문에 \`ok\` 가 덮어써져 **미매칭 스캔지점이 몇 건이든 \`ok:true\`** 로 나왔다. 실제로 신규 경제 경로 4건(GoalBoard/LaunchLoot)이 조용히 통과 중이었고, "실 리포지토리 100% 일치" 테스트도 공허하게 통과하고 있었다. → 수정 후 4건 등재(87 → ${covEntries.length}).`,
+      `**검증 도구·모델 자체의 결함 4건 — 즉시 수정함** (게임 코드 아님, 조용한 통과 방지):`,
+      `1. \`coverage_check.js\` — 스프레드 순서 때문에 \`ok\` 가 덮어져 **미매칭 스캔지점이 몇 건이든 \`ok:true\`** 로 나왔다. 실제로 신규 경제 경로 4건(GoalBoard/LaunchLoot)이 조용히 통과 중이었고, "실 리포지토리 100% 일치" 테스트도 공허하게 통과하고 있었다. → 수정 후 4건 등재(87 → ${covEntries.length}).`,
       `2. \`assertions.js\` A-DFENUM — 고정 길이 슬라이스가 다음 함수의 \`case\` 를 삼켜 D 배율을 0.8 대신 0.75 로 오독. → 중괄호 균형 절단으로 교체. **어서션이 자기 파서 버그를 잡아낸 사례.**`,
       `3. \`assertions.js\` A-VAULTFALLBACK — 판정이 함수 전문 substring 이라 \`// TODO: LastOperationRatePerSecond\` **주석 한 줄로 KNOWN → PASS 로 뒤집혔다.** → 주석 제거 + 분기 본문 스코프 판정 + 4상태(PASS/KNOWN/REVIEW/FAIL)로 재작성.`,
       `4. \`coverage.json\` \`modeled\` 라벨 자체가 부풀려져 있었다 — "시뮬이 실제로 계산에 반영"이라 정의해 놓고 ${st('modeled')}건을 달았는데 본 런 원장 도달은 ${wiredEntries.length}건뿐(§10.1). → \`pipelineWired\` 신설 + \`coverage_check.js\` 필수화 + \`world.js\` \`post()\` 실호출과의 기계 대조.`,
-      `5. \`sim/world.js\` **부스트 도박 모델이 실코드와 다른 형태**였다 — \`effDps × (1±Frac)\` 곱셈으로 근사했는데, 실코드(\`OfficeStageProgressManager.cpp:1684~1687, 1717~1740\`)는 ① \`RemainingTime += TimeSeconds\`(**절대 연장**) ② 각 활성 스텝에 \`(목표합 × Frac)/활성수\` **절대 가감**(0 클램프)이다. → \`sim/project.js\` 에 \`durationBonusSec\`/\`boostScoreFrac\` 을 넣어 실코드 형태로 교체하고 \`EffectType\` 4종(\`TimeExtend\`/\`TimeCut\`/\`ScoreSwing\`/\`PayoffGamble\`)을 분기로 이식했다. \`high\` 300시드 재실행 결과 **완주 시간은 11.50h 로 불변**, 게이트실패 1.39% → ${pct(aggs.high?.gateFailShare, 2)} 로 개선 — 부스트가 시간이 아니라 **품질**로만 돌아온다는 §3.1 결론을 오히려 강화한다. (\`boostGamble:false\` 인 나머지 5프로필은 집계 비트 단위로 무변화 확인.)`
-      + ` **교정의 방향이 직관과 반대였다는 점이 핵심이다** — 구 모델은 부스트를 과대평가한 게 아니라 **과소**평가하고 있었다.`
-      + ` 구 모델이 개발점수에 곱하던 기대배율은 **×${num(oldExpMult, 3)}**(성공 ${pct(gRow?.SuccessChance, 0)}에 +${pct(gRow?.SuccessFrac, 0)} / 실패에 −${pct(gRow?.FailFrac, 0)})에 불과한데,`
-      + ` 실코드는 판 길이를 **+${pct(newTimePct, 1)}**(${gRow?.TimeSeconds ?? '?'}초 ÷ Duration ${gDur ?? '?'}초, 성패 무관 가산) 늘리는 **데다** 점수까지 목표합 기준 절대 가감을 얹는다.`
-      + ` 즉 부스트를 **더 세게** 모델링했는데도 완주 시간이 11.50h 에서 꿈쩍하지 않았다 — 시간 축이 부스트에 반응하지 않는다는 뜻이고, 이건 §3.1 의 **이진 게이트** 진단(통과냐 실패냐만 갈릴 뿐 속도는 안 변한다)을 정면으로 강화한다.`,
       ``,
     );
   }
@@ -1021,7 +1050,7 @@ function generateReport(outDir, specDate, opts = {}) {
     `\`\`\``,
     `- **\`typing=\` 이 로스터 수와 같은지 반드시 확인.** \`typing=0\` 이면 아무도 기여하지 않은 판이라 무효다(파서가 자동 제외하지만, 전부 0이면 측정 자체가 안 된다).`,
     `- 일치하면 \`Balance_GateRun 30\` 으로 확장. 중단은 \`Balance_GateRunStop\`.`,
-    `- 착석·부스트도박 모달·이벤트 팝업은 치트가 자동 처리한다(고정 정책 — 무탭 기준선을 흔들지 않기 위해).`,
+    `- 착석·이벤트 팝업은 치트가 자동 처리한다(고정 정책 — 무탭 기준선을 흔들지 않기 위해).`,
     `- ⚠ **활성 직능 수 확인**: 라이브 \`DT_Project_Game\` 의 \`Project001\` 은 \`Weight_*\` 가 \`[2,4,2,0,0,0]\` = **활성 3직능**이다. \`a2_passRate<N>NoTap\` 게이트는 시뮬 예측도 같은 DT 행으로 만들므로 대조 자체는 정합하지만, **retune §7-1 의 "4인 95%" 앵커와 비교할 때는 그 앵커가 상정한 활성 직능 수와 같은 프로젝트인지 먼저 맞출 것** — 활성 직능이 3이냐 4냐에 따라 목표 배분이 달라져 통과율이 통째로 이동한다.`,
     ``,
     `### 방법 B — A1(개발점수 레이트): 수동 착수 + \`Balance_DumpDevScore\``,
@@ -1083,7 +1112,7 @@ function generateReport(outDir, specDate, opts = {}) {
     ``,
     `### 12.2 데이터 결손`,
     `- **5산업 \`Weight_*\` 결손** — 검증은 Game 산업 100행 기준이다. 단 **2026-08-02 타 세션이 IT/Finance 200행을 저작**했다는 보고가 있다. 이 리포트의 \`values.json\`(추출 \`${raw.meta?.extractedAt ?? '?'}\`)에는 반영되지 않았을 수 있으므로, **재검증 시 \`values.json\` 재추출을 먼저 할 것.**`,
-    `- \`BuildingDataTable_Import.csv\` 에 footprint 컬럼은 있으나 \`BuildingDataTable\` 이 현행 추출 manifest에 없어 §7 칸수 분포는 아직 자동 검증되지 않는다. 건설비 곡선의 SOT는 \`BuildableTable_Import.csv\` 이며 수정 후 해당 DT를 리임포트해야 한다.`,
+    `- **\`BuildingDataTable\` / \`BuildableTable\` 에 CSV 가 없다**(\`DataImport/\` 부재, uasset 전용). 그래서 §7 의 footprint 칸수 분포는 **설계 스펙 문서 인용**이고 기계 검증이 안 된다 — 건설비 곡선을 적용하려면 DT→CSV 내보내기가 선행돼야 한다.`,
     `- **§7.2 의 벽돌 생산 수치는 추출기 경유가 아니라 C++ 소스 직접 인용**이다(\`FactoryUpgradeConfig.h\` 하드코딩 곡선). 값이 바뀌면 이 리포트가 자동으로 따라가지 않는다 — 추출기 등재 전까지 §7.2 는 수동 재확인 대상.`,
     ``,
     `### 12.3 모델 경계 (시뮬이 계산하지 않는 것)`,
@@ -1098,7 +1127,6 @@ function generateReport(outDir, specDate, opts = {}) {
     `| 6 | 제조·무역·채광 루프 | 미모델(\`stubbed\`) — MarketCap 상한 가정이 낙관/비관 어느 쪽으로도 틀릴 수 있다 |`,
     `| 7 | GoalBoard / LaunchLoot 보상 | 미모델. \`LOOT-*\` 는 **출시마다 반복 유입**이라 Money 곡선을 밀 수 있다 |`,
     `| 8 | \`DS1\`/\`DS2\` 도감 다이아 | 정책이 7클리어에서 진행 → 모델상 도달 불가(§4.2) |`,
-    `| 9 | 부스트 도박의 **시간 비용이 사실상 무효** | 모델은 \`TimeExtend\` 연장분(4s)을 세션 예산에서 차감하지만, 세션 450s 대비 병렬 슬롯 P≤5 × 판당 35s = 175s 라 **시간이 애초에 병목이 아니다**(병목 = 빈 빌딩 수). 즉 야근의 페널티는 이 모델에서 \`GoCost\`뿐 — 실게임에서 출시 지연이 체감 비용이라면 그 축이 통째로 빠져 있다 |`,
     ``,
     `### 12.4 방법론 한계`,
     `- 감도 스캔은 **mid 프로필 · ±20% 단일 배율**이다. "어느 티어가 벼랑인가", "low 구간에서 Money 노브가 살아나는가"는 이 결과로 답할 수 없다.`,

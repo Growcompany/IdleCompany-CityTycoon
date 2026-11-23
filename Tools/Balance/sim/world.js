@@ -17,6 +17,8 @@
 //    GetEnhanceStatBonus), 그 계수가 values 로 추출돼 있지 않아 이 모델은 커플링을 0으로 둔다.
 //    calib.starDevBonusPerStar 가 주어질 때만 ★를 사고, 기본값(0)에서는 아예 사지 않는다
 //    — 효과 없는 싱크에 돈을 태우면 프로필 비교가 왜곡되기 때문.
+// 6) 프로젝트 착수는 무료다(게임과 동일 — OfficeStageProgressManager::LaunchDevelopFromRow 에 Money 차감 없음).
+//    그래서 착수 카드 선택은 잔액과 무관하고, 채용·강화는 착수비 적립 없이 잔액 전부를 쓸 수 있다.
 const fs = require('node:fs');
 const { makeRng } = require('./rng.js');
 const { Ledger } = require('./ledger.js');
@@ -43,7 +45,7 @@ function runWorld({ seed, profile = 'mid', valuesPath, calibPath = null, untilTi
   const root = makeRng(seed);
   const rng = {
     dev: root.fork('dev'), feed: root.fork('feed'), trend: root.fork('trend'),
-    star: root.fork('star'), gacha: root.fork('gacha'), gamble: root.fork('gamble'),
+    star: root.fork('star'), gacha: root.fork('gacha'),
   };
 
   const ledger = new Ledger();
@@ -65,7 +67,6 @@ function runWorld({ seed, profile = 'mid', valuesPath, calibPath = null, untilTi
     .filter(r => Number.isFinite(r.level)).sort((a, b) => a.level - b.level);
   const enhanceRows = new Map(values.dt('DT_BuildingEnhancementDefinition').map(r => [r.EnhancementType ?? r.Name, r]));
   const shopRows = tryDt('DT_ShopItem');
-  const gambleRow = tryDt('DT_BoostGamble').find(r => (r.Industry ?? r.Name) === INDUSTRY) ?? null;
 
   const CLEAR_TO_UNLOCK = values.get('gate.clearToUnlock');
   const REQ_LV_PER_TIER = values.get('gate.reqBuildingLvPerTier');
@@ -76,8 +77,11 @@ function runWorld({ seed, profile = 'mid', valuesPath, calibPath = null, untilTi
   const OP_EXP_RATE = values.get('exp.operationBuildingRevenueRate');
   const OP_EMP_EXP = values.get('exp.operationEmployeeBase');
   const QUALITY_EXP_MULT = values.get('exp.qualityMult');            // [F,D,C,B,A,S]
-  const EMP_LEVEL_EXP_BASE = values.get('emp.levelExpBase');
-  const EMP_LEVEL_EXP_COEF = values.get('emp.levelExpCoef');
+  const TRAINING_MAX_LEVEL = values.get('emp.trainingMaxLevel');
+  const TRAINING_WORK_POWER = values.get('emp.workPowerPerLevel');
+  const TRAINING_COST_PER_LEVEL = values.get('emp.trainingCostPerLevel');
+  const COMMON_DISCIPLINE_TOTAL = values.get('emp.commonDisciplineTotal');
+  const PRIMARY_DISCIPLINE_SHARE = values.get('emp.primaryDisciplineShare');
   const BASE_DPS = calib.devScorePerEmpPerSec ?? deriveDevScorePerEmpPerSec(values);
   const STAR_DEV_BONUS = calib.starDevBonusPerStar ?? 0;
 
@@ -89,7 +93,7 @@ function runWorld({ seed, profile = 'mid', valuesPath, calibPath = null, untilTi
   const S = {
     timeSec: 0, inAppSec: 0, sessions: 0, launches: 0,
     tier: 1, cleared: new Set(), repeats: 0, gateFails: 0,
-    buildings: [], roster: [], hqLevel: 1,
+    buildings: [], roster: [], trainingXp: 0, hqLevel: 1,
     trend: { material: null, launchesLeft: 0 },
     gacha: { tier: 'Advanced', pity: 0, mileage: 0 },
     tickets: { normal: 0, advanced: 0 },
@@ -134,20 +138,36 @@ function runWorld({ seed, profile = 'mid', valuesPath, calibPath = null, untilTi
     // CheckBuildingLevelUp — 누적 EXP 비차감, 연쇄 레벨업 (SaveLoadManager.cpp:1283)
     while (b.level < buildingLevels.length && b.exp >= requiredExpFor(b.level + 1)) b.level++;
   }
+  function makeEmployee() {
+    // Common 신입 근사. 주 직능은 로스터 순서로 고르고 나머지는 다른 직능에 분산한다.
+    const primary = S.roster.length % 6;
+    const disciplinePts = Array(6).fill(0);
+    disciplinePts[primary] = Math.round(COMMON_DISCIPLINE_TOTAL * PRIMARY_DISCIPLINE_SHARE);
+    for (let i = 0; i < COMMON_DISCIPLINE_TOTAL - disciplinePts[primary]; i++) {
+      disciplinePts[(primary + 1 + i) % 6]++;
+    }
+    return { level: 1, star: 0, disciplinePts };
+  }
+  function spendTrainingXp() {
+    // 시뮬 플레이어 정책: 정산 후 낮은 레벨부터 각 직원에게 한 번씩 수동 레벨업을 시도한다.
+    const candidates = S.roster.map((employee, index) => ({ employee, index }))
+      .sort((a, b) => a.employee.level - b.employee.level || a.index - b.index);
+    for (const { employee } of candidates) {
+      const cost = employee.level * TRAINING_COST_PER_LEVEL;
+      if (employee.level >= TRAINING_MAX_LEVEL || S.trainingXp < cost) continue;
+      const primary = employee.disciplinePts.indexOf(Math.max(...employee.disciplinePts));
+      if (employee.disciplinePts[primary] <= 0) continue;
+      S.trainingXp -= cost;
+      employee.level++;
+      employee.disciplinePts[primary] += TRAINING_WORK_POWER;
+    }
+  }
   function addEmployeeExp(b, baseAmount, grade) {
     const mult = QUALITY_EXP_MULT[GRADE_ORDER.indexOf(grade)] ?? 1.0;
     const growth = effect(b, 'EmployeeGrowth');
     const amount = baseAmount * mult * growth;
-    for (const e of S.roster) {
-      e.exp += amount;
-      // GetMaxExperienceForLevel = floor(base × Lv × coef), 초과분 이월 (EmployeeManager.cpp:1292)
-      for (;;) {
-        const need = Math.floor(EMP_LEVEL_EXP_BASE * e.level * EMP_LEVEL_EXP_COEF);
-        if (need <= 0 || e.exp < need) break;
-        e.exp -= need;
-        e.level++;
-      }
-    }
+    S.trainingXp += amount * S.roster.length;
+    spendTrainingXp();
   }
 
   // ── 운영(감쇠) ─────────────────────────────────────────────────────
@@ -202,7 +222,7 @@ function runWorld({ seed, profile = 'mid', valuesPath, calibPath = null, untilTi
     post('Diamond', d, 'DS4');
     addBuilding();
     // 시작 로스터 = 빌딩Lv1 워크스테이션 2석(튜토리얼이 2인까지 채워준다)
-    for (let i = 0; i < workstationCap(1); i++) S.roster.push({ level: 1, exp: 0, star: 0, disciplinePts: [] });
+    for (let i = 0; i < workstationCap(1); i++) S.roster.push(makeEmployee());
   }
 
   // 원장 계상 시점 = **수령(금고→지갑)** 이다. 적립(S1 ProcessRevenue)이 아니라 여기서 세는 이유는
@@ -278,7 +298,6 @@ function runWorld({ seed, profile = 'mid', valuesPath, calibPath = null, untilTi
       affinityGrade: affinityOf(row),
       trendMatched: S.trend.material !== null && row.Material === S.trend.material,
       isFirstClear: !S.cleared.has(row.ProjectIndex),
-      cost: row.DevelopmentCost,
     }));
   }
   function meanLevelFactor() {
@@ -297,46 +316,13 @@ function runWorld({ seed, profile = 'mid', valuesPath, calibPath = null, untilTi
 
   function launch(b, card) {
     const row = card.row;
-    post('Money', -row.DevelopmentCost, 'K1');
     S.launches++;
     S.trend.launchesLeft--;
-
-    // 부스트 도박(K2) — GoCost 는 결과와 무관한 확정 지출. 효과는 EffectType 별로
-    // ResolveBoostGamble(OfficeStageProgressManager.cpp:1680~1745) 그대로 **절대 가감**이다:
-    //   TimeExtend   RemainingTime += TimeSeconds  + 점수 ±(TargetSum×Frac)/ActiveCount
-    //   TimeCut      RemainingTime -= TimeSeconds (0 클램프), 성공=무페널티 / 실패만 점수 −
-    //   ScoreSwing   시간 불변, 점수 ±
-    //   PayoffGamble 개발 점수 무관, 운영 수익 배율 EventRewardMultiplier ×= (1±Frac)
-    // ⚠ 구모델은 이걸 effDps × (1±Frac) 곱셈으로 근사했는데, 그러면 목표 대비 달성률이 통째로 스케일돼
-    //   개발점수 거품이 생긴다(2026-08-03 리뷰 F1). 실코드는 목표합 기준 절대량 가감이다.
-    let gambleTimeSec = 0, gambleScoreFrac = 0, eventRewardMult = 1;
-    if (gambleRow && money() >= gambleRow.GoCost
-      && policy.useBoostGamble({ money: money(), nextDevCost: row.DevelopmentCost })) {
-      post('Money', -gambleRow.GoCost, 'K2');
-      const ok = rng.gamble.next() < gambleRow.SuccessChance;
-      const t = gambleRow.TimeSeconds ?? 0;
-      switch (gambleRow.EffectType) {
-        case 'TimeExtend':
-          gambleTimeSec = t;
-          gambleScoreFrac = ok ? gambleRow.SuccessFrac : -gambleRow.FailFrac;
-          break;
-        case 'TimeCut':
-          gambleTimeSec = -t;
-          if (!ok) gambleScoreFrac = -gambleRow.FailFrac; // 성공은 페널티 없음(:1699-1703)
-          break;
-        case 'PayoffGamble':
-          eventRewardMult = ok ? 1 + gambleRow.SuccessFrac : 1 - gambleRow.FailFrac;
-          break;
-        default: // ScoreSwing (및 미지정)
-          gambleScoreFrac = ok ? gambleRow.SuccessFrac : -gambleRow.FailFrac;
-          break;
-      }
-    }
 
     const effDps = BASE_DPS * meanLevelFactor() * meanStarBonus() * effect(b, 'ProjectYield');
     const dev = simulateDevelopment(
       rng.dev, values, { ...calib, devScorePerEmpPerSec: effDps }, S.roster, row,
-      { tapDuty: policy.tapDuty, durationBonusSec: gambleTimeSec, boostScoreFrac: gambleScoreFrac }
+      { tapDuty: policy.tapDuty }
     );
 
     // 스텝 EXP 는 게이트 통과 여부와 무관하게 스텝 완료 시점에 지급된다.
@@ -348,7 +334,7 @@ function runWorld({ seed, profile = 'mid', valuesPath, calibPath = null, untilTi
       gradeDist.gateFail++;
       cur.grades.gateFail++;
       S.gateFails++;
-      return gambleTimeSec; // 게이트 실패여도 늘어난 개발 시간은 세션에서 이미 소모됐다
+      return;
     }
 
     // ProjectGrade 강화축은 q 에 곱해진 뒤 [0.5,2.0] 클램프 (ProjectOperationManager.cpp:112)
@@ -360,7 +346,7 @@ function runWorld({ seed, profile = 'mid', valuesPath, calibPath = null, untilTi
     const ctx = {
       grade, q, affinityGrade: card.affinityGrade, trendMatched: card.trendMatched,
       buildingIncomeMult: effect(b, 'MarketingPower'),
-      statBonus: 1, industry: INDUSTRY, eventRewardMult,
+      statBonus: 1, industry: INDUSTRY,
     };
     const tot = operationTotals(values, row.ProjectIndex, ctx);
     b.op = {
@@ -381,7 +367,6 @@ function runWorld({ seed, profile = 'mid', valuesPath, calibPath = null, untilTi
       cur.repeats++;
     }
     checkTierUnlock();
-    return gambleTimeSec;
   }
 
   function clearsInTier(tier) {
@@ -427,27 +412,20 @@ function runWorld({ seed, profile = 'mid', valuesPath, calibPath = null, untilTi
       rotateTrendIfNeeded();
       const feed = buildFeed(b === S.buildings[0]);
       if (feed.length === 0) break;
-      const card = policy.pickProject({ money: money(), tier: S.tier }, feed);
+      const card = policy.pickProject({ tier: S.tier }, feed);
       if (!card) break;
       const devSec = card.row.Duration + policy.launchOverheadSec;
       if (devSec > remaining) break;
-      // 도박의 시간 효과는 착수 후에야 결정되므로(모달이 개발 중에 뜬다) 반환값으로 사후 정산한다 —
-      // 야근(TimeExtend)이 세션 예산을 실제로 더 먹는다는 사실이 빠지면 high 프로필이 공짜로 빨라진다.
-      remaining -= devSec + (launch(b, card) ?? 0);
+      launch(b, card);
+      remaining -= devSec;
     }
   }
 
   // ── 투자 / 서브경제 ────────────────────────────────────────────────
-  function nextDevCost() {
-    const { end } = tierBand(S.tier);
-    const row = byIndex.get(end) ?? projects[projects.length - 1];
-    return row ? row.DevelopmentCost : 0;
-  }
   function cheapestBuildingFor(axis) {
     return S.buildings.slice().sort((a, b) => enhLv(a, axis) - enhLv(b, axis))[0];
   }
   function invest() {
-    const reserve = nextDevCost() * policy.reserveMult;
     const priority = policy.investPriority({ tier: S.tier, money: money() });
     for (let guard = 0; guard < 500; guard++) {
       let bought = false;
@@ -459,7 +437,7 @@ function runWorld({ seed, profile = 'mid', valuesPath, calibPath = null, untilTi
           if (e.star >= 15) continue;
           // 시도 1회 비용은 항상 기대비용 이하(h[E] = cost/p ≥ cost)라, 기대비용을 여유 판정에 쓰면
           // 롤을 굴린 뒤 잔액이 모자라는 상황이 생기지 않는다(원장 음수 방지).
-          if (money() - starExpectedCost(values, e.star, e.star + 1) < reserve) continue;
+          if (money() < starExpectedCost(values, e.star, e.star + 1)) continue;
           const att = starAttempt(rng.star, values, e.star);
           post('Money', -att.cost, 'K4');
           e.star = att.newStar;
@@ -477,7 +455,7 @@ function runWorld({ seed, profile = 'mid', valuesPath, calibPath = null, untilTi
           if (defRow.MaxLevel > 0 && lv >= defRow.MaxLevel) continue; // enhance.js 는 상한 미클램프(호출자 책임)
           const { amount, currency } = buildingUpgradeCost(values, axis, lv);
           if (currency !== 'Money') continue; // Brick 축(BuildingFloor)은 이 스파인에서 미모델
-          if (money() - amount < reserve) continue;
+          if (money() < amount) continue;
           post('Money', -amount, 'K3');
           b.enh.set(axis, lv + 1);
           bought = true;
@@ -494,8 +472,7 @@ function runWorld({ seed, profile = 'mid', valuesPath, calibPath = null, untilTi
   function hire() {
     const cap = workstationCap(S.buildings[0].level);
     const want = policy.useSubEconomy({ roster: S.roster.length, rosterCap: cap, money: money() });
-    const reserve = nextDevCost() * policy.reserveMult;
-    const addEmployee = () => S.roster.push({ level: 1, exp: 0, star: 0, disciplinePts: [] });
+    const addEmployee = () => S.roster.push(makeEmployee());
 
     // 보유 채용권 우선 소진
     while (S.roster.length < cap && S.tickets.normal > 0) { S.tickets.normal--; addEmployee(); }
@@ -503,21 +480,21 @@ function runWorld({ seed, profile = 'mid', valuesPath, calibPath = null, untilTi
 
     const normal = shopPrice('Daily_RecruitNormal');
     while (want.buyNormalTicket && normal && S.roster.length < cap
-      && S.shop.normalToday < normal.limit && money() - normal.price >= reserve) {
+      && S.shop.normalToday < normal.limit && money() >= normal.price) {
       post('Money', -normal.price, 'K12');
       S.shop.normalToday++;
       addEmployee();
     }
     const adv = shopPrice('Weekly_RecruitAdv');
     while (want.buyAdvancedTicket && adv && S.roster.length < cap
-      && S.shop.advancedThisWeek < adv.limit && money() - adv.price >= reserve) {
+      && S.shop.advancedThisWeek < adv.limit && money() >= adv.price) {
       post('Money', -adv.price, 'K12');
       S.shop.advancedThisWeek++;
       addEmployee();
     }
     while (want.diamondGacha && S.roster.length < cap) {
       const res = gachaPull(rng.gacha, S.gacha, values);
-      const cost = res.diamondCost ?? 0; // mileageExchange 등 diamondCost 미보유 반환 대비
+      const cost = res.diamondCost ?? 0; // diamondCost 를 싣지 않는 반환 대비
       if (cost > ledger.balance('Diamond')) break;
       post('Diamond', -cost, 'DK1');
       S.gacha = res.newState;
@@ -542,8 +519,8 @@ function runWorld({ seed, profile = 'mid', valuesPath, calibPath = null, untilTi
     collect();
     accrueOnline(sessionSec);
     runLaunches();
-    // 채용이 강화보다 먼저 — invest() 는 잔액을 reserve 까지 훑어 쓰므로 순서가 뒤면 채용권 구매가
-    // 자기 reserve 검사에 걸려 영구 기아 상태가 된다(로스터 인원 = 개발점수 공급의 주축인데 성장이 멈춤).
+    // 채용이 강화보다 먼저 — invest() 는 잔액을 바닥까지 훑어 쓰므로 순서가 뒤면 채용권 구매가
+    // 잔액 부족으로 영구 기아 상태가 된다(로스터 인원 = 개발점수 공급의 주축인데 성장이 멈춤).
     hire();
     invest();
     S.timeSec += sessionSec;
@@ -586,6 +563,7 @@ function runWorld({ seed, profile = 'mid', valuesPath, calibPath = null, untilTi
       buildings: S.buildings.length,
       roster: S.roster.length,
       avgEmployeeLevel: avgLevel,
+      trainingXp: S.trainingXp,
       hqLevel: S.hqLevel,
       vaultLostMoney: S.vaultLost,
       enhancements: S.buildings[0] ? Object.fromEntries(S.buildings[0].enh) : {},
@@ -594,5 +572,4 @@ function runWorld({ seed, profile = 'mid', valuesPath, calibPath = null, untilTi
   };
 }
 
-// PROJECTS_PER_TIER/INDUSTRY 는 구조 상수 — verify/scan.js 가 티어 밴드를 역산할 때 쓴다(중복 정의 방지).
-module.exports = { runWorld, PROJECTS_PER_TIER, INDUSTRY };
+module.exports = { runWorld };

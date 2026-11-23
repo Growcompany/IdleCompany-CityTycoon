@@ -32,10 +32,11 @@ test('스모크: mid 프로필 5시드가 T3+ 도달, 원장 일관, invalid 없
     const r = runWorld({ seed, profile: 'mid', valuesPath: FIXTURE, untilTier: 3, maxCalendarDays: 30 });
     assert.strictEqual(r.invalid, undefined, `seed ${seed}: ${r.invalid}`);
     assert.ok(r.tiers.length >= 3, `seed ${seed}: T${r.tiers.length}까지만 도달`);
+    assert.ok(r.endState.avgEmployeeLevel > 1, `seed ${seed}: 수동 교육 레벨업이 반영되지 않음`);
+    assert.ok(r.endState.trainingXp >= 0, `seed ${seed}: 공유 교육 경험치가 음수`);
     assertLedgerConsistent(r.ledger);
   }
 });
-
 test('결정성: 같은 시드 = 같은 결과 해시', () => {
   const h = r => JSON.stringify(r.tiers) + JSON.stringify(r.ledger.balances);
   const a = runWorld({ seed: 9, profile: 'mid', valuesPath: FIXTURE, untilTier: 2 });
@@ -66,7 +67,7 @@ test('전 프로필(진단용 midNoTap/lowTap 포함)이 정책 훅을 갖고 �
     const p = makePolicy(profile, null);
     assert.strictEqual(p.profile, profile);
     assert.ok(p.sessionMinutes > 0 && p.sessionsPerDay > 0);
-    for (const hook of ['pickProject', 'investPriority', 'useBoostGamble', 'useSubEconomy', 'targetGradeMix']) {
+    for (const hook of ['pickProject', 'investPriority', 'useSubEconomy', 'targetGradeMix']) {
       assert.strictEqual(typeof p[hook], 'function', `${profile}.${hook} 누락`);
     }
     const mix = p.targetGradeMix();
@@ -94,8 +95,8 @@ test('티어 진입 규칙: 지나온 티어는 7첫클리어 + 빌딩Lv 게이�
 
 test('내부 어서션 실패는 throw 가 아니라 invalid 마킹 + 시드 보존', () => {
   const broken = JSON.parse(fs.readFileSync(FIXTURE, 'utf8'));
-  // 개발비를 비수치로 오염 → 원장 post 시 NaN 이 되어 내부 어서션이 걸려야 한다
-  broken.dt.DT_Project_Game = broken.dt.DT_Project_Game.map(r => ({ ...r, DevelopmentCost: 'corrupted' }));
+  // 운영 수익 계수를 비수치로 오염 → 첫 출시의 운영 레이트가 NaN 이 되어 내부 어서션(stableRate)이 걸려야 한다
+  broken.values['op.baseRevenuePerProject'].v = 'corrupted';
   const p = path.join(os.tmpdir(), `balance_world_broken_${process.pid}.json`);
   fs.writeFileSync(p, JSON.stringify(broken));
   let r;
@@ -103,6 +104,27 @@ test('내부 어서션 실패는 throw 가 아니라 invalid 마킹 + 시드 보
   assert.ok(typeof r.invalid === 'string' && r.invalid.length > 0, 'invalid 미마킹');
   assert.strictEqual(r.seed, 11);
   fs.unlinkSync(p);
+});
+
+// 게임과 같은 무료 착수 — 시작 자금이 0 이어도 첫 세션부터 착수하고, Money 유출은 채용·강화 싱크뿐이다.
+test('착수는 무료 — 시작 자금 0 에서도 착수하고 Money 유출은 K3/K4/K12 뿐', () => {
+  const noReward = JSON.parse(fs.readFileSync(FIXTURE, 'utf8'));
+  noReward.dt.DT_Mission = []; // 온보딩 Money·채용권 보상 0 → 시작 잔액 0
+  const p = path.join(os.tmpdir(), `balance_world_free_start_${process.pid}.json`);
+  fs.writeFileSync(p, JSON.stringify(noReward));
+  try {
+    const r = runWorld({ seed: 5, profile: 'mid', valuesPath: p, untilTier: 2, maxCalendarDays: 2 });
+    assert.strictEqual(r.invalid, undefined, String(r.invalid));
+    assert.strictEqual(r.ledger.bySrc['Money|S11'] ?? 0, 0, '픽스처가 시작 자금을 주고 있다');
+    assert.ok(r.tiers[0].sessions >= 1 && r.endState.launches > 0, '잔액 0 에서 착수하지 못했다');
+    const sinks = Object.entries(r.ledger.bySrc)
+      .filter(([k, v]) => k.startsWith('Money|') && v < 0)
+      .map(([k]) => k.slice('Money|'.length));
+    for (const id of sinks) assert.ok(['K3', 'K4', 'K12'].includes(id), `예상 밖 Money 유출 ${id}`);
+    assertLedgerConsistent(r.ledger);
+  } finally {
+    fs.unlinkSync(p);
+  }
 });
 
 test('maxCalendarDays 를 넘으면 invalid 없이 도달 티어만 낮게 끝난다', () => {
@@ -140,39 +162,4 @@ test('금고 손실 지표가 구조적 0이 아니다', { skip: !fs.existsSync(
     return r.endState.vaultLostMoney;
   });
   assert.ok(losses.some(v => v > 0), `전 프로필 금고 손실 0 — 지표가 다시 죽었을 가능성: ${losses.join(',')}`);
-});
-
-// ── F1 (2026-08-03 리뷰): 부스트 도박 배선 격리 ──
-
-test('F1 — boostGamble:true 프로필만 K2 를 태우고, false 프로필은 원장에 K2 자체가 없다', () => {
-  const high = runWorld({ seed: 5, profile: 'high', valuesPath: FIXTURE, untilTier: 4 });
-  const mid = runWorld({ seed: 5, profile: 'mid', valuesPath: FIXTURE, untilTier: 4 });
-  assert.ok(PROFILES.high.boostGamble === true && PROFILES.mid.boostGamble === false,
-    '프로필 정의가 바뀌었다 — 이 테스트의 전제 갱신 필요');
-  assert.ok((high.ledger.bySrc['Money|K2'] ?? 0) < 0, 'high 가 GoCost 를 안 태웠다');
-  assert.strictEqual(mid.ledger.bySrc['Money|K2'], undefined, 'mid 원장에 K2 가 생겼다 — 도박이 새고 있다');
-});
-
-// TimeExtend 의 연장 시간은 세션 예산에서 차감된다(runLaunches 가 launch() 반환값을 정산).
-// ⚠ 실 DT 값(TimeSeconds=4)에서는 이 항이 **결과를 바꾸지 않는다** — 세션 예산 450s 에 대해
-//    병렬 슬롯 P≤5 × 판당 35s = 175s 라 시간이 애초에 병목이 아니기 때문(병목은 "빈 빌딩 수").
-//    그래서 배선 자체는 예산이 실제로 묶이는 큰 값으로 검증한다.
-function fixtureWithGambleTime(t) {
-  const raw = JSON.parse(fs.readFileSync(FIXTURE, 'utf8'));
-  raw.dt.DT_BoostGamble[0].TimeSeconds = t;
-  const p = path.join(os.tmpdir(), `balance_world_gtime_${t}_${process.pid}.json`);
-  fs.writeFileSync(p, JSON.stringify(raw));
-  return p;
-}
-
-test('F1 — TimeExtend 연장분이 세션 예산에서 실제로 차감된다(공짜 부스트 금지)', () => {
-  const raw = JSON.parse(fs.readFileSync(FIXTURE, 'utf8'));
-  assert.strictEqual(raw.dt.DT_BoostGamble[0].EffectType, 'TimeExtend');
-  const zero = fixtureWithGambleTime(0);
-  const huge = fixtureWithGambleTime(600); // 판당 35s + 600s > 세션 450s → 세션당 1판으로 묶인다
-  const a = runWorld({ seed: 9, profile: 'high', valuesPath: zero, untilTier: 6 });
-  const b = runWorld({ seed: 9, profile: 'high', valuesPath: huge, untilTier: 6 });
-  fs.unlinkSync(zero); fs.unlinkSync(huge);
-  assert.ok(a.endState.launches > b.endState.launches,
-    `야근 시간이 세션 예산에 안 잡힌다: T=0 ${a.endState.launches}판 vs T=600 ${b.endState.launches}판`);
 });

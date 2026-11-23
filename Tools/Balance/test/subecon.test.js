@@ -6,10 +6,13 @@ const { test } = require('node:test');
 const assert = require('node:assert');
 const {
   tradeSale, cityAcquisitionEV, monumentPassivePerSec, brickFactoryPerHour,
-  mineYield, gachaPull, mileageExchange, diamondBudget, marketCapMultiplier,
+  mineYield, gachaPull, diamondBudget, marketCapMultiplier,
 } = require('../sim/subecon.js');
 const { makeRng } = require('../sim/rng.js');
 const { fakeValues } = require('./helpers/fake_values.js');
+const { extractFromText } = require('../extract/extract_src.js');
+const fs = require('node:fs');
+const path = require('node:path');
 
 function approx(actual, expected, eps = 1e-6) {
   assert.ok(Math.abs(actual - expected) < eps, `${actual} !== ${expected} (±${eps})`);
@@ -29,11 +32,14 @@ test('MarketCap 배율: clamp(BaseMul + Coef×log10(1+MC/Pivot), BaseMul, MaxMul
   assert.strictEqual(marketCapMultiplier(V, 1e12), 3.0);               // 포화
 });
 
-test('가챠 하드피티 60: 59연속 꽝이어도 60번째 최고등급', () => {
+test('가챠 하드피티: 고급 100번째·프리미엄 80번째 최고등급 확정', () => {
   const V = fakeValues();
-  let state = { pity: 59 };
-  const r = gachaPull(makeRng(1), state, V);
-  assert.strictEqual(r.rarity, 'Highest');
+  assert.strictEqual(gachaPull({ next: () => 0.0 }, { tier: 'Advanced', pity: 99 }, V).rarity, 'Highest');
+  // 99회째 +60%p 는 일반 20 → 고급 40 순으로 깎인다 ― 일반 0%라 roll 0 은 고급
+  assert.strictEqual(gachaPull({ next: () => 0.0 }, { tier: 'Advanced', pity: 98 }, V).rarity, 'Unusual');
+  assert.strictEqual(gachaPull({ next: () => 0.0 }, { tier: 'Premium', pity: 79 }, V).rarity, 'Highest');
+  // 79회째 +60%p 는 고급 30 → 레어 30 순으로 깎인다 ― 고급 0%라 roll 0 은 레어
+  assert.strictEqual(gachaPull({ next: () => 0.0 }, { tier: 'Premium', pity: 78 }, V).rarity, 'Rare');
 });
 
 test('Diamond 예산: 코덱스 = 20×10 + 200 = 400', () => {
@@ -155,21 +161,51 @@ test('채광: 저장 한도(MiningStorage)를 넘으면 클램프된다', () => 
 
 // ── 가챠(소프트/하드 피티 + 마일리지) ─────────────────────────────────
 
-test('가챠: 소프트피티(40회+) 구간에선 보정 없는 롤보다 최고등급 확률이 높아진다', () => {
+test('가챠: 소프트피티(고급 70회째부터) 구간에선 보정 없는 롤보다 최고등급 확률이 높아진다', () => {
   const V = fakeValues();
   // 결정론적 rng: 항상 같은 [0,1) 값을 굴려 소프트피티 보정 유무만으로 결과가 갈리는지 확인.
-  // Advanced 무보정 누적확률(Common~Epic)=0.98 → roll=0.90은 무보정이면 Epic(0.85~0.98 구간)에 떨어져 Highest 미당첨,
-  // 피티 50(=pullCount 51 > SoftPityStart 40) 보정이 Highest 슬롯을 넓혀 같은 roll이 Highest로 당첨된다.
+  // Advanced 무보정 누적(Common~Rare)=0.93 → roll=0.90은 무보정이면 Rare. 91회째 +44%p = 일반 0·고급 21·레어 28·에픽 6.5·Highest 44.5 → 누적 0.555 부터 Highest.
   const roll = { next: () => 0.90 };
-  const noBoost = gachaPull(roll, { tier: 'Advanced', pity: 0 }, V);     // pity+1=1 ≤ SoftPityStart(40)
-  const boosted = gachaPull(roll, { tier: 'Advanced', pity: 50 }, V);    // pity+1=51 > 40 → 보정 활성
+  const noBoost = gachaPull(roll, { tier: 'Advanced', pity: 0 }, V);
+  const boosted = gachaPull(roll, { tier: 'Advanced', pity: 90 }, V);
   assert.notStrictEqual(noBoost.rarity, 'Highest');
   assert.strictEqual(boosted.rarity, 'Highest');
 });
 
+test('가챠: SoftPityStart 회차가 첫 보정 — 고급 69회째 무보정, 70회째 보정', () => {
+  const V = fakeValues();
+  // 무보정 Highest 구간 = [0.995,1). 70회째: 일반 0.20→0.18, Highest 0.005→0.025(정확히 +2%p) → Highest 구간 [0.975,1) → roll 0.98 이 Highest.
+  const roll = { next: () => 0.98 };
+  assert.strictEqual(gachaPull(roll, { tier: 'Advanced', pity: 68 }, V).rarity, 'Epic');
+  assert.strictEqual(gachaPull(roll, { tier: 'Advanced', pity: 69 }, V).rarity, 'Highest');
+});
+
+test('가챠: 소프트피티는 레전드에 정확히 회당 +2%p ― 고급 99회째 60.5%, 프리미엄 79회째 63%', () => {
+  const V = fakeValues();
+  const at = (tier, pity, roll) => gachaPull({ next: () => roll }, { tier, pity }, V).rarity;
+  // 고급 99회째 = 고급 5 · 레어 28 · 에픽 6.5 · Highest 60.5 → Highest 구간 [0.395,1)
+  assert.strictEqual(at('Advanced', 98, 0.394), 'Epic');
+  assert.strictEqual(at('Advanced', 98, 0.396), 'Highest');
+  // 프리미엄 79회째 = 레어 15 · 에픽 22 · Highest 63 → Highest 구간 [0.37,1)
+  assert.strictEqual(at('Premium', 78, 0.369), 'Epic');
+  assert.strictEqual(at('Premium', 78, 0.371), 'Highest');
+});
+
+test('가챠: fake 값 = 실 DT CSV 추출값(manifest csv 엔트리)', () => {
+  const V = fakeValues();
+  const repoRoot = path.resolve(__dirname, '..', '..', '..');
+  const entries = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'extract', 'manifest_src.json'), 'utf8')).entries;
+  const keys = entries.filter(e => e.key.startsWith('gacha.') && e.mode === 'csv').map(e => e.key);
+  assert.ok(keys.includes('gacha.advanced.hardPity'));
+  for (const e of entries.filter(item => keys.includes(item.key))) {
+    const actual = extractFromText(e, fs.readFileSync(path.join(repoRoot, e.file), 'utf8')).v;
+    assert.deepStrictEqual(actual, V.get(e.key), e.key);
+  }
+});
+
 test('가챠: Highest 당첨/하드피티 시 pity 리셋, 그 외엔 pity 누적', () => {
   const V = fakeValues();
-  const hard = gachaPull(makeRng(1), { tier: 'Premium', pity: 59 }, V);
+  const hard = gachaPull(makeRng(1), { tier: 'Premium', pity: 79 }, V);
   assert.strictEqual(hard.newState.pity, 0);
   const miss = gachaPull({ next: () => 0.0 }, { tier: 'Advanced', pity: 3 }, V); // roll=0 → 항상 테이블 첫 항목(Common)
   assert.strictEqual(miss.rarity, 'Common');
@@ -190,32 +226,6 @@ test('가챠: Premium 1뽑당 마일리지 +1 누적, 티켓 보유 시 Diamond 
   assert.strictEqual(r1.diamondCost, V.get('gacha.premiumDiamondCost'));
   const r2 = gachaPull(makeRng(2), { tier: 'Premium', pity: 0, mileage: 0, hasTicket: true }, V);
   assert.strictEqual(r2.diamondCost, 0);
-});
-
-// ── 마일리지 교환 (ExchangeMileage — 리뷰 지적: "교환 200" 미모델링 fix) ─────────────
-
-test('마일리지 교환: 200 미만이면 교환 불가, 상태 불변', () => {
-  const V = fakeValues();
-  const r = mileageExchange({ mileage: 150, pity: 12 }, V);
-  assert.strictEqual(r.canExchange, false);
-  assert.strictEqual(r.rarity, null);
-  assert.strictEqual(r.newState.mileage, 150);
-});
-
-test('마일리지 교환: 200 도달 시 교환 성공 — 200 차감 + Legendary 확정, Pity는 전혀 안 건드림', () => {
-  const V = fakeValues();
-  const r = mileageExchange({ mileage: 200, pity: 37 }, V);
-  assert.strictEqual(r.canExchange, true);
-  assert.strictEqual(r.rarity, 'Highest'); // ExchangeMileage는 확률표 없이 Legendary 직행 — gachaPull과 라벨 통일
-  assert.strictEqual(r.newState.mileage, 0);
-  assert.strictEqual(r.newState.pity, 37); // AdvancedPity/PremiumPity 어느 쪽도 미접촉(IncrementPull/ResetPity 없음)
-});
-
-test('마일리지 교환: 초과분은 이월(200 고정 차감, 잔여 소각 아님)', () => {
-  const V = fakeValues();
-  const r = mileageExchange({ mileage: 250 }, V);
-  assert.strictEqual(r.canExchange, true);
-  assert.strictEqual(r.newState.mileage, 50);
 });
 
 // ── Diamond 예산(코덱스/VIP주문/미션) ─────────────────────────────────

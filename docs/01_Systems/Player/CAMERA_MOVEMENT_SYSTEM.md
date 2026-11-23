@@ -66,6 +66,7 @@ APlayerCamera (Root SceneComponent)
 - 입력 시 `StopCameraTransition()`로 진행 중인 포커스 글라이드 취소.
 
 ### 4.2 모바일 드래그 팬 — `OnDragStarted` / `OnDragMove` / `TrackMove`
+- **도시 공장 누름 중 입력 고정 [확정 2026-10-30]:** `UInteractableInputHandler::IsFactoryCameraInputLocked()`가 누름 대기·확정 홀드를 읽는다. 이때 공통 카메라 입력 가드로 이동·드래그·줌·회전을 차단하고 잔여 이동량·싱글터치 기준을 비운다. 해제 후 첫 드래그는 새 기준점을 취득한다. 홀드 확정 전30px 초과 드래그로 대기를 취소하는 경로는 유지한다. 공장의 생산·홀드 피드백과 자동 포커스 전환은 별도 경로다.
 - `OnDragStarted` → `PositionCheck()`: 손가락 밑 지면점을 `TargetHandle`에 저장(그랩 기준점).
 - `OnDragMove`: 싱글터치일 때만 `TrackMove()`. 멀티→싱글 전환 시 `TargetHandle` 재설정.
 - `TrackMove()`: `newMove = TargetHandle - IntersectionPos - offset` (그랩한 지면점이 손가락에 오도록 폰 이동). 데드존·스무딩·경계 저항 후 `AddActorWorldOffset`.

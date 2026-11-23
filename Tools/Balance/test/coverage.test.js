@@ -65,7 +65,7 @@ test('worldLedgerSrcIds: sim/world.js 의 post() srcId 를 실제로 뽑는다',
   const repoRoot = path.join(__dirname, '..', '..', '..');
   const ids = worldLedgerSrcIds(repoRoot);
   assert.ok(ids.size > 0, 'world.js 에서 srcId 를 하나도 못 뽑았다 — 정규식이 코드 형태 변화를 못 따라감');
-  for (const must of ['S1', 'S10', 'K1', 'K3']) {
+  for (const must of ['S1', 'S10', 'K3', 'K12']) {
     assert.ok(ids.has(must), `world.js 가 post 하는 ${must} 를 못 뽑음`);
   }
 });
@@ -109,13 +109,13 @@ test('실 coverage.json: modeled 총계 > 파이프라인 배선 수 (라벨 부
 });
 
 test('scanExempt인데 scanExemptReason 없으면 실패, id가 scanExemptMissingReason에 담김', () => {
-  const r = validateEntries([{ id: 'ITEM-DUST-S1', file: 'x.cpp', status: 'stubbed', reason: 'ok', scanExempt: true }]);
+  const r = validateEntries([{ id: 'SKIN-MILEAGE-S1', file: 'x.cpp', status: 'stubbed', reason: 'ok', scanExempt: true }]);
   assert.strictEqual(r.ok, false);
-  assert.deepStrictEqual(r.scanExemptMissingReason, ['ITEM-DUST-S1']);
+  assert.deepStrictEqual(r.scanExemptMissingReason, ['SKIN-MILEAGE-S1']);
 });
 
 test('scanExempt + scanExemptReason 있으면 통과', () => {
-  const r = validateEntries([{ id: 'ITEM-DUST-S1', file: 'x.cpp', status: 'stubbed', reason: 'ok', scanExempt: true, scanExemptReason: '필드 직접 증감' }]);
+  const r = validateEntries([{ id: 'SKIN-MILEAGE-S1', file: 'x.cpp', status: 'stubbed', reason: 'ok', scanExempt: true, scanExemptReason: '필드 직접 증감' }]);
   assert.strictEqual(r.ok, true);
   assert.deepStrictEqual(r.scanExemptMissingReason, []);
 });
@@ -165,16 +165,17 @@ test('checkCoverage: 실 리포지토리 스캔 결과가 coverage.json 매트�
   assert.strictEqual(r.ok, true, `unmatched=${JSON.stringify(r.unmatched)} missingReason=${JSON.stringify(r.missingReason)} scanExemptMissingReason=${JSON.stringify(r.scanExemptMissingReason)}`);
 });
 
-test('checkCoverage: scanExempt 문서화 예외(DismantleDust/가챠 마일리지)가 조용히 빠지지 않고 exempt 목록에 노출된다', () => {
+test('checkCoverage: scanExempt 문서화 예외(마일리지 풀)가 조용히 빠지지 않고 exempt 목록에 노출된다', () => {
   const repoRoot = path.join(__dirname, '..', '..', '..');
   const coveragePath = path.join(__dirname, '..', 'verify', 'coverage.json');
   const r = checkCoverage(repoRoot, coveragePath);
   const exemptIds = r.exempt.map(e => e.id).sort();
-  // Task9 fix — GACHA-MILEAGE-S1/K1(마일리지 적립/교환, DismantleDust와 동일 계열의 게이트웨이 우회 풀) 추가.
-  // Task13 — 상점 Mileage 결제(전용 API)와 스킨/특성의 별도 마일리지 풀 4종을 추가 등재.
+  // Task9 fix — GACHA-MILEAGE-S1(마일리지 적립, 게이트웨이 우회 풀) 추가. 특성 분해 더스트(ITEM-DUST-*)는 11차에 코드째 삭제돼 엔트리도 뺐다.
+  // Task13 — 상점 Mileage 결제(전용 API)와 스킨/특성의 별도 마일리지 풀 적립을 추가 등재.
+  // 마일리지 교환 3종(채용 레전드 교환·특성/스킨 상자 교환)은 코드에서 삭제돼 엔트리도 뺐다(2026-11-17).
   assert.deepStrictEqual(exemptIds, [
-    'GACHA-MILEAGE-K1', 'GACHA-MILEAGE-S1', 'ITEM-DUST-K1', 'ITEM-DUST-K2', 'ITEM-DUST-S1',
-    'SHOP-MILEAGE-K1', 'SKIN-MILEAGE-K1', 'SKIN-MILEAGE-S1', 'TRAIT-MILEAGE-K1', 'TRAIT-MILEAGE-S1',
+    'GACHA-MILEAGE-S1',
+    'SHOP-MILEAGE-K1', 'SKIN-MILEAGE-S1', 'TRAIT-MILEAGE-S1',
   ]);
   assert.ok(r.exempt.every(e => typeof e.reason === 'string' && e.reason.length > 0));
 });

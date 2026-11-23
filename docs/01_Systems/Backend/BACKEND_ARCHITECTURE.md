@@ -1,5 +1,7 @@
 # BACKEND_ARCHITECTURE.md — 백엔드 구조 단일 진실 원천
 
+> **Note (2026-11-23):** 이 문서는 2026-10-23 스냅샷 기준입니다. 이후 랭킹·도시 방문이 Firebase로 옮겨지고 클라이언트의 PlayFab 의존이 제거됐습니다. 현재 구현은 `Source/CompanyGrowthRenewal/Private/Manager/`의 `FirebaseAuthSubsystem` · `CloudEconomySubsystem` · `RankingManagerSubsystem` · `ChatManagerSubsystem`을 기준으로 봐 주세요.
+
 - **작성일**: 2026-06-21
 - **상태**: 초판 (실제 소스 정독 기반, grep 검증 완료)
 - **목적**: `server-engineer` 에이전트가 작업 시작 전 반드시 읽을 "무엇이 어디서" SOT. 모든 백엔드 식별자(통계명/UserData 키/엔드포인트/API)는 실제 소스에서 추출·검증된 리터럴.

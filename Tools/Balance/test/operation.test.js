@@ -3,7 +3,7 @@ const assert = require('node:assert');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { recoveryRatio, vaultCapacity, spreadMult, scoreMult, operationTotals } = require('../sim/operation.js');
+const { vaultCapacity, spreadMult, scoreMult, operationTotals } = require('../sim/operation.js');
 const { fakeValues, writeFixture } = require('./helpers/fake_values.js');
 const { loadValues } = require('../sim/values.js');
 
@@ -19,14 +19,18 @@ function fakeValuesWithVolatility(v) {
   return V;
 }
 
-// retune §4: B궁합 기준 C 1.568 / B 3.570 / A 6.487 / S 10.751 (Game, Trend/Building/Stat 1.0)
+// retune §4 표(B궁합, Game, Trend/Building/Stat 1.0)는 운영 총수익을 180·idx² 로 나눈 비율
+// C 1.568 / B 3.570 / A 6.487 / S 10.751 로 적혀 있다. 그 분모를 되돌려 운영 총수익 닫힌식만 고정한다.
+const RETUNE_SECTION4_DIVISOR = 180;
 const CASES = [['C', 0.6875, 1.568], ['B', 1.0625, 3.570], ['A', 1.4375, 6.487], ['S', 1.8125, 10.751]];
-test('회수율 표 재현 (오차 1% 이내, idx 무관)', () => {
+test('운영 총수익 닫힌식 재현 — totalRevenue / idx² 가 retune §4 표와 1% 이내(idx 무관)', () => {
   const V = fakeValues();
-  for (const [grade, q, expected] of CASES) {
+  for (const [grade, q, ratio] of CASES) {
+    const expected = ratio * RETUNE_SECTION4_DIVISOR;
     for (const idx of [10, 55]) {
-      const r = recoveryRatio(V, idx, { grade, q, affinityGrade: 'B', trendMatched: false, buildingIncomeMult: 1, statBonus: 1, industry: 'Game' });
-      assert.ok(Math.abs(r - expected) / expected < 0.01, `${grade}@idx${idx}: ${r} vs ${expected}`);
+      const { totalRevenue } = operationTotals(V, idx, { grade, q, affinityGrade: 'B', trendMatched: false, buildingIncomeMult: 1, statBonus: 1, industry: 'Game' });
+      const perIdxSq = totalRevenue / (idx * idx);
+      assert.ok(Math.abs(perIdxSq - expected) / expected < 0.01, `${grade}@idx${idx}: ${perIdxSq} vs ${expected}`);
     }
   }
 });
@@ -97,14 +101,6 @@ test('operationTotals: Volatility>=1 은 조용한 근사 대신 명시적 에�
   const ctx = { grade: 'B', q: 1.0625, affinityGrade: 'B', trendMatched: false, buildingIncomeMult: 1, statBonus: 1, industry: 'Game' };
   assert.throws(() => operationTotals(fakeValuesWithVolatility(1.0), 10, ctx), /[Vv]olatility/);
   assert.throws(() => operationTotals(fakeValuesWithVolatility(1.5), 10, ctx), /[Vv]olatility/);
-});
-
-test('recoveryRatio: idx 무관 (개발비 N² 계열이면 idx가 소거됨을 재확인)', () => {
-  const V = fakeValues();
-  const ctx = { grade: 'A', q: 1.4375, affinityGrade: 'B', trendMatched: false, buildingIncomeMult: 1, statBonus: 1, industry: 'Game' };
-  const r10 = recoveryRatio(V, 10, ctx);
-  const r55 = recoveryRatio(V, 55, ctx);
-  assert.ok(Math.abs(r10 - r55) / r10 < 0.01, `idx10=${r10} idx55=${r55}`);
 });
 
 // ── F1 (2026-08-03 리뷰): PayoffGamble 의 EventRewardMultiplier 는 BaseRevenuePerSecond 단에 곱해진다 ──

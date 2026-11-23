@@ -31,7 +31,7 @@ const OFFLINE_SETTLE_RATE = 1.0;
 
 // CalculateOfflineGainsInternal(SaveLoadManager.cpp) 이식.
 // opState = {actualRatePerSec, remainingSeconds, vaultCap, stored} — 건물 1개의 운영 상태.
-// 12h 캡(PlayFabManagerSubsystem.cpp:14 OfflineCapSeconds)은 원본에선 호출측에서 미리 클램프하지만,
+// 12h 캡(PlayerSessionSubsystem.h OfflineCapSeconds)은 원본에선 호출측에서 미리 클램프하지만,
 // 이 함수 하나로 오프라인 규칙을 완결시키기 위해 여기서 직접 적용한다(브리핑 지시).
 function offlineGains(values, opState, offlineSeconds, traitFactor) {
   // 60초 미만은 네트워크/재접속 오차로 간주, 무시 (SaveLoadManager.cpp:124)

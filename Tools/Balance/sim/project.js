@@ -54,11 +54,7 @@ function gradeOf(q, values) {
   return 'C';
 }
 
-// durationBonusSec — 부스트 도박의 시간 효과(TimeExtend +T / TimeCut −T). 실코드가 RemainingTime 을
-//   **절대 가감**하므로(ResolveBoostGamble :1684, :1697) 개발 시간 자체가 늘/줄고 그만큼 기여도 따라간다.
-// boostScoreFrac — 같은 함수의 점수 스윙(:1717-1740). 각 활성 스텝에 (TargetSum×Frac)/ActiveCount 를
-//   **절대 가감**하고 0 에서 클램프한다. dps 곱셈이 아니다 — 곱셈 모델은 목표 대비 비율을 왜곡한다.
-function simulateDevelopment(rng, values, calib, roster, projectRow, { tapDuty = 0, durationBonusSec = 0, boostScoreFrac = 0 } = {}) {
+function simulateDevelopment(rng, values, calib, roster, projectRow, { tapDuty = 0 } = {}) {
   const weights = weightsOf(projectRow);
   const targets = disciplineTargets(values, projectRow);
   const active = weights.map((w, i) => (w > 0 ? i : -1)).filter(i => i >= 0);
@@ -66,7 +62,7 @@ function simulateDevelopment(rng, values, calib, roster, projectRow, { tapDuty =
 
   const dps = calib.devScorePerEmpPerSec ?? deriveDevScorePerEmpPerSec(values);
   const duty = tapDuty > 0 ? tapDuty : (calib.noTapDuty ?? DEFAULT_NO_TAP_DUTY);
-  const seconds = Math.max(0, projectRow.Duration + durationBonusSec); // TimeCut 은 FMath::Max(0,...) 클램프(:1697)
+  const seconds = projectRow.Duration;
   // 케이던스(초당 히트 수) = 1 / BaseWorkInterval. 정규화가 ScoreNormInterval(케이던스와 분리된 고정 상수)로
   // 이뤄지므로 평균 총점은 이 값과 무관 — 히트 입자화(그래뉼래러티)만 좌우해 MC 분산에 영향을 준다.
   const hitsPerSec = 1 / values.get('work.baseInterval');
@@ -88,14 +84,6 @@ function simulateDevelopment(rng, values, calib, roster, projectRow, { tapDuty =
       // 개당 점수 = DPS/히트수 (DPS 는 케이던스와 무관하게 보존됨) × 랜덤팩터(0.8~1.2, RandRange 그대로).
       got[pick.i] += ((dps * seconds * duty) / nHits) * (0.8 + 0.4 * rng.next());
     }
-  }
-
-  // 부스트 도박 점수 반영 — ResolveBoostGamble(:1717-1740) 그대로. 활성 스텝 목표합에 Frac 을 곱해
-  // 활성 수로 균등 배분한 절대량을 각 스텝에 가감하고 0 에서 클램프한다(게이트/q 판정 **전**).
-  if (boostScoreFrac !== 0 && active.length > 0) {
-    const targetSum = active.reduce((a, i) => a + targets[i], 0);
-    const perStep = (targetSum * boostScoreFrac) / active.length;
-    for (const i of active) got[i] = Math.max(0, got[i] + perStep);
   }
 
   const passGate = active.every(i => got[i] >= targets[i] * GATE_MIN_CLEAR_RATIO);

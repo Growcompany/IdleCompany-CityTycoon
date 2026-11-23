@@ -5,7 +5,7 @@ import { renderChangePanel } from './knobs.mjs';
 export function render(ctx, mount) {
   let current = null;   // 열려 있는 표
   let draft = null;     // { column, row|null } — 동시에 하나만
-  // 기본 켬 — DT_BoostGamble 같은 표는 NSLOCTEXT 컬럼 5개가 앞을 막아 정작 고칠 수치가 화면 밖으로 밀린다.
+  // 기본 켬 — NSLOCTEXT 컬럼이 많은 표는 정작 고칠 수치가 화면 밖으로 밀릴 수 있다.
   let numericOnly = true;
 
   const search = el('input', { type: 'search', placeholder: '표 이름 검색', 'aria-label': '표 검색' });

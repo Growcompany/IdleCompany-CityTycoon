@@ -11,7 +11,7 @@ test('입금/출금/잔액/소스별 집계', () => {
 });
 test('음수 잔액 = LedgerError', () => {
   const L = new Ledger();
-  assert.throws(() => L.post(0, 'Money', -1, 'K1'), LedgerError);
+  assert.throws(() => L.post(0, 'Money', -1, 'K3'), LedgerError);
 });
 test('assertConsistent: 트랜잭션 합 == 잔액', () => {
   const L = new Ledger();

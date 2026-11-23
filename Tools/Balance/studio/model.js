@@ -14,7 +14,7 @@ const tuneDefault = require('../tune.js');
 const { PROJECT_CURVE_TARGETS } = require('../reseed_project_curve.js');
 
 // 곡선 노브 → project_curve_params.json 의 파라미터 이름. 값이 아니라 "어느 노브가 어느 축을 미는가".
-const CURVE_PARAM = Object.freeze({ reqCurve: 'ANCHOR', devCostCoef: 'COST_COEF' });
+const CURVE_PARAM = Object.freeze({ reqCurve: 'ANCHOR' });
 
 class ModelError extends Error {
   constructor(code, message, details = {}) {

@@ -15,13 +15,6 @@ function getIndustryProfile(values, industry) {
   return row;
 }
 
-function getProjectRow(values, industry, projectIdx) {
-  const rows = values.dt(`DT_Project_${industry}`);
-  const row = rows.find(r => r.ProjectIndex === projectIdx);
-  if (!row) throw new Error(`DT_Project_${industry} 누락 ProjectIndex: ${projectIdx}`);
-  return row;
-}
-
 // ComputePeakSpreadMult(ProjectOperationManager.cpp:786) 이식.
 // 궁합 등급 없음(Grade.IsNone())이면 스프레드 무효(1.0) 그대로.
 // leverage(=DT_IndustryProfile.ReviewLeverage)는 산업마다 다른 값(Game 1.5/IT 0.6/...)이라 필수 인자로
@@ -66,8 +59,8 @@ function decayIntegral(totalSeconds, halfLifeFrac) {
 // BaseRevenuePerSecond(:138)~ActualRevenuePerSecond(:326) 감쇠 적분을 닫힌식으로 직접 계산.
 // 변동성은 전 주기 평균 1.0으로 처리(위 주석 참고) — Volatility>=1 은 즉시 에러.
 function operationTotals(values, projectIdx, ctx) {
-  // eventRewardMult = ProgressData.EventRewardMultiplier (부스트 도박 PayoffGamble 결과). economy-map
-  // 운영 공식대로 BaseRevenuePerSecond 단에 곱한다. 미지정이면 1.0(도박 미실행/다른 EffectType).
+  // eventRewardMult = ProgressData.EventRewardMultiplier (프로젝트 선택지 이벤트 결과).
+  // 운영 공식대로 BaseRevenuePerSecond 단에 곱한다. 미지정이면 1.0.
   const { grade, q, affinityGrade, trendMatched, buildingIncomeMult, statBonus, industry, eventRewardMult = 1 } = ctx;
   const profile = getIndustryProfile(values, industry);
   if (!(profile.Volatility < 1)) {
@@ -108,11 +101,4 @@ function vaultCapacity(values, stableRatePerSec, vaultLv) {
   return Math.max(stableRatePerSec * vaultSeconds(values, vaultLv), floor);
 }
 
-// 회수율 = 총수익 / 개발비 (DT행 DevelopmentCost).
-function recoveryRatio(values, projectIdx, ctx) {
-  const { totalRevenue } = operationTotals(values, projectIdx, ctx);
-  const row = getProjectRow(values, ctx.industry, projectIdx);
-  return totalRevenue / row.DevelopmentCost;
-}
-
-module.exports = { spreadMult, scoreMult, operationTotals, vaultCapacity, recoveryRatio };
+module.exports = { spreadMult, scoreMult, operationTotals, vaultCapacity };

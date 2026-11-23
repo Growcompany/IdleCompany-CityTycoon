@@ -29,7 +29,7 @@ const IDLE_OFFSET_TOL = 1e-9;
 // A-UNWIRED 베이스라인 — 2026-08-02 실측(소비 경로 0건인 EItemType). 이 집합이 바뀌면(배선되거나
 // 새 미배선 아이템이 생기면) 어서션이 실패해 모델/커버리지 갱신을 강제한다.
 const UNWIRED_ITEM_BASELINE = [
-  'AdditionalReroll', 'DepartmentTicket', 'DestructionShield',
+  'DestructionShield',
   'EnhanceScroll', 'LuckyEnhanceTicket', 'ProtectionScroll',
 ];
 
@@ -194,10 +194,10 @@ function assertNoStagePayout(repoRoot) {
   const sites = [];
   lines.forEach((l, i) => {
     const code = stripLiterals(l);
-    if (code.includes('StoreResource(') && !code.includes('::StoreResource')) sites.push(i);
+    if (/\bStore(?:Resource|Revenue)\s*\(/.test(code) && !/::Store(?:Resource|Revenue)\s*\(/.test(code)) sites.push(i);
   });
   if (sites.length === 0) {
-    return { pass: false, detail: `${P.behavior} 에서 StoreResource 호출을 찾지 못함 — 파서/경로 확인 필요(조용한 통과 차단)` };
+    return { pass: false, detail: `${P.behavior} 에서 StoreResource/StoreRevenue 호출을 찾지 못함 — 파서/경로 확인 필요(조용한 통과 차단)` };
   }
 
   const stagePayouts = [];
@@ -216,7 +216,7 @@ function assertNoStagePayout(repoRoot) {
 
   const pass = stagePayouts.length === 0 && unknownScope.length === 0 && accrueGuarded;
   const notes = [
-    `StoreResource 호출 ${sites.length}건 — Stage 분기 내 지급 ${stagePayouts.length}건`,
+    `StoreResource/StoreRevenue 호출 ${sites.length}건 — Stage 분기 내 지급 ${stagePayouts.length}건`,
     accrueIdx < 0 ? 'AccumulatedIncome += 를 찾지 못함' : `적립 Stage 제외 가드 ${accrueGuarded ? '있음' : '없음'}(:${accrueIdx + 1})`,
     unknownScope.length ? `스코프 불명 라인 ${unknownScope.join(',')}` : null,
     stagePayouts.length ? `위반 라인 ${stagePayouts.join(',')}` : null,
@@ -386,7 +386,6 @@ function assertDiamondBudget(values, simInflow) {
   const slotCosts = values.get('diamond.slotCosts');
   const slotTotal = slotCosts.reduce((s, v) => s + v, 0); // DK3 특성 슬롯 3칸 = 유일한 대형 1회성 필수 유출 (0번은 항상 무료라 실지출은 -30)
   const retry = values.get('launch.retryDiamondCost');    // DK2 컨티뉴 / 건
-  const reset = values.get('emp.disciplineResetDiamond'); // DK4 직능 리셋 / 건
   const gachaAdv = values.get('gacha.advancedDiamondCost');
   const gachaPrem = values.get('gacha.premiumDiamondCost');
   const fixedNet = fixedInflow - slotTotal;
@@ -407,13 +406,13 @@ function assertDiamondBudget(values, simInflow) {
     pass,
     detail: `확정유입 ${fmt(fixedInflow)} (코덱스 ${fmt(b.codex)} + 미션 ${fmt(missionTotal)})`
       + ` vs 1회성 필수유출 슬롯 ${fmt(slotTotal)} → 순 ${fmt(fixedNet)}`
-      + `; 건당 유출 컨티뉴 ${fmt(retry)} / 리셋 ${fmt(reset)} / 가챠 ${fmt(gachaAdv)}·${fmt(gachaPrem)}`
+      + `; 건당 유출 컨티뉴 ${fmt(retry)} / 가챠 ${fmt(gachaAdv)}·${fmt(gachaPrem)}`
       + `; 반복유입 VIP EV ${fmt(vip)}/건 → 적자 보전에 ${vipOrdersToCoverDeficit === Infinity ? '보전 불가(소프트락)' : `${vipOrdersToCoverDeficit}건`}`
       + (pass ? '' : ' ← 확정 적자 + 반복유입 0 = 소프트락')
       + simNote,
     data: {
       codex: b.codex, missionTotal, fixedInflow, slotTotal, fixedNet,
-      retry, reset, gachaAdv, gachaPrem, vipPerOrderEV: vip, vipOrdersToCoverDeficit,
+      retry, gachaAdv, gachaPrem, vipPerOrderEV: vip, vipOrdersToCoverDeficit,
       simInflowTotal: simInflow ? simInflow.total : null,
     },
   };
@@ -627,7 +626,7 @@ function assertUnwiredItems(repoRoot, values) {
 
 // ── A-COVERAGE / A-MILEAGE-SHOP ─────────────────────────────────────────────
 const COVERAGE_PATH = 'Tools/Balance/verify/coverage.json';
-const MILEAGE_IDS = ['SHOP-MILEAGE-K1', 'SKIN-MILEAGE-S1', 'SKIN-MILEAGE-K1', 'TRAIT-MILEAGE-S1', 'TRAIT-MILEAGE-K1'];
+const MILEAGE_IDS = ['SHOP-MILEAGE-K1', 'SKIN-MILEAGE-S1', 'TRAIT-MILEAGE-S1'];
 
 function loadCoverage(repoRoot) {
   const p = path.join(repoRoot, COVERAGE_PATH);

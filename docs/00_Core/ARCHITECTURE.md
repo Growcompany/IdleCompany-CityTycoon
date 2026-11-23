@@ -122,7 +122,7 @@ Source/CompanyGrowthRenewal/
 | `BuildingTraitManagerSubsystem` | 건물 특성 가챠/장착 (천장·마일리지 포함) |
 | `WorldFactoryManager` | 세계지도 공장 라인 생산/강화 |
 | `MineManager` | 채광소 자동 채취/강화/오프라인 캐치업 |
-| `PlayFabManagerSubsystem` | 백엔드 (로그인, 플레이어 데이터, 랭킹 통계) |
+| `FirebaseAuthSubsystem` | 인증 (게스트·Google), 표시 이름, 계정 전환·삭제 (PlayFab 은 2026-11-18 제거) |
 | `EmployeeManager` | 직원 생성/성장 3축(직능 SP·강화 ★·잠재 큐브)/조회 |
 | `EntityManager` | 엔티티 생성/관리 (건물, Factory 등) |
 | `SaveLoadManager` | 저장/불러오기 + 지연 저장 (아래 저장 흐름) |

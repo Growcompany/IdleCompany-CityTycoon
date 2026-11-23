@@ -46,7 +46,7 @@ class TuneError extends Error {}
 // dt:<Table>.<Column>@<Row> = 그 행 한 칸
 const DT_KNOB_RE = /^dt:([^.@]+)\.([^@]+?)(?:@(.+))?$/;
 
-// scan.js KNOBS 중 패치 키가 전부 dt: 인 것 = DT 곡선 파생 노브(devCostCoef/reqCurve).
+// scan.js KNOBS 중 패치 키가 전부 dt: 인 것 = DT 곡선 파생 노브(reqCurve).
 // 이름을 박지 않고 판정해야 scan.js 가 노브를 늘려도 여기가 따라온다.
 function isCurveKnob(name) {
   const f = KNOBS[name];
@@ -77,7 +77,7 @@ function routeOf(parsed, valuesDoc) {
 
 // ── 값 파싱 ─────────────────────────────────────────────────────────────────
 // x1.2 / *1.2 / +20% / -20% = 배율, 그 외 숫자 = 절대값.
-// 곡선 노브(devCostCoef/reqCurve)는 절대값 개념이 없어 맨숫자도 배율로 읽는다.
+// 곡선 노브(reqCurve)는 절대값 개념이 없어 맨숫자도 배율로 읽는다.
 function parseValueSpec(raw, { multOnly = false } = {}) {
   if (raw === undefined || raw === null || `${raw}`.trim() === '') throw new TuneError('값이 비었습니다. 예: 1.8 / x1.2 / +20%');
   const s = `${raw}`.trim();
@@ -163,6 +163,10 @@ function findLine(text, entry) {
     at = m ? m.index : -1;
   } else if (entry.mode === 'anchored-window') {
     at = text.indexOf(entry.anchor);
+  } else if (entry.mode === 'csv') {
+    const rowName = entry.row ?? entry.rowPrefix;
+    const m = rowName === undefined ? null : new RegExp(`^${rowName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'm').exec(text);
+    at = m ? m.index : -1;
   }
   if (at < 0) return null;
   return text.slice(0, at).split('\n').length;
@@ -198,7 +202,8 @@ function buildCatalog({
     } else {
       const l = srcLoc.get(key);
       const file = l ? l.file : e.loc;
-      how = `코드+빌드: ${file}:${l && l.line ? l.line : '?'}`;
+      const kind = String(file).startsWith('DataImport/') ? 'CSV+DT 임포트' : '코드+빌드';
+      how = `${kind}: ${file}:${l && l.line ? l.line : '?'}`;
     }
     rows.push({ key, route, value: e.v, sens: sensOf(scanIdx, key), how });
   }
@@ -649,7 +654,7 @@ function simConsumes(table, column, c = simConsumption()) {
 
 // 곡선 params 현재값 — 안내에 "지금 몇인지"를 같이 띄우려고 SOT 파일에서 직접 읽는다.
 // JS 소스를 정규식으로 긁던 방식은 Studio 가 값을 바꾸는 순간 조용히 낡는다 → params JSON 이 SOT.
-const CURVE_PARAM_KEYS = ['ANCHOR', 'TIER_RATIO', 'INTRA_RATIO', 'COST_COEF', 'COST_FLOOR'];
+const CURVE_PARAM_KEYS = ['ANCHOR', 'TIER_RATIO', 'INTRA_RATIO'];
 function reseedParams(paramsPath = CURVE_PARAMS_JSON) {
   const out = {};
   if (!fs.existsSync(paramsPath)) return out;
@@ -665,7 +670,7 @@ function reseedParams(paramsPath = CURVE_PARAMS_JSON) {
 }
 
 // 곡선 노브 → 곡선 params 이름. 값이 아니라 "어느 노브를 만지는가"의 매핑.
-const CURVE_PARAM = { devCostCoef: 'COST_COEF', reqCurve: 'ANCHOR' };
+const CURVE_PARAM = { reqCurve: 'ANCHOR' };
 
 const relRepo = p => path.relative(REPO_ROOT, p).replace(/\\/g, '/');
 
@@ -859,7 +864,7 @@ const USAGE = `빠른 밸런스 튜닝
 
 노브
   <values 키>                 예: quality.gradeLifespanMin  (list 로 확인)
-  devCostCoef | reqCurve      DT 곡선 배율 노브(리시드 위임)
+  reqCurve                    DT 곡선 배율 노브(리시드 위임)
   dt:<Table>.<Column>[@<Row>] DT 셀/컬럼 직접 지정 — apply 가 실제로 쓰는 형태
 
 값

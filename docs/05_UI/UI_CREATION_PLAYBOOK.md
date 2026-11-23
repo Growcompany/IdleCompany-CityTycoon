@@ -6,6 +6,8 @@
 
 UE 5.4 / CommonUI 기반. 모든 경로는 프로젝트 루트 `CompanyGrowthRenewal/` 기준.
 
+**레퍼런스부터 확인 [확정 2026-10-24]:** 새 UI·외형/배치 수정·목업을 시작할 때 [레퍼런스 원본 확인 절차](UI_REFERENCE_LIBRARY.md#reference-preflight)를 적용한다. `references/`에서 같은 역할 이미지를 직접 열고 참고 파일·관찰 특징·반영할 점을 아래 브리프와 §0.4 재사용 대조에 함께 남긴다. 파일명/요약만 보거나 이전 시안의 색감을 기억으로 재구성하는 것으로 대체하지 않는다.
+
 ---
 
 ## 0. 시작 전 — 라이브 시스템 먼저 확인 (함정 #1)
@@ -137,7 +139,7 @@ FVector2D CanvasLocal = MyCanvasGeo.AbsoluteToLocal(Abs);   // ✅ SafeZone/DPI 
 같은 좌표를 **루트/레이어 위젯의 `NativePaint` 에서 절대좌표 역변환으로 직접 그리면** 레이아웃↔페인트 공간 불일치(조상 렌더 트랜스폼)로 어긋남 — 픽셀 고정 오차라 줌아웃일수록 커져 "줌 의존 버그"처럼 보임 (2026-06-04 선택 셰브론에서 실측·진단).
 - **월드 앵커**(건물/액터 추적) → 슬롯 배치 (버블/벽돌 플라이아웃/FloatingNumber/SelectionChevron 전부 이 방식)
 - **Slate "절대좌표"는 두 종류** (2026-06-04 탭링 실측·엔진 소스 검증): `OnPaint` 의 `AllottedGeometry` 는 **윈도우 공간**, `GetCachedGeometry()`/`GetTickSpaceGeometry()`/포인터 이벤트는 **OS 스크린 공간**(엔진 용어 "desktop" — 모바일에선 풀스크린이라 둘이 일치, PC/PIE 에선 창 위치+타이틀바만큼 다름). 근거: `SWidget.cpp:1456` `DesktopGeometry = AllottedGeometry + WindowToDesktopTransform`.
-- **포인터 기준**(터치/커서 링) → 루트 NativePaint 로 그려도 되지만: ① 좌표 변환은 `GetTickSpaceGeometry().AbsoluteToLocal(스크린좌표)`(스크린 공간 지오메트리), 드로잉만 페인트 `AllottedGeometry.ToPaintGeometry()` — **두 지오메트리의 로컬 공간은 동일**해서 이 조합이 0오차. 페인트 AllottedGeometry 로 AbsoluteToLocal 하면 창 위치만큼 어긋남. ② 좌표 소스는 `GetCursorPos()` 단독 금지 — **모바일 터치는 OS 커서를 안 움직임**(`FAndroidCursor` 갱신은 하드웨어 마우스 이벤트뿐 → 디바이스에서 (0,0) 고정). `FSlateUser::GetPointerPosition(0)` 가 nonzero 면 그 값(터치는 눌린 동안만 등록, release 시 제거), 아니면 `GetCursorPos()` 폴백. `IsTouchPointerActive` 는 `SLATE_SCOPE`(모듈 외부 protected)라 사용 불가. 실례: `InGameLayerWidget::GetPointerAbsolute()`.
+- **포인터 기준**(터치/커서 링) → 루트 NativePaint 로 그려도 되지만: ① 좌표 변환은 `GetTickSpaceGeometry().AbsoluteToLocal(스크린좌표)`(스크린 공간 지오메트리), 드로잉만 페인트 `AllottedGeometry.ToPaintGeometry()` — **두 지오메트리의 로컬 공간은 동일**해서 이 조합이 0오차. 페인트 AllottedGeometry 로 AbsoluteToLocal 하면 창 위치만큼 어긋남. ② 좌표 소스는 `GetCursorPos()` 단독 금지 — **모바일 터치는 OS 커서를 안 움직임**(`FAndroidCursor` 갱신은 하드웨어 마우스 이벤트뿐 → 디바이스에서 (0,0) 고정). `FSlateUser::GetPointerPosition(0)` 가 nonzero 면 그 값(터치는 눌린 동안만 등록, release 시 제거), 아니면 `GetCursorPos()` 폴백. `IsTouchPointerActive` 는 `SLATE_SCOPE`(모듈 외부 protected)라 사용 불가. 실례: `UGlobalUtilFunctions::GetPointerAbsolutePosition()`. ③ **짧은 탭은 처리 시점에 이미 손을 뗀 상태**라 그때 포인터를 다시 읽으면 (0,0) 이다 — 누를 때 저장한 좌표를 넘길 것(실례: `UInteractableInputHandler::SavedTouchAbsolutePos` → `UUIManagerSubsystem::SpawnTapRing`).
 - **요지: 변환은 입력 좌표와 같은 공간의 지오메트리로** — 슬롯(레이아웃 단일 시스템)이거나, 페인트 직접 드로잉이면 스크린좌표→`GetTickSpaceGeometry`→로컬→페인트 지오메트리 순.
 - 진단법(재사용): ① `DrawDebugBox`(3D, 초록) vs UI(빨강) → 바운드/투영 분리 ② 투영 결과 `Deproject` 역투영 레이가 대상 관통? → 투영행렬/UI매핑 분리 ③ 포인터 이펙트는 화면 구석 클릭으로 어긋남 노출
 
@@ -149,7 +151,7 @@ FSlateDrawElement::MakeLines(OutDrawElements, Layer, Geo.ToPaintGeometry(), Poin
     ESlateDrawEffect::None, Color, /*AA*/true, Thickness);
 ```
 - 애니메이션(팝/페이드/회전)은 NativeTick 에서 상태 갱신, NativePaint(const)는 읽기만.
-- **모양과 위치를 분리**: 도형은 *전용 소형 위젯*의 NativePaint 로 자기 로컬 공간에 그리고(자가 트리 루트 = `USizeBox` 고정 크기), 배치는 슬롯이 담당 → 위 좌표 함정 원천 차단. 실례: `USelectionChevronWidget`(이중 V), InGameLayer 탭링/홀드게이지(포인터 기준이라 레이어 직접 페인트).
+- **모양과 위치를 분리**: 도형은 *전용 소형 위젯*의 NativePaint 로 자기 로컬 공간에 그리고(자가 트리 루트 = `USizeBox` 고정 크기), 배치는 슬롯이 담당 → 위 좌표 함정 원천 차단. 실례: `USelectionChevronWidget`(이중 V), `UTapRingWidget`(탭 링 — 포인터 기준이라 캔버스를 덮는 위젯이 절대좌표를 로컬로 옮겨 직접 페인트).
 - `TArray` 함정: 폴리라인 닫을 때 `Pts.Add(Pts[0])` 금지(재할당 시 dangling assert → 에디터 크래시 실측) — 복사본으로 Add.
 - **미터 한계 함정 (2026-06-04 셰브론 꼭짓점 실측)**: AA 굵은 라인은 `FLineBuilder`(`ElementBatcher.cpp`) 규칙 2개를 넘으면 꼭짓점에서 **스트립이 분할**(미터 대신 캡 2개)돼 모양이 깨짐. ① **꺾임각 > 76.5°** (`cos(꺾임각/2) ≥ 0.7854` 조건) — V/화살표 등 뾰족 도형은 그리기 전 `2·atan(반폭/깊이)` 계산해서 한계 안인지 확인. 셰브론 36/28(75.8°)→48/38(76.74°) 비균등 확대로 0.0013 차 탈락 실측 — **비율은 숨은 불변량, 확대 시 정확히 유지**. ② **짧은 세그먼트 + 굵은 선** — 미터가 세그먼트 절반을 넘으면 분할(DPI 스케일 의존)이라 둥근 모서리用 잘게 쪼갠 호도 위험. 우회(팔 분리+겹침/디스크 조인)는 반투명에서 알파 중첩 얼룩(1-(1-a)²)을 만드니 **한 줄 폴리라인 + 각도를 한계 안으로**가 정답.
 
@@ -313,6 +315,7 @@ DeactivateWidget();
 
    ⇒ **실무 하한 = 144~154.** 상시 노출 버튼(뒤로/탭/CTA)은 이 대역을 지킬 것.
    88 같은 값은 **폰에서 24dp** 로 권장의 절반이다.
+   **보이는 크기를 키우기 싫으면 히트만 넓힌다 `[2026-11-09]`** ― `UButtonWidget` 계열은 인스턴스 노브 `TouchMinSize`/`TouchBias`, 면을 직접 그리는 `UButton` 은 `UTouchExtentBox` 로 감싼다(카탈로그 「터치 범위 확장」). 레이아웃이 안 바뀌므로 HUD처럼 크기를 못 키우는 곳에 먼저 쓴다. 판정은 사각형이 아니라 `CGR.UI.ReadabilityProbe` 의 `touch_w/touch_h`(실제 히트 판정 ― 위에 그려진 이웃에 먹힌 몫이 빠진다).
    ⚠ 화면 **모서리**에 놓이는 버튼(가로모드 상단 좌우)은 그립상 가장 닿기 어려운 구역이므로 대역 상단을 쓸 것.
    ※ 이 프로젝트의 기존 `MinHeight` 분포(트리 101개)는 `80(15) / 150(12) / 88(11) / 72(11) / 60(8) / 130(7)` —
    **130~150 클러스터가 이미 존재**하므로 144 는 outlier 가 아니다. 손봐야 할 집단은 60~88 쪽.
@@ -431,6 +434,19 @@ DeactivateWidget();
 9. **고정 px 레이아웃**(건물마다 크기 다름) → 바운드/월드투영 기반 동적 배치.
 10. **월드 앵커 좌표를 루트 NativePaint 로 직접 드로잉** → 레이아웃↔페인트 공간 불일치로 줌 의존처럼 보이는 어긋남 (§3 "월드 앵커 UI 배치"). 슬롯 배치로. **기존 검증 시스템(버블) 참고 시 경로 전체를 복제할 것 — 앵커만 베끼고 배치 방식을 바꾸면 검증 무효.**
 
+19. **NEXON 에 줄바꿈 없는 공백(U+00A0) 글리프가 없다 — 두부로 나온다** `[실측 2026-10-26 스카이라인 판정 띠]` → 두 줄 문구에서 낱말이 홀로 남지 않게 하려고 `돌파 가능` 을 넣었더니 화면에 `돌파□가능`. 줄을 정하고 싶으면 `\n` 으로 직접 나눈다(`Tools/SkylineLobby` 캡처 r4 → r5). 더 나은 길은 **한 줄에 들어가게 문구를 줄이는 것**이다 ― 9b 에서 `조건에 따라 돌파 가능`(코드 줄바꿈) 을 `조건부 돌파 가능`(한 줄)으로 바꿨다. 코드에 줄바꿈을 박으면 폭·언어가 바뀔 때 깨진다.
+20. **SkylineMap 같은 전용 맵을 `-game` 으로 직행하면 직원 명부가 비어 있다** `[실측 2026-10-26]` → 세이브(HQ 레벨 등)는 읽히지만 `UEmployeeManager` 명부는 메인맵 로드가 채운다. 직원·에이스가 나오는 화면 검수는 **`MainMap_City` 로 띄운 뒤 실제 진입 치트(`SideOpenSkyline`)로 넘어갈 것** — 직행 캡처는 「에이스 0명」 화면만 찍는다.
+21. **`-game` 파이썬에는 `unreal.SubsystemBlueprintLibrary` 가 없다** `[실측 2026-10-26]` → 게임 인스턴스 서브시스템은 `ObjectIterator(unreal.<Subsystem>)` 에서 `get_outer() == GameplayStatics.get_game_instance(world)` 로 찾는다. 위젯 지오메트리도 못 읽으므로 피팅 단언은 C++ 콘솔 명령으로 둔다(선례 `CGR.Skyline.FitProbe` ― 글자 desired ≤ alloc · 실효 pt ≥ 21 · 화면 안 · 블록 겹침 · 터치 141). 콘솔 인자 경로는 따옴표째 들어오므로 `TrimQuotes()` 할 것.
+22. **RoundedBox 브러시에 그라데이션 텍스처를 넣어 「아래가 진한 그늘」을 만들면 거의 안 보인다** `[실측 2026-10-26 스카이라인 에이스 카드]` → `DrawAs=RoundedBox` + `ResourceObject=GradationImg_Bottom` 그늘 위 28px 글자가 밝은 초상 옷 위에서 읽히지 않았다(r1). 그늘을 Image + 같은 텍스처로 바꿔도(r2) 부족했다. 글자 받침은 **불투명에 가까운 단색 띠(`lo.rounded_corners` 로 아래 모서리만 둥글게)** 가 확실하다 — 캡처로만 드러난다(FitProbe 통과).
+23. **WidgetSwitcher 의 꺼진 장면 아래 위젯은 지난 캐시 지오메트리를 들고 있다** `[2026-10-26]` → 피팅 단언이 꺼진 장면 글자를 검사하면 거짓 실패/통과가 난다. `IsShown` 은 부모가 스위처면 `GetActiveWidget()==자신` 인지, 안쪽 유저 위젯 경계(`WidgetTree→Outer`)를 넘어 끝까지 올라가며 본다(`SkylineLobbyFitProbe.cpp`).
+24. **RED 스텁을 되돌린 뒤 빌드가 `Target is up to date` 로 끝났다 — 복원 파일의 mtime 이 옛것이다** `[실측 2026-10-26 스카이라인 9b]` → `shutil.copy2`(또는 mtime 을 보존하는 복사)로 원본을 되돌리면 소스가 obj 보다 오래돼 UBT 가 컴파일을 건너뛴다 — 스텁이 든 바이너리로 GREEN 시험을 돌리게 된다. 복원 뒤 `touch` 하고 다시 빌드할 것(빌드 로그에 그 파일이 `Compile` 로 찍히는지 확인).
+25. **사무실 직원 패널(`UOfficeEmployeePanelWidget::PushForEmployee`)을 도시(MainMap)에서 열면 「사무실 밖에서 대기 중인 직원입니다 · [자리 배치]」 카드가 떴다** `[실측·수정 2026-10-26]` → 패널은 사무실 직원 액터(`FindWorkerActor`)를 찾아 카메라를 맞추는데 도시에는 그 액터가 없어 모든 직원이 「대기」로 보였다. 수정 = 패널 안의 판단 지점(`ApplyWorldFocus`·뷰포트 재프레이밍)에서 `GI->IsInOfficeMap()` 일 때만 `ShowBenchView`, 아니면 `HideBenchView`(카드 접고 살펴보기 종료) — 도시에서는 성장/잠재능력/장비 탭만 보인다. 호출부(UIManager)에서 막지 않는다 ― 판단은 액터를 찾는 패널이 가진다. 다른 맵에서 이 패널을 열 때 월드 의존 연출(카메라·살펴보기)이 맵 조건으로 걸러지는지 볼 것.
+26. **로비에서 최고 층이 바뀌었는데 3D 탑의 불·링·카메라가 옛 층에 남았다** `[실측·수정 2026-10-26 스카이라인 100층]` → 화면이 `OnSideContentChanged` 에 글자만 다시 채우고(`RefreshAll`) 월드 액터 동기화(`ShowTowerInWorld`)는 탭 선택·결과 [확인] 에서만 불렀다. 그래서 로비에 머문 채 값이 바뀌면(치트·데이터 갱신) 「100F」 글자 위로 37층까지만 켜진 탑이 보였다 — 탑 메시 구간 수 문제로 오진하기 쉽다. 데이터 변경 처리기에서 **글자 갱신과 월드 갱신을 같이** 부를 것(같은 층이면 건너뛰는 가드는 액터 쪽에 둔다). 캡처 상태 JSON 의 `lit == best` 로 단언한다.
+27. **Bungee 숫자 글꼴의 `x20` 이 「X20」 으로 보인다** `[실측 2026-10-26]` → Bungee 는 소문자가 없어 ASCII `x` 를 대문자 모양으로 그린다. Bungee 칸의 곱셈 수량은 `×`(U+00D7, Bungee·NEXON 둘 다 글리프 있음)로 쓴다. 공용 `CGRewardChip::FormatQuantity` 의 `x` 는 다른 화면(NEXON/Pretendard)이 쓰므로 그대로 두고 Bungee 를 쓰는 소비처에서 따로 포맷한다(`UTrainingRewardChipWidget::ConfigureEntry`).
+28. **말줄임만 켜고 경계 클립을 생략함** → `Ellipsis`와 할당 폭의 `ClipToBounds`를 함께 사용한다. 기존 §0.4.1과 출시 작품명 규격을 따른다.
+29. **단계 버튼을 `SetIsEnabled(false)`로 끄면 자식까지 흐려짐** → 이번 생산 설정 창에서는 약45% 알파로 그려졌다. `SetIsInteractionEnabled`로 입력을 막고 버튼 면·글자색을 따로 바꾼다. 위치: `ProductionStartPopupWidget.cpp`.
+30. **`NativePaint`에서 `GetCachedGeometry()`와 페인트 좌표를 섞음** → 스크린/윈도우 공간을 구별하고 변환은 입력과 같은 공간에서 한다. 기존 §3 「월드 앵커 UI 배치」를 따른다.
+31. **RoundedBox 페이드에 테두리만 남음** → 면·테두리 알파를 함께 쓸 때 `OutlineSettings.bUseBrushTransparency`를 켠다. 기존 §6.2 「RoundedBox 테두리」 함정을 따른다.
 ---
 
 ## 설계 노트 — 패턴 선택 기준

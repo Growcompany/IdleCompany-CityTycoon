@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 'use strict';
-// DT_Project_*.csv 요구치/개발비 리시드 — 순수 계산 + 명시적 CLI.
+// DT_Project_*.csv 요구치 리시드 — 순수 계산 + 명시적 CLI.
 //   node Tools/Balance/reseed_project_curve.js                 리포트만(파일 안 씀)
 //   node Tools/Balance/reseed_project_curve.js --write         변경된 CSV 만 기록
 //   node Tools/Balance/reseed_project_curve.js --params '{"ANCHOR":140}' --write
@@ -25,17 +25,16 @@ const PROJECT_CURVE_TARGETS = Object.freeze([
 
 // 파라미터 의미(값의 근거는 project_curve_params.json 을 미는 쪽 문서 — TUNING.md / 밸런스 스펙):
 //   요구 곡선  ΣTargetScore(idx) = ANCHOR × TIER_RATIO^(T-1) × INTRA_RATIO^(i-1),  T=티어(1~10), i=티어 내 위치(1~10)
-//   개발비      max(COST_FLOOR, round(COST_COEF × idx²))
-const PARAM_KEYS = Object.freeze(['ANCHOR', 'TIER_RATIO', 'INTRA_RATIO', 'COST_COEF', 'COST_FLOOR']);
+const PARAM_KEYS = Object.freeze(['ANCHOR', 'TIER_RATIO', 'INTRA_RATIO']);
 
 const STEP_COLUMNS = Object.freeze(['RequiredScore_Step1', 'RequiredScore_Step2', 'RequiredScore_Step3', 'RequiredScore_Step4']);
 const WEIGHT_COLUMNS = Object.freeze(['Weight_Plan', 'Weight_Dev', 'Weight_Graphics', 'Weight_Sound', 'Weight_Server', 'Weight_QA']);
-const REQUIRED_COLUMNS = Object.freeze(['ProjectIndex', 'Duration', 'DevelopmentCost', ...STEP_COLUMNS, ...WEIGHT_COLUMNS]);
+const REQUIRED_COLUMNS = Object.freeze(['ProjectIndex', 'Duration', ...STEP_COLUMNS, ...WEIGHT_COLUMNS]);
 const PROJECT_ROWS = 100;
 
 function normalizeParams(input) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) {
-    throw new Error(`곡선 params 는 ${PARAM_KEYS.join('/')} 5개를 담은 객체여야 합니다.`);
+    throw new Error(`곡선 params 는 ${PARAM_KEYS.join('/')} ${PARAM_KEYS.length}개를 담은 객체여야 합니다.`);
   }
   const missing = PARAM_KEYS.filter(k => !(k in input));
   if (missing.length) throw new Error(`곡선 params 키 누락: ${missing.join(', ')}`);
@@ -147,10 +146,9 @@ function computeRow(idx, weights, oldSteps, params) {
   // Step4 = 죽은 컬럼이지만 UI 4곳이 표시 → 평균값으로 채운다 (m-1)
   const s4 = Math.max(1, Math.round((newS[0] + newS[1] + newS[2]) / 3));
 
-  const cost = Math.max(params.COST_FLOOR, Math.round(params.COST_COEF * idx * idx));
   // 실제 반영된 ΣTargetScore 역산 (반올림 후)
   const actualBase = (newS[0] + newS[1] + newS[2]) / 3 * 2;
-  return { T, i, want: sigmaTarget, got: actualBase * sumW / maxW, steps: [newS[0], newS[1], newS[2], s4], cost };
+  return { T, i, want: sigmaTarget, got: actualBase * sumW / maxW, steps: [newS[0], newS[1], newS[2], s4] };
 }
 
 // ── 한 표 리시드 (순수: text in, text out — 파일을 열지 않는다) ──────────────
@@ -169,7 +167,6 @@ function reseedProjectCsv({ text, params = DEFAULT_PARAMS, table = null, csvName
   if (missing.length) fail(`필수 컬럼 없음: ${missing.join(', ')} — 이 산업은 컬럼 저작이 선행되어야 합니다.`);
 
   const cIdx = colOf('ProjectIndex');
-  const cCost = colOf('DevelopmentCost');
   const cStep = STEP_COLUMNS.map(colOf);
   const cW = WEIGHT_COLUMNS.map(colOf);
   const cDur = colOf('Duration');
@@ -203,7 +200,6 @@ function reseedProjectCsv({ text, params = DEFAULT_PARAMS, table = null, csvName
 
     const dur = toNumber(fields[cDur]);
     if (!Number.isFinite(dur) || dur <= 0) fail(`${rowNo}행 Duration 은 양수여야 합니다.`);
-    if (!Number.isFinite(toNumber(fields[cCost]))) fail(`${rowNo}행 DevelopmentCost 가 수치가 아닙니다.`);
 
     parsed.push({ line: r, fields, idx, steps, weights, dur });
   }
@@ -222,9 +218,8 @@ function reseedProjectCsv({ text, params = DEFAULT_PARAMS, table = null, csvName
       fields[col] = next;
     };
     cStep.forEach((col, k) => put(col, c.steps[k]));
-    put(cCost, c.cost);
     outLines[row.line] = { text: fields.join(','), eol: lines[row.line].eol };
-    report.push({ idx: row.idx, tier: c.T, want: c.want, got: c.got, cost: c.cost, duration: row.dur });
+    report.push({ idx: row.idx, tier: c.T, want: c.want, got: c.got, duration: row.dur });
   }
   report.sort((a, b) => a.idx - b.idx);
 
@@ -268,7 +263,7 @@ function formatTarget(t) {
   const out = [];
   const R = t.rows;
   out.push(`=== ${t.table || t.csvName} — ${t.rowCount}행 리시드 (${t.status === 'changed' ? `변경 셀 ${t.changedCells}개` : '변경 없음'}) ===`);
-  out.push('idx  T    ΣTarget  오차%    C필요   S필요      개발비   운영(C)  운영수익(C)  회수율');
+  out.push('idx  T    ΣTarget  오차%    C필요   S필요   운영(C)  운영수익(C)');
   for (const s of [1, 5, 10, 11, 25, 41, 50, 51, 75, 91, 100]) {
     const x = R.find(v => v.idx === s);
     if (!x) continue;
@@ -279,14 +274,13 @@ function formatTarget(t) {
       pad(x.idx, 3), pad(x.tier, 2),
       pad(x.got.toFixed(1), 10), pad(err, 6),
       pad(x.got.toFixed(0), 8), pad((x.got * 1.8).toFixed(0), 8),
-      pad(x.cost, 11),
       pad(opMin < 60 ? `${opMin.toFixed(0)}분` : `${(opMin / 60).toFixed(1)}시간`, 8),
-      pad(rev.toFixed(0), 12), pad((rev / x.cost).toFixed(2), 7),
+      pad(rev.toFixed(0), 12),
     ].join(' '));
   }
   const f = R[0];
   const l = R[R.length - 1];
-  out.push(`총 배수: ΣTarget ×${(l.got / f.got).toFixed(1)} / 개발비 ×${(l.cost / f.cost).toFixed(1)} / 요구DPS ×${((l.got / l.duration) / (f.got / f.duration)).toFixed(1)}`);
+  out.push(`총 배수: ΣTarget ×${(l.got / f.got).toFixed(1)} / 요구DPS ×${((l.got / l.duration) / (f.got / f.duration)).toFixed(1)}`);
   out.push(`반올림 최대 오차: ${t.maxErrorPct.toFixed(1)}%`);
   return out.join('\n');
 }
@@ -320,7 +314,7 @@ const USAGE = `프로젝트 곡선 리시드 (DT_Project_Game / Finance / IT 3�
   node Tools/Balance/reseed_project_curve.js [--csv-dir <dir>] [--params <json|파일>] [--write]
 
   --params   곡선 파라미터. JSON 문자열('{"ANCHOR":140}') 은 현재 SOT 위에 얹는 부분 override,
-             파일 경로는 5키 전체를 담은 JSON 이어야 한다.
+             파일 경로는 3키 전체를 담은 JSON 이어야 한다.
              생략하면 Tools/Balance/project_curve_params.json (곡선 SOT).
   --csv-dir  CSV 폴더. 생략하면 <repo>/DataImport.
   --write    실제로 기록. 없으면 리포트만 내고 파일은 그대로 둔다.`;

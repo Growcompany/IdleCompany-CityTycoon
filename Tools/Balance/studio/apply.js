@@ -72,7 +72,8 @@ function createApplyService({
   reseed = reseedDefault,
   now = () => new Date(),
 }) {
-  const CURVE_READBACK = ['DevelopmentCost', 'RequiredScore_Step1'];
+  // 리시드가 직접 쓰는 Step1 과, 그 평균으로 파생되는 Step4 를 함께 대조한다.
+  const CURVE_READBACK = ['RequiredScore_Step1', 'RequiredScore_Step4'];
 
   function record(base, extra) {
     const rec = { ...base, ...extra };

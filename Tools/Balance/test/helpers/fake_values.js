@@ -8,7 +8,7 @@ const { loadValues } = require('../../sim/values.js');
 // DT_Project_Game 컬럼명은 Tools/Balance/out/values.json 실측 그대로(다른 이름이면 리임포트 시 조용히 깨짐).
 // Weight_*=[2,4,3,2,0,2](기획/개발/그래픽/사운드/서버/QA), RequiredScore_Step1~3=18/18/19 → TargetBase 36.667,
 // ΣTarget 119.17 ≈ gate_passrate.js 의 실측 SIGMA_TARGET 119.2 (§ ComputeDisciplineTargetBase 역산).
-function makeGameProjectRow(idx, developmentCost) {
+function makeGameProjectRow(idx) {
   return {
     Name: `Project${String(idx).padStart(3, '0')}`,
     CompanyType: 'Game',
@@ -21,7 +21,6 @@ function makeGameProjectRow(idx, developmentCost) {
     Genre: '아케이드',
     Material: '토이',
     Duration: 15,
-    DevelopmentCost: developmentCost,
     RequiredScore_Step1: 18,
     RequiredScore_Step2: 18,
     RequiredScore_Step3: 19,
@@ -44,7 +43,7 @@ const BAND_GENRES = ['아케이드', '퍼즐', '캐주얼'];
 function makeBandRow(idx) {
   const req = Math.round(11 * Math.pow(1.0664, idx - 1));
   return {
-    ...makeGameProjectRow(idx, Math.max(700, 180 * idx * idx)),
+    ...makeGameProjectRow(idx),
     Genre: BAND_GENRES[idx % BAND_GENRES.length],
     VariantKey: BAND_GENRES[idx % BAND_GENRES.length],
     Material: BAND_MATERIALS[idx % BAND_MATERIALS.length],
@@ -114,13 +113,26 @@ function buildRaw() {
       // Task9 — 실 out/values.json 추출값 그대로.
       'diamond.codexTier': { v: 20, src: 'src', loc: 'fake' },
       'diamond.codexFull': { v: 200, src: 'src', loc: 'fake' },
-      'gacha.softPityStart': { v: 40, src: 'src', loc: 'fake' },
-      'gacha.hardPity': { v: 60, src: 'src', loc: 'fake' },
-      'gacha.softPityBonus': { v: 0.02, src: 'src', loc: 'fake' },
+      // DT_GachaPityRule / DT_GachaRarityOdds CSV 값 그대로(subecon.test.js 가 실 CSV 추출값과 대조).
+      'gacha.advanced.softPityStart': { v: 70, src: 'src', loc: 'fake' },
+      'gacha.advanced.hardPity': { v: 100, src: 'src', loc: 'fake' },
+      'gacha.advanced.softPityBonusPct': { v: 2, src: 'src', loc: 'fake' },
+      'gacha.advanced.mileagePerPull': { v: 0, src: 'src', loc: 'fake' },
+      'gacha.premium.softPityStart': { v: 50, src: 'src', loc: 'fake' },
+      'gacha.premium.hardPity': { v: 80, src: 'src', loc: 'fake' },
+      'gacha.premium.softPityBonusPct': { v: 2, src: 'src', loc: 'fake' },
+      'gacha.premium.mileagePerPull': { v: 1, src: 'src', loc: 'fake' },
+      'gacha.odds.recruitNormal': { v: [
+        { Name: 'Recruit_Normal_HR0', Common: 100, Unusual: 0, Rare: 0, Epic: 0, Legendary: 0, HRAnchor: 0 },
+        { Name: 'Recruit_Normal_HR10', Common: 88, Unusual: 10, Rare: 2, Epic: 0, Legendary: 0, HRAnchor: 10 },
+        { Name: 'Recruit_Normal_HR20', Common: 78, Unusual: 17, Rare: 5, Epic: 0, Legendary: 0, HRAnchor: 20 },
+        { Name: 'Recruit_Normal_HR30', Common: 70, Unusual: 24, Rare: 5.5, Epic: 0.5, Legendary: 0, HRAnchor: 30 },
+        { Name: 'Recruit_Normal_HR50', Common: 62, Unusual: 28, Rare: 9, Epic: 1, Legendary: 0, HRAnchor: 50 },
+      ], src: 'src', loc: 'fake' },
+      'gacha.odds.recruitAdvanced': { v: { Name: 'Recruit_Advanced', Common: 20, Unusual: 45, Rare: 28, Epic: 6.5, Legendary: 0.5 }, src: 'src', loc: 'fake' },
+      'gacha.odds.recruitPremium': { v: { Name: 'Recruit_Premium', Common: 0, Unusual: 30, Rare: 45, Epic: 22, Legendary: 3 }, src: 'src', loc: 'fake' },
       'gacha.advancedDiamondCost': { v: 30, src: 'src', loc: 'fake' },
       'gacha.premiumDiamondCost': { v: 50, src: 'src', loc: 'fake' },
-      // Task9 fix — 리뷰 지적(마일리지 교환 200 미모델링) 반영, GachaRecruitmentData.h FGachaMileageData::ExchangeCost 그대로.
-      'gacha.mileageExchangeCost': { v: 200, src: 'src', loc: 'fake' },
       // Task9 — 2026-08-02 신규 extract_src manifest 엔트리(CityCompanyData.h/BrickFactory.h) 그대로.
       'city.critChanceDefault': { v: 0.12, src: 'src', loc: 'fake' },
       'city.critMultDefault': { v: 4.0, src: 'src', loc: 'fake' },
@@ -141,8 +153,11 @@ function buildRaw() {
       'exp.operationBuildingRevenueRate': { v: 0.01, src: 'src', loc: 'fake' },
       'exp.operationEmployeeBase': { v: 100, src: 'src', loc: 'fake' },
       'exp.qualityMult': { v: [0.3, 0.5, 0.8, 1.0, 1.3, 1.5], src: 'src', loc: 'fake' }, // [F,D,C,B,A,S]
-      'emp.levelExpBase': { v: 100, src: 'src', loc: 'fake' },
-      'emp.levelExpCoef': { v: 1.5, src: 'src', loc: 'fake' },
+      'emp.trainingMaxLevel': { v: Math.floor((2 ** 31 - 1) / 150), src: 'src', loc: 'fake' },
+      'emp.workPowerPerLevel': { v: 3, src: 'src', loc: 'fake' },
+      'emp.trainingCostPerLevel': { v: 150, src: 'src', loc: 'fake' },
+      'emp.commonDisciplineTotal': { v: 8, src: 'src', loc: 'fake' },
+      'emp.primaryDisciplineShare': { v: 0.65, src: 'src', loc: 'fake' },
     },
     dt: {
       DT_Project_Game: [
@@ -158,7 +173,6 @@ function buildRaw() {
           Genre: '아케이드',
           Material: '토이',
           Duration: 15,
-          DevelopmentCost: 700,
           RequiredScore_Step1: 18,
           RequiredScore_Step2: 18,
           RequiredScore_Step3: 19,
@@ -170,12 +184,12 @@ function buildRaw() {
           Weight_Server: 0,
           Weight_QA: 2,
         },
-        // Task6 회수율 재현용 — 브리핑 지정 개발비 곡선 max(700, 180·idx²) (project_balance_redesign 개발비 N² 계열).
-        makeGameProjectRow(10, Math.max(700, 180 * 10 * 10)),
-        makeGameProjectRow(55, Math.max(700, 180 * 55 * 55)),
+        // Task6 운영 총수익 닫힌식 앵커(idx 10/55 — 총수익이 idx² 에 비례함을 두 점으로 확인).
+        makeGameProjectRow(10),
+        makeGameProjectRow(55),
         ...bandRows(), // Task10 — T1~T3 밴드 채움(위 makeBandRow 주석 참고)
       ],
-      // Task10 — 궁합/빌딩레벨/상점/도박 DT. 월드 러너가 소비하는 최소 집합.
+      // Task10 — 궁합/빌딩레벨/상점 DT. 월드 러너가 소비하는 최소 집합.
       DT_ProjectAffinity: affinityRows(),
       // 실 out/values.json DT_BuildingLevel 앞 12행 그대로(RequiredEXP=누적, MaxWorkstations=Lv+1).
       DT_BuildingLevel: [
@@ -197,20 +211,14 @@ function buildRaw() {
         { Name: 'Daily_RecruitNormal', Tab: 'Daily', Item: 'RecruitTicketNormal', Quantity: 1, Currency: 'Money', Price: 30000, LimitCount: 2, SortOrder: 10 },
         { Name: 'Weekly_RecruitAdv', Tab: 'Weekly', Item: 'RecruitTicketAdvanced', Quantity: 1, Currency: 'Money', Price: 300000, LimitCount: 2, SortOrder: 10 },
       ],
-      // 실 out/values.json DT_BoostGamble[Game] 행 그대로.
-      DT_BoostGamble: [
-        { Name: 'Game', Industry: 'Game', EffectType: 'TimeExtend', SuccessChance: 0.6, SuccessFrac: 0.22, FailFrac: 0.16, TimeSeconds: 4, GoCost: 500 },
-      ],
       // Task6 — 실 out/values.json DT_IndustryProfile[Game] 행 그대로(Volatility=0.15 <1, 조용한 근사 금지 규칙 준수 확인용).
       DT_IndustryProfile: [
         {
           Name: 'Game',
           Industry: 'Game',
-          DevCostPips: 2,
           PeakPips: 2,
           TailPips: 0,
           VolatilityPips: 1,
-          DevCostMult: 2,
           PeakMult: 2.2,
           HalfLifeFrac: 0.28,
           Volatility: 0.15,

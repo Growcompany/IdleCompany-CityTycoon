@@ -19,7 +19,7 @@ function starChance(values, star) {
 
 function starCost(values, star) {
   // GetEnhanceCost(:586-590): base × growth^E. int64 캐스트(정수 절삭)는 이 밸런스 모델에서는
-  // 재현하지 않는다 — 다른 sim/*.js(operation.js DevelopmentCost 등)와 동일하게 연속값으로 취급.
+  // 재현하지 않는다 — 다른 sim/*.js(operation.js 운영 수익 등)와 동일하게 연속값으로 취급.
   const base = values.get('emp.enhanceCostBase');
   const growth = values.get('emp.enhanceCostGrowth');
   return base * Math.pow(growth, star);

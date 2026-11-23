@@ -199,55 +199,67 @@ function mineYield(values, resourceType, elapsedSec, upgradeLvs) {
 
 // ── 가챠(직원 채용) — RecruitmentManagerSubsystem.cpp ───────────────────
 
-// GetProbabilityTable(:395-460) 이식 — 전부 하드코딩 확률표(DT 아님). 'Legendary'는 이 시뮬 표기에서
-// 'Highest'로 통일한다: Advanced/Premium 두 티어 모두 천장(하드/소프트 피티) 보장 등급이 Legendary 하나뿐이라
-// "피티로 도달하는 최고 등급"과 "표에서 자연 롤로 뽑은 최고 등급"을 같은 라벨로 묶는 게 개념상 더 정확하고,
-// 브리핑 테스트도 이 라벨('Highest')을 기대한다.
-const GACHA_PROB_TABLES = {
-  Advanced: [['Common', 0.10], ['Unusual', 0.40], ['Rare', 0.35], ['Epic', 0.13], ['Highest', 0.02]], // :440-444
-  Premium: [['Common', 0.25], ['Unusual', 0.40], ['Rare', 0.22], ['Epic', 0.12], ['Highest', 0.01]],  // :450-454
-};
-function normalProbTable(hrPower) {
-  // :404-433 — Normal 티어는 HR파워 구간별 표. Legendary 슬롯 자체가 없어 천장 개념이 없다.
-  if (hrPower >= 50) return [['Common', 0.55], ['Unusual', 0.30], ['Rare', 0.13], ['Epic', 0.02]];
-  if (hrPower >= 30) return [['Common', 0.63], ['Unusual', 0.25], ['Rare', 0.11], ['Epic', 0.01]];
-  if (hrPower >= 20) return [['Common', 0.73], ['Unusual', 0.20], ['Rare', 0.07]];
-  if (hrPower >= 10) return [['Common', 0.85], ['Unusual', 0.12], ['Rare', 0.03]];
-  return [['Common', 1.00]];
+// 확률표·천장 = DT_GachaRarityOdds / DT_GachaPityRule CSV(extract manifest 의 gacha.odds.* / gacha.<tier>.*).
+// 'Legendary'는 이 시뮬 표기에서 'Highest'로 통일한다: Advanced/Premium 두 티어 모두 천장 보장 등급이
+// Legendary 하나뿐이라 "피티로 도달하는 최고 등급"과 "자연 롤 최고 등급"을 같은 라벨로 묶는다.
+const ODDS_COLUMNS = [['Common', 'Common'], ['Unusual', 'Unusual'], ['Rare', 'Rare'], ['Epic', 'Epic'], ['Legendary', 'Highest']];
+// C++ AppendNonZeroChance 와 같이 0% 등급은 표에서 뺀다. 확률은 % → 비율.
+function oddsRowToTable(row, alpha = 0, upper = row) {
+  const table = [];
+  for (const [column, label] of ODDS_COLUMNS) {
+    const pct = row[column] + (upper[column] - row[column]) * alpha;
+    if (pct > 0) table.push([label, pct / 100]);
+  }
+  return table;
 }
-const PITY_TIERS = new Set(['Advanced', 'Premium']); // RollPotentialRarity — Normal은 PityDataPtr=nullptr(:482-491)
+function normalProbTable(hrPower, values) {
+  // GetProbabilityTableForUI(Normal) — 인접 HR 앵커 사이 선형 보간, 양끝 앵커로 클램프. 레전드 없음(천장 없음).
+  const anchors = values.get('gacha.odds.recruitNormal');
+  const clamped = Math.min(Math.max(hrPower, anchors[0].HRAnchor), anchors[anchors.length - 1].HRAnchor);
+  let upperIdx = Math.min(1, anchors.length - 1);
+  while (upperIdx < anchors.length - 1 && clamped > anchors[upperIdx].HRAnchor) upperIdx++;
+  const upper = anchors[upperIdx];
+  const lower = anchors[Math.max(0, upperIdx - 1)];
+  const span = upper.HRAnchor - lower.HRAnchor;
+  return oddsRowToTable(lower, span > 0 ? (clamped - lower.HRAnchor) / span : 0, upper);
+}
+const PITY_TIERS = { Advanced: 'advanced', Premium: 'premium' }; // Normal = 천장 규칙 없음(GetPityRule nullptr)
 
-// gachaPull(rng, state, values) — ExecuteGachaPull(:148-233)+RollPotentialRarity(:476-573) 이식.
+// gachaPull(rng, state, values) — RecruitmentManagerSubsystem BuildNextPullTable + 회차 판정 이식.
 //   state: {tier?='Advanced', pity?=0, hrPower?=0, mileage?=0, hasTicket?=false}
-//     - pity = PullsSinceLastGuaranteed(이번 뽑기 "이전"까지 누적, 0-base).
-//     - hasTicket=true면 해당 티어 채용권을 소비(Diamond 비용 0) — DeductGachaCost의 "채용권 우선" 경로(:132-136).
+//     - pity = 이번 뽑기 "이전"까지 누적(0-base). 이번 뽑기 회차 = pity+1.
+//     - hasTicket=true면 해당 티어 채용권을 소비(Diamond 비용 0) — DeductGachaCost의 "채용권 우선" 경로.
 function gachaPull(rng, state, values) {
   const tier = state.tier || 'Advanced'; // 피티 있는 티어가 기본(브리핑 테스트가 tier 미지정)
   const hrPower = state.hrPower || 0;
   const pity = state.pity || 0;
   const mileage = state.mileage || 0;
-  const hasPity = PITY_TIERS.has(tier);
-
-  const hardPity = values.get('gacha.hardPity');
-  const softPityStart = values.get('gacha.softPityStart');
-  const softPityBonus = values.get('gacha.softPityBonus');
+  const pityKey = PITY_TIERS[tier];
+  const hasPity = pityKey !== undefined;
+  const pullNumber = pity + 1;
 
   let rarity;
-  if (hasPity && pity + 1 >= hardPity) {
-    rarity = 'Highest'; // Hard Pity 확정 (:493-502)
+  if (hasPity && pullNumber >= values.get(`gacha.${pityKey}.hardPity`)) {
+    rarity = 'Highest'; // HardPity 회차 = 레전드 확정
   } else {
-    const table = (tier === 'Normal' ? normalProbTable(hrPower) : GACHA_PROB_TABLES[tier]).map(row => [...row]);
+    const table = tier === 'Normal'
+      ? normalProbTable(hrPower, values)
+      : oddsRowToTable(values.get(tier === 'Advanced' ? 'gacha.odds.recruitAdvanced' : 'gacha.odds.recruitPremium'));
     if (hasPity) {
-      const pullCount = pity + 1;
-      if (pullCount > softPityStart) {
-        // Soft Pity 보정(:507-548): 보장등급 슬롯에 가산, 나머지는 동일 비율(min(0.5,bonus))로 감산.
-        const bonus = (pullCount - softPityStart) * softPityBonus;
+      const softPityStart = values.get(`gacha.${pityKey}.softPityStart`);
+      if (pullNumber >= softPityStart) {
+        // SoftPityStart 회차가 첫 보정(+1회분). GachaOddsMath::ShiftPercentToRarity 이식 ― 일반 → 고급 → 레어 → 에픽 순으로 깎은 만큼만 Highest 에 더한다(합 1 유지).
+        let remaining = (pullNumber - softPityStart + 1) * values.get(`gacha.${pityKey}.softPityBonusPct`) / 100;
         let targetIdx = table.findIndex(([r]) => r === 'Highest');
         if (targetIdx < 0) { table.push(['Highest', 0]); targetIdx = table.length - 1; }
-        table[targetIdx][1] += bonus;
-        const shrink = Math.min(0.5, bonus);
-        for (let i = 0; i < table.length; i++) {
-          if (i !== targetIdx) table[i][1] -= table[i][1] * shrink;
+        for (let i = 0; i < targetIdx && remaining > 0; i++) {
+          const cut = Math.min(remaining, Math.max(0, table[i][1]));
+          table[i][1] -= cut;
+          table[targetIdx][1] += cut;
+          remaining -= cut;
+        }
+        for (let i = table.length - 1; i >= 0; i--) {
+          if (table[i][1] <= 0) table.splice(i, 1);
         }
       }
     }
@@ -261,48 +273,21 @@ function gachaPull(rng, state, values) {
     }
   }
 
-  // Pity 카운터 업데이트 — Highest 획득 시에만 리셋(IncrementPull 후 ResetPity, :173-197과 동치).
+  // Pity 카운터 — Highest 획득 시에만 리셋.
   const newPity = hasPity ? (rarity === 'Highest' ? 0 : pity + 1) : pity;
-  // 마일리지는 Premium 전용, 1뽑당 +1(:194-196).
-  const newMileage = tier === 'Premium' ? mileage + 1 : mileage;
+  const newMileage = mileage + (hasPity ? values.get(`gacha.${pityKey}.mileagePerPull`) : 0);
 
   let diamondCost = 0;
   if (!state.hasTicket) {
     if (tier === 'Advanced') diamondCost = values.get('gacha.advancedDiamondCost');
     else if (tier === 'Premium') diamondCost = values.get('gacha.premiumDiamondCost');
-    // Normal은 Diamond 폴백이 없다(DeductGachaCost :105-106) — diamondCost 0 유지.
+    // Normal은 Diamond 폴백이 없다(DeductGachaCost) — diamondCost 0 유지.
   }
 
   return {
     rarity,
     diamondCost,
     newState: { ...state, tier, pity: newPity, mileage: newMileage },
-  };
-}
-
-// mileageExchange(state, values) -> {canExchange, newState, rarity} — ExchangeMileage(:315-344) 이식.
-// 실코드 대조:
-//   - 차감량 = FGachaMileageData::ExchangeCost(200) 고정, 남는 마일리지는 이월(여러 번 교환 가능 — 정산은
-//     호출자가 반복 호출).
-//   - 확정 등급 = Legendary(RollPotentialRarity/확률표를 전혀 거치지 않고 GenerateGachaEmployee(Legendary) 직행).
-//     이 시뮬 표기는 gachaPull과 동일하게 'Highest'로 통일한다 — ExchangeMileage가 실제로 만드는 등급이
-//     gachaPull의 피티 보장 등급과 게임상 같은 개념(Legendary)이라, 두 경로가 서로 다른 라벨('Legendary' vs
-//     'Highest')을 반환하면 Task10 등 소비 측이 "최고 등급 획득"을 한쪽만 검사해 나머지를 놓치는 함정이 된다.
-//   - 피티 카운터: AdvancedPity/PremiumPity 어느 쪽도 건드리지 않는다(IncrementPull/ResetPity 호출 자체가
-//     없음) — 마일리지 교환은 피티 진행에 영향이 전혀 없다. newState.pity는 입력 그대로 보존.
-//   - rng 불필요(RollPotentialRarity를 안 거치므로 결정론적) — gachaPull과 달리 rng 파라미터가 없다.
-function mileageExchange(state, values) {
-  const cost = values.get('gacha.mileageExchangeCost');
-  const mileage = state.mileage || 0;
-
-  if (mileage < cost) {
-    return { canExchange: false, newState: { ...state }, rarity: null };
-  }
-
-  return {
-    canExchange: true,
-    newState: { ...state, mileage: mileage - cost }, // pity 등 나머지 필드 불변(ExchangeMileage 미접촉)
-    rarity: 'Highest', // Legendary 확정 — gachaPull과 라벨 통일(위 주석 참고)
   };
 }
 
@@ -357,7 +342,6 @@ module.exports = {
   brickFactoryPerHour,
   mineYield,
   gachaPull,
-  mileageExchange,
   diamondBudget,
   marketCapMultiplier,
 };

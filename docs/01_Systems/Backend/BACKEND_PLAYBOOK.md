@@ -1,5 +1,7 @@
 # 백엔드 작업 플레이북 (BACKEND_PLAYBOOK) — SOT
 
+> **Note (2026-11-23):** 이 문서는 2026-10-23 스냅샷 기준입니다. 이후 랭킹·도시 방문이 Firebase로 옮겨지고 클라이언트의 PlayFab 의존이 제거됐습니다. 현재 구현은 `Source/CompanyGrowthRenewal/Private/Manager/`의 `FirebaseAuthSubsystem` · `CloudEconomySubsystem` · `RankingManagerSubsystem` · `ChatManagerSubsystem`을 기준으로 봐 주세요.
+
 - **작성일**: 2026-06-21
 - **상태**: 초판
 - **목적**: 백엔드 작업 전 [BACKEND_ARCHITECTURE.md](./BACKEND_ARCHITECTURE.md) 와 함께 필독. "어떻게" 의 정본.

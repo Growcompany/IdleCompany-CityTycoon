@@ -25,7 +25,6 @@ function fakeValues(overrides = {}) {
     'diamond.codexFull': 200,
     'diamond.slotCosts': [30, 60, 120, 240, 480],
     'launch.retryDiamondCost': 50,
-    'emp.disciplineResetDiamond': 50,
     'gacha.advancedDiamondCost': 30,
     'gacha.premiumDiamondCost': 50,
     'vault.baseCapacity': 200,
@@ -169,9 +168,16 @@ test('A-DOUBLEPAY: Stage 분기 안에 지급이 되살아나면 fail (양성 �
     '}',
   ].join('\n');
   const { assertNoStagePayout } = require('../verify/assertions.js');
-  const r = withFakeRepo({ [BEHAVIOR_REL]: src }, repo => assertNoStagePayout(repo));
-  assert.strictEqual(r.pass, false);
-  assert.deepStrictEqual(r.data.stagePayouts, [9]);
+  for (const payout of ['StoreResource(EResourceType::Money,', 'StoreRevenue(']) {
+    const code = src.replace('StoreResource(EResourceType::Money,', payout);
+    const r = withFakeRepo({ [BEHAVIOR_REL]: code }, repo => assertNoStagePayout(repo));
+    assert.strictEqual(r.pass, false);
+    assert.ok(r.data, r.detail);
+    assert.deepStrictEqual(r.data.stagePayouts, [9]);
+    const guarded = code.replace('CurrentBehaviorMode ==', 'CurrentBehaviorMode !=');
+    const safe = withFakeRepo({ [BEHAVIOR_REL]: guarded }, repo => assertNoStagePayout(repo));
+    assert.strictEqual(safe.pass, true, safe.detail);
+  }
 });
 
 // 무운영 분기가 상수 하한을 그대로 돌려주는 현행(결함) 형태.
