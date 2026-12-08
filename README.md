@@ -23,7 +23,7 @@
   <img src="docs/images/demo-trailer-thumb.jpg" alt="Idle Company: City Tycoon 데모 트레일러 재생 — 31초 인게임 영상" width="480">
 </a>
 
-<sub>건물 성장 · 외관/조명 스킨 · 직원 채용 · 프로젝트 시뮬레이션 · 방치 수익 · 도시 인수</sub>
+<sub>건물 성장 · 외관/조명 스킨 · 직원 채용 · 방치 수익 · 도시 인수</sub>
 
 <p>
   <a href="https://youtu.be/YxQk9j35TEU"><b>Gameplay Video (2:59)</b></a>
@@ -49,7 +49,6 @@
 | 사례 | 확인할 구현 |
 |---|---|
 | 건물 이동 시 도로 재연결 | [도로 메시 클리핑과 정점 보간](Source/CompanyGrowthRenewal/Private/Entity/Plot/CityPlotStreetSurface.cpp), [배치 판정](Source/CompanyGrowthRenewal/Private/Player/Components/PlacementHandler.cpp) |
-| 생산 시뮬레이션 | [고정 스텝·난수·진행 상태](Source/CompanyGrowthRenewal/Private/Utils/ManufacturingWorkSimulator.cpp), [오프라인 중복 구간 제외](Source/CompanyGrowthRenewal/Private/Manager/ManufacturingDevelopmentManager.cpp) |
 | 카메라 자동 프레이밍과 가림 처리 | [줌 계산](Source/CompanyGrowthRenewal/Private/Player/Components/CameraFramingMath.cpp), [가림 조회](Source/CompanyGrowthRenewal/Private/Player/Components/FocusOcclusionHandler.cpp) |
 | Firebase 서버 연동 | [재화·아이템 요청과 재전송](Source/CompanyGrowthRenewal/Private/Manager/CloudEconomySubsystem.cpp), [인증 재시도 상태](Source/CompanyGrowthRenewal/Public/Data/CloudAuthRetryState.h), [인증](Source/CompanyGrowthRenewal/Private/Manager/FirebaseAuthSubsystem.cpp), [채팅](Source/CompanyGrowthRenewal/Private/Manager/ChatManagerSubsystem.cpp), [랭킹·도시 방문](Source/CompanyGrowthRenewal/Private/Manager/RankingManagerSubsystem.cpp) |
 | 저사양 실기기 프레임 저하 | [화면 내 차량 대수·활성 상한·ISM 갱신](Source/CompanyGrowthRenewal/Private/Entity/Ambient/TrafficManager.cpp) |
@@ -80,7 +79,7 @@
   </a>
   <br>
   <sub><b>Learned from Cropout</b> — Common UI · Enhanced Input · Save/Load · Mobile/PC baseline</sub><br>
-  <sub><b>Built for this project</b> — lifecycle topology · typed data/UI routing · camera domain · deterministic gameplay pipelines</sub><br>
+  <sub><b>Built for this project</b> — lifecycle topology · typed data/UI routing · camera domain</sub><br>
   <sub>Official learning reference · <a href="https://www.unrealengine.com/blog/cropout-casual-rts-game-sample-project">Epic Games — Cropout Sample Project</a></sub>
 </div>
 
