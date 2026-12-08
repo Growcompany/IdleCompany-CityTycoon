@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="660" viewBox="0 0 1200 660" role="img" aria-labelledby="title desc">
-  <title id="title">회사키우기 런타임 맵 전환과 상태 소유권 구조</title>
+  <title id="title">Idle Company: City Tycoon의 런타임 맵 전환과 상태 소유권 구조</title>
   <desc id="desc">LoadingMap이 MainMap으로 부팅하고, MainMap은 OfficeMap·WorldMap과 양방향으로 전환합니다. 장기 도메인 상태는 대부분 GameInstanceSubsystem 서비스가 소유하고, 각 월드는 GameMode·Controller·Pawn·Actor·ActorComponent를 소유합니다. 저장 복원되는 NextBuildingIndex만 UCGGameInstance에 남은 예외입니다.</desc>
 
   <defs>

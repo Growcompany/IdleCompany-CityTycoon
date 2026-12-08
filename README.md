@@ -1,6 +1,6 @@
 <div align="center">
 
-# 회사키우기 : 방치형 도시 타이쿤
+# Idle Company: City Tycoon
 
 **Unreal Engine 5.4 C++ client architecture for a cross-platform idle city tycoon**
 
@@ -20,7 +20,7 @@
 <br>
 
 <a href="https://www.youtube.com/watch?v=lzwi1ru7XzU">
-  <img src="docs/images/demo-trailer-thumb.jpg" alt="회사키우기 데모 트레일러 재생 — 31초 인게임 영상" width="480">
+  <img src="docs/images/demo-trailer-thumb.jpg" alt="Idle Company: City Tycoon 데모 트레일러 재생 — 31초 인게임 영상" width="480">
 </a>
 
 <sub>건물 성장 · 외관/조명 스킨 · 직원 채용 · 프로젝트 시뮬레이션 · 방치 수익 · 도시 인수</sub>
@@ -86,7 +86,7 @@
 
 [Cropout](https://www.unrealengine.com/blog/cropout-casual-rts-game-sample-project)은 Epic Games가 Unreal Engine의 기능과 구조를 직접 보여주기 위해 Blueprint로 제작·공개한 공식 크로스플랫폼 예제입니다. 엔진이 의도한 시스템 구성과 크로스플랫폼 구현 방식을 신뢰도 높게 학습할 수 있는 좋은 표본이라고 판단해 설계 기준으로 선택했습니다. 초반에는 Cropout의 구조(입력·카메라·배치 흐름, UI·저장 방식)를 참고해, Blueprint로 되어 있던 구현을 C++로 옮겨 적용한 뒤 확장했습니다. Cropout의 콘텐츠와 프로젝트 파일은 이 저장소에 포함하지 않습니다.
 
-반면 **회사키우기에서 새로 쌓은 시스템**은 장기 수명 서비스의 역할 분리, 타입이 보장되는 DataTable SOT, CommonUI 3-Stack 라우터, PC·터치 공용 카메라 도메인, 배치 판정 SSOT, 얼굴 사진 촬영 요청을 큐에서 순서대로 처리하는 구조입니다. 서브시스템 수명 구조는 게임 규모와 수명주기에 맞춰 새로 설계했습니다.
+반면 **이 프로젝트에서 직접 구현한 시스템**은 장기 수명 서비스의 역할 분리, 타입이 보장되는 DataTable SOT, CommonUI 3-Stack 라우터, PC·터치 공용 카메라 도메인, 배치 판정 SSOT, 얼굴 사진 촬영 요청을 큐에서 순서대로 처리하는 구조입니다. 서브시스템 수명 구조는 게임 규모와 수명주기에 맞춰 새로 설계했습니다.
 
 | Cropout에서 참고한 패턴 | CompanyGrowthRenewal에서 직접 재설계한 구조 | Evidence |
 |---|---|---|
