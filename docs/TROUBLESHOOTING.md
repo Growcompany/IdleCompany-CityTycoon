@@ -77,7 +77,7 @@ Screen 좌표를 ViewportScale로 나누는 가정을 제거하고, Viewport Loc
 
 <a id="camera-framing"></a>
 
-## 6. 건물 포커스 프레이밍 — 요구가 세 번 바뀐 카메라
+## 6. 건물 포커스 프레이밍
 
 <div align="center">
   <img src="images/camera-framing-geometry.png" alt="카메라 프레이밍 기하 — 피치·팔길이·FOV·건물 높이와 탐색 루프" width="720">
